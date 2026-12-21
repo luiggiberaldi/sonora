@@ -1,0 +1,594 @@
+// Sonora — proveedores de musica: backend local (YouTube via yt-dlp) y letras (LRCLIB).
+
+import {
+  LRCLIB_BASE,
+  defaultBackendBase,
+  isLocalSource,
+} from "./config.js";
+import { state } from "./store.js";
+import { emit } from "./bus.js";
+
+export class ApiError extends Error {
+  constructor(message, code = "api") {
+    super(message);
+    this.name = "ApiError";
+    this.code = code;
+  }
+}
+
+async function getJson(url, { signal } = {}) {
+  let response;
+  try {
+    response = await fetch(url, { signal, headers: { Accept: "application/json" } });
+  } catch (error) {
+    if (error?.name === "AbortError") throw error;
+    throw new ApiError("No hay conexión con el servicio.", "network");
+  }
+  if (!response.ok) {
+    throw new ApiError(`El servicio respondió ${response.status}.`, "http");
+  }
+  try {
+    return await response.json();
+  } catch {
+    throw new ApiError("La respuesta del servicio no es válida.", "parse");
+  }
+}
+
+export function apiErrorMessage(error, sourceLabel = "el catálogo") {
+  if (!error) return "";
+  if (error.name === "AbortError") return "";
+  switch (error.code) {
+    case "network":
+      return "No hay conexión o el servicio no responde. Inténtalo de nuevo.";
+    case "backend_down":
+      return error.message
+        ? `${error.message} Arranca iniciar-sonora.bat o revisa su URL en Ajustes.`
+        : "El backend local no está disponible. Arranca iniciar-sonora.bat o revisa su URL en Ajustes.";
+    case "ytdlp":
+      return error.message || "yt-dlp no pudo completar la operación en el backend local.";
+    default:
+      return `No se pudo cargar ${sourceLabel}. Inténtalo de nuevo.`;
+  }
+}
+
+/* ------------------------------- Backend local ------------------------------ */
+
+let backendCheckPromise = null;
+
+export function getBackendBase() {
+  const override = String(state.settings?.backendUrl || "").trim().replace(/\/+$/, "");
+  return override || defaultBackendBase();
+}
+
+let _preferredFmt = null;
+
+export function preferredAudioFormat() {
+  if (_preferredFmt) return _preferredFmt;
+  try {
+    const probe = document.createElement("audio");
+    const canOpus = probe.canPlayType('audio/webm; codecs="opus"');
+    _preferredFmt = canOpus === "probably" || canOpus === "maybe" ? "opus" : "aac";
+  } catch {
+    _preferredFmt = "opus";
+  }
+  return _preferredFmt;
+}
+
+// URL de audio siempre actualizada (aunque cambie la URL del backend en Ajustes).
+export function streamUrlFor(track) {
+  if (track && isLocalSource(track.source)) {
+    const base = `${getBackendBase()}/api/stream?source=${encodeURIComponent(track.source)}&id=${encodeURIComponent(track.id)}`;
+    return track.source === "youtube" ? `${base}&prefer=${preferredAudioFormat()}` : base;
+  }
+  return track?.streamUrl || "";
+}
+
+function setBackend(status, info, error) {
+  state.backend = { status, info: info ?? null, error: error ?? null, checkedAt: Date.now() };
+  emit("backendchange", state.backend);
+}
+
+export function markBackendOnline() {
+  if (state.backend.status === "online") return;
+  setBackend("online", state.backend.info, null);
+}
+
+export function markBackendOffline(reason = "El backend local no responde.") {
+  if (state.backend.status === "offline" && state.backend.error === reason) {
+    state.backend.checkedAt = Date.now();
+    return;
+  }
+  setBackend("offline", null, reason);
+}
+
+export async function checkBackend({ force = false, timeoutMs = 3500 } = {}) {
+  const now = Date.now();
+  if (!force && state.backend.status === "online" && now - (state.backend.checkedAt || 0) < 8000) {
+    return state.backend;
+  }
+  if (backendCheckPromise) return backendCheckPromise;
+  if (state.backend.status !== "offline" || force) setBackend("checking", state.backend.info, null);
+  backendCheckPromise = (async () => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const response = await fetch(`${getBackendBase()}/api/health`, {
+        signal: controller.signal,
+        headers: { Accept: "application/json" },
+        cache: "no-store",
+      });
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      const info = await response.json();
+      if (!info || info.ok !== true) throw new Error("Respuesta no válida");
+      setBackend(
+        "online",
+        {
+          version: String(info.version || ""),
+          yt_dlp: String(info.yt_dlp || ""),
+          ffmpeg: info.ffmpeg !== false,
+          cookies: Boolean(info.cookies),
+          sources: Array.isArray(info.sources) ? info.sources : [],
+        },
+        null
+      );
+    } catch (error) {
+      const reason = error?.name === "AbortError" ? "El backend local tardó demasiado en responder." : "El backend local no responde.";
+      setBackend("offline", null, reason);
+    } finally {
+      clearTimeout(timer);
+      backendCheckPromise = null;
+    }
+    return state.backend;
+  })();
+  return backendCheckPromise;
+}
+
+export function normalizeLocal(raw) {
+  const source = "youtube";
+  const id = String(raw?.id || "");
+  const title = String(raw?.title || "Sin título").replace(/\s+/g, " ").trim() || "Sin título";
+  const artist = String(raw?.artist || "YouTube").trim();
+  const artwork = typeof raw?.artwork === "string" ? raw.artwork.trim() : "";
+  return {
+    uid: `${source}:${id}`,
+    source,
+    id,
+    title,
+    artist,
+    artistHandle: "",
+    album: "",
+    artwork,
+    artworkLarge: artwork,
+    duration: Math.max(0, Math.round(Number(raw?.duration) || 0)),
+    genre: typeof raw?.genre === "string" ? raw.genre.trim() : "",
+    mood: "",
+    playCount: Math.max(0, Number(raw?.playCount) || 0),
+    streamUrl: `${getBackendBase()}/api/stream?source=${source}&id=${encodeURIComponent(id)}`,
+    pageUrl: typeof raw?.pageUrl === "string" ? raw.pageUrl : "",
+    downloadUrl: "",
+    licenseUrl: "",
+  };
+}
+
+export async function searchLocal(source, query, { limit = 15, signal } = {}) {
+  if (!isLocalSource(source)) throw new ApiError("Fuente local no válida.", "http");
+  const params = new URLSearchParams({ source, q: String(query || ""), limit: String(limit) });
+
+  // yt-dlp puede tardar unos segundos; cortamos si el backend no responde.
+  const controller = new AbortController();
+  let timedOut = false;
+  const onOuterAbort = () => controller.abort();
+  if (signal) {
+    if (signal.aborted) controller.abort();
+    else signal.addEventListener("abort", onOuterAbort, { once: true });
+  }
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, 25000);
+
+  let response;
+  try {
+    response = await fetch(`${getBackendBase()}/api/search?${params}`, {
+      signal: controller.signal,
+      headers: { Accept: "application/json" },
+    });
+  } catch (error) {
+    if (signal?.aborted) throw error;
+    if (timedOut) {
+      throw new ApiError("La búsqueda en YouTube tardó demasiado. Pulsa Reintentar.", "network");
+    }
+    const reason = "El backend local no responde.";
+    markBackendOffline(reason);
+    throw new ApiError(reason, "backend_down");
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener("abort", onOuterAbort);
+  }
+
+  markBackendOnline();
+  let data = null;
+  try {
+    data = await response.json();
+  } catch {
+    data = null;
+  }
+  if (!response.ok) {
+    const detail = typeof data?.detail === "string" ? data.detail : "";
+    if (response.status === 400 || response.status === 422) throw new ApiError(detail || "Petición no válida.", "http");
+    if (response.status >= 500) throw new ApiError(detail || `El backend local respondió ${response.status}.`, "ytdlp");
+    throw new ApiError(detail || `El backend local respondió ${response.status}.`, "http");
+  }
+  const list = Array.isArray(data?.results) ? data.results : [];
+  return list.map(normalizeLocal).filter((track) => track.id && track.streamUrl);
+}
+
+export async function fetchLocalRelated(source, id, { limit = 20, signal } = {}) {
+  if (!isLocalSource(source) || !id) throw new ApiError("Pista local no válida.", "http");
+  const params = new URLSearchParams({ source, id: String(id), limit: String(limit) });
+
+  const controller = new AbortController();
+  let timedOut = false;
+  const onOuterAbort = () => controller.abort();
+  if (signal) {
+    if (signal.aborted) controller.abort();
+    else signal.addEventListener("abort", onOuterAbort, { once: true });
+  }
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, 25000);
+
+  let response;
+  try {
+    response = await fetch(`${getBackendBase()}/api/related?${params}`, {
+      signal: controller.signal,
+      headers: { Accept: "application/json" },
+    });
+  } catch (error) {
+    if (signal?.aborted) throw error;
+    if (timedOut) {
+      throw new ApiError("La búsqueda en YouTube tardó demasiado. Pulsa Reintentar.", "network");
+    }
+    const reason = "El backend local no responde.";
+    markBackendOffline(reason);
+    throw new ApiError(reason, "backend_down");
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener("abort", onOuterAbort);
+  }
+
+  markBackendOnline();
+  let data = null;
+  try {
+    data = await response.json();
+  } catch {
+    data = null;
+  }
+  if (!response.ok) {
+    const detail = typeof data?.detail === "string" ? data.detail : "";
+    if (response.status === 400 || response.status === 422) throw new ApiError(detail || "Petición no válida.", "http");
+    if (response.status >= 500) throw new ApiError(detail || `El backend local respondió ${response.status}.`, "ytdlp");
+    throw new ApiError(detail || `El backend local respondió ${response.status}.`, "http");
+  }
+  const list = Array.isArray(data?.results) ? data.results : [];
+  return list.map(normalizeLocal).filter((track) => track.id && track.streamUrl);
+}
+
+export async function fetchYouTubeDiscover({ genre = "", time = "week", region = "latam_intl", limit = 26, signal } = {}) {
+  const params = new URLSearchParams({
+    time: String(time || "week"),
+    region: String(region || "latam_intl"),
+    limit: String(limit),
+  });
+  if (genre) params.set("genre", String(genre));
+
+  const controller = new AbortController();
+  let timedOut = false;
+  const onOuterAbort = () => controller.abort();
+  if (signal) {
+    if (signal.aborted) controller.abort();
+    else signal.addEventListener("abort", onOuterAbort, { once: true });
+  }
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, 35000);
+
+  let response;
+  try {
+    response = await fetch(`${getBackendBase()}/api/discover?${params}`, {
+      signal: controller.signal,
+      headers: { Accept: "application/json" },
+    });
+  } catch (error) {
+    if (signal?.aborted) throw error;
+    if (timedOut) {
+      throw new ApiError("La búsqueda en YouTube tardó demasiado. Pulsa Reintentar.", "network");
+    }
+    const reason = "El backend local no responde.";
+    markBackendOffline(reason);
+    throw new ApiError(reason, "backend_down");
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener("abort", onOuterAbort);
+  }
+
+  markBackendOnline();
+  let data = null;
+  try {
+    data = await response.json();
+  } catch {
+    data = null;
+  }
+  if (!response.ok) {
+    const detail = typeof data?.detail === "string" ? data.detail : "";
+    if (response.status >= 500) throw new ApiError(detail || `El backend local respondió ${response.status}.`, "ytdlp");
+    throw new ApiError(detail || `El backend local respondió ${response.status}.`, "http");
+  }
+  const list = Array.isArray(data?.results) ? data.results : [];
+  return list.map(normalizeLocal).filter((track) => track.id && track.streamUrl);
+}
+
+const prefetchedYouTubeIds = new Set();
+const audioInfoCache = new Map();
+
+export function prefetchLocalTrack(source, id) {
+  if (source !== "youtube" || !id) return Promise.resolve(null);
+  if (state.backend.status === "offline") return Promise.resolve(null);
+  const key = `${source}:${id}`;
+  if (prefetchedYouTubeIds.has(id)) return Promise.resolve(audioInfoCache.get(key) || null);
+  prefetchedYouTubeIds.add(id);
+  if (prefetchedYouTubeIds.size > 120) prefetchedYouTubeIds.clear();
+  const params = new URLSearchParams({ source, id: String(id), prefer: preferredAudioFormat() });
+  return fetch(`${getBackendBase()}/api/prefetch?${params}`, {
+    headers: { Accept: "application/json" },
+    priority: "low",
+  })
+    .then((r) => (r.ok ? r.json() : null))
+    .then((data) => {
+      if (data?.audio) {
+        audioInfoCache.set(key, data.audio);
+        if (audioInfoCache.size > 160) audioInfoCache.clear();
+        return data.audio;
+      }
+      return null;
+    })
+    .catch(() => {
+      prefetchedYouTubeIds.delete(id);
+      return null;
+    });
+}
+
+export async function fetchAudioInfo(source, id, { signal } = {}) {
+  if (!isLocalSource(source) || !id) return null;
+  if (state.backend.status === "offline") return null;
+  const key = `${source}:${id}`;
+  if (audioInfoCache.has(key)) return audioInfoCache.get(key);
+  const params = new URLSearchParams({ source, id: String(id) });
+  if (source === "youtube") params.set("prefer", preferredAudioFormat());
+  try {
+    const response = await fetch(`${getBackendBase()}/api/audio-info?${params}`, {
+      signal,
+      headers: { Accept: "application/json" },
+    });
+    if (!response.ok) return null;
+    const data = await response.json();
+    if (data?.ok && data.audio) {
+      audioInfoCache.set(key, data.audio);
+      if (audioInfoCache.size > 160) audioInfoCache.clear();
+      return data.audio;
+    }
+  } catch {
+    /* opcional */
+  }
+  return null;
+}
+
+/* ---------------------------------- Letras ---------------------------------- */
+
+export function parseLrc(lrc) {
+  if (!lrc || typeof lrc !== "string") return [];
+  let offsetMs = 0;
+  const lines = [];
+  for (const rawLine of lrc.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    const offsetMatch = line.match(/^\[offset:([+-]?\d+)\]$/i);
+    if (offsetMatch) {
+      offsetMs = Number(offsetMatch[1]) || 0;
+      continue;
+    }
+    const times = [];
+    const timeRe = /\[(\d{1,3}):(\d{1,2})(?:[.:](\d{1,3}))?\]/g;
+    let match;
+    while ((match = timeRe.exec(line))) {
+      const min = Number(match[1]);
+      const sec = Number(match[2]);
+      let frac = match[3] ? Number(match[3]) : 0;
+      if (match[3]) {
+        if (match[3].length === 2) frac *= 10;
+        else if (match[3].length === 1) frac *= 100;
+      }
+      times.push(min * 60 + sec + frac / 1000);
+    }
+    if (!times.length) continue;
+    const text = line
+      .replace(/\[[^\]]*\]/g, "")
+      .replace(/<[^>]*>/g, "")
+      .trim();
+    if (!text) continue;
+    for (const time of times) {
+      lines.push({ time: Math.max(0, time - offsetMs / 1000), text });
+    }
+  }
+  lines.sort((a, b) => a.time - b.time);
+  return lines;
+}
+
+function cleanArtistForLyrics(artist) {
+  return String(artist || "")
+    .replace(/\s*[-–—]\s*topic$/i, "")
+    .replace(/\s*(?:official\s*(?:music|audio|video|channel)?|vevo|oficial)$/i, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function stripYouTubeNoise(title) {
+  let s = String(title || "");
+  // Quita sufijos tras barra vertical: "| Un Verano Sin Ti", "| Official Video"
+  s = s.replace(/\s*\|\s*[^|]+$/g, "");
+  // Quita bloques entre () o [] con etiquetas de YouTube (Official Video, 4K, HD, Lyrics, Remastered, Audio...)
+  const noiseTagRe =
+    /\s*[\(\[][^\)\]]*(?:official|oficial|video|audio|lyric|lyrics|letra|visualizer|hd|4k|8k|uhd|hq|upgrade|remaster(?:ed)?|explicit|clean|version|versi[oó]n|full|album|live|en\s+vivo|mv|m\/v|clip|prod\.?|topic|color\s*coded|sub\s*espa[nñ]ol)[^\)\]]*[\)\]]/gi;
+  s = s.replace(noiseTagRe, "");
+  // Quita colaboraciones entre paréntesis o sueltas: (ft. X), feat. X
+  s = s.replace(/\s*[\(\[]\s*(?:ft\.?|feat\.?|featuring|with|con)\s+[^\)\]]+[\)\]]/gi, "");
+  s = s.replace(/\s+(?:ft\.?|feat\.?|featuring)\s+[^-–—]+$/gi, "");
+  // Quita etiquetas sueltas al final tipo "4K", "HD", "Official Audio"
+  s = s.replace(/\s+(?:official\s+(?:music\s+)?(?:video|audio)|video\s+oficial|4k|hd|hq)\s*$/gi, "");
+  return s.replace(/\s+/g, " ").trim();
+}
+
+function normCompare(str) {
+  return String(str || "")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, " ")
+    .trim();
+}
+
+function buildLyricsQueries(track) {
+  const rawTitle = String(track?.title || "").trim();
+  const baseArtist = cleanArtistForLyrics(track?.artist || "");
+  let cleanTitle = stripYouTubeNoise(rawTitle);
+  let extractedArtist = "";
+
+  const splitMatch = cleanTitle.match(/^(.+?)\s+[-–—]\s+(.+)$/);
+  if (splitMatch) {
+    const left = splitMatch[1].trim();
+    const right = splitMatch[2].trim();
+    const nArtist = normCompare(baseArtist);
+    const nLeft = normCompare(left);
+    const nRight = normCompare(right);
+
+    if (nArtist && (nLeft === nArtist || nLeft.includes(nArtist) || nArtist.includes(nLeft))) {
+      cleanTitle = right;
+    } else if (nArtist && (nRight === nArtist || nRight.includes(nArtist) || nArtist.includes(nRight))) {
+      cleanTitle = left;
+    } else {
+      // Canal recopilatorio o resubido: "Artista - Canción"
+      extractedArtist = left;
+      cleanTitle = right;
+    }
+  }
+
+  cleanTitle = cleanTitle.replace(/^["'«“]|["'»”]$/g, "").trim() || rawTitle;
+
+  const queries = [];
+  const seen = new Set();
+  const add = (paramsObj) => {
+    const p = new URLSearchParams(paramsObj);
+    const key = p.toString();
+    if (!key || seen.has(key)) return;
+    seen.add(key);
+    queries.push(p);
+  };
+
+  const primaryArtist = extractedArtist || baseArtist;
+  if (cleanTitle && primaryArtist) add({ track_name: cleanTitle, artist_name: primaryArtist });
+  if (cleanTitle && baseArtist && baseArtist !== primaryArtist) add({ track_name: cleanTitle, artist_name: baseArtist });
+  if (cleanTitle && primaryArtist) add({ q: `${primaryArtist} ${cleanTitle}` });
+  if (cleanTitle) add({ q: cleanTitle });
+  return queries;
+}
+
+function pickBestLyricsCandidate(data, trackDuration = 0) {
+  const candidates = (Array.isArray(data) ? data : [])
+    .filter((item) => item && typeof item === "object")
+    .map((item) => {
+      const syncedLines = parseLrc(item.syncedLyrics || "");
+      return {
+        id: item.id,
+        duration: Number(item.duration) || 0,
+        instrumental: item.instrumental === true,
+        syncedLines,
+        plain: typeof item.plainLyrics === "string" ? item.plainLyrics.trim() : "",
+      };
+    });
+
+  const hasLyrics = (c) => c.syncedLines.length > 0 || c.plain.length > 0;
+  const withSynced = candidates.filter((c) => c.syncedLines.length > 0);
+  const withAny = candidates.filter(hasLyrics);
+
+  const sortByDuration = (list) =>
+    [...list].sort((a, b) => {
+      if (!trackDuration) return 0;
+      return Math.abs(a.duration - trackDuration) - Math.abs(b.duration - trackDuration);
+    });
+
+  let best = null;
+  if (withSynced.length) best = sortByDuration(withSynced)[0];
+  else if (withAny.length) best = sortByDuration(withAny)[0];
+  else if (candidates.some((c) => c.instrumental)) return { instrumental: true, syncedLines: [], plain: "" };
+  else return null;
+
+  return {
+    instrumental: best.instrumental && !hasLyrics(best),
+    syncedLines: best.syncedLines,
+    plain: best.plain,
+  };
+}
+
+export async function fetchLyrics(track, { signal } = {}) {
+  if (!track?.title) return null;
+  const queries = buildLyricsQueries(track);
+  let instrumentalFallback = null;
+
+  for (const params of queries) {
+    const data = await getJson(`${LRCLIB_BASE}/search?${params}`, { signal });
+    const match = pickBestLyricsCandidate(data, Number(track.duration) || 0);
+    if (match && !match.instrumental) return match;
+    if (match?.instrumental && !instrumentalFallback) instrumentalFallback = match;
+  }
+
+  return instrumentalFallback;
+}
+
+/* ----------------------------- Respaldo y QR -------------------------------- */
+
+export async function createBackupShare(payload) {
+  let response;
+  try {
+    response = await fetch(`${getBackendBase()}/api/backup`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Accept: "application/json" },
+      body: JSON.stringify(payload),
+    });
+  } catch {
+    throw new ApiError("El backend local no responde para generar el QR.", "backend_down");
+  }
+  const data = await response.json().catch(() => null);
+  if (!response.ok || !data?.ok) {
+    throw new ApiError(data?.detail || "No se pudo generar el código QR.", "http");
+  }
+  return data;
+}
+
+export async function fetchBackupShare(token) {
+  let response;
+  try {
+    response = await fetch(`${getBackendBase()}/api/backup/${encodeURIComponent(token)}`, {
+      headers: { Accept: "application/json" },
+      cache: "no-store",
+    });
+  } catch {
+    throw new ApiError("No se pudo conectar con el servidor local para importar el respaldo.", "backend_down");
+  }
+  const data = await response.json().catch(() => null);
+  if (!response.ok || !data?.ok || !data.backup) {
+    throw new ApiError(data?.detail || "El enlace de respaldo expiró o no es válido.", "http");
+  }
+  return data.backup;
+}

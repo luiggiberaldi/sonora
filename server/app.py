@@ -1,0 +1,1606 @@
+"""Sonora — backend local (FastAPI + yt-dlp).
+
+Sirve la PWA (mismos archivos estáticos de `sonora/`) y añade la API que usa
+yt-dlp para buscar y reproducir audio de YouTube:
+
+    GET /api/health                          estado del backend y de yt-dlp
+    GET /api/search?source=&q=&limit=        búsqueda normalizada en YouTube
+    GET /api/related?source=&id=&limit=      mezcla relacionada (YouTube Mix)
+    GET /api/prefetch?source=youtube&id=     pre-resuelve URL de audio en memoria (sin disco)
+    GET /api/audio-info?source=youtube&id=   metadatos de códec, bitrate y sonoridad
+    GET /api/stream?source=youtube&id=       proxy de audio con soporte de Range
+
+Uso:
+    python server/app.py
+    uvicorn server.app:app --host 0.0.0.0 --port 8787
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import glob
+import logging
+import os
+import re
+import secrets
+import socket
+import sys
+import threading
+import time
+import webbrowser
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Optional
+from urllib.parse import parse_qs, urlsplit
+
+import anyio
+import httpx
+import yt_dlp
+from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse, Response, StreamingResponse
+from fastapi.staticfiles import StaticFiles
+
+SERVER_DIR = Path(__file__).resolve().parent
+ROOT_DIR = SERVER_DIR.parent
+CACHE_DIR = SERVER_DIR / "cache"
+AUDIO_CACHE_DIR = CACHE_DIR / "audio"
+YTDLP_CACHE_DIR = CACHE_DIR / "ytdlp"
+
+APP_VERSION = "1.3.0"
+SOURCES = ("youtube",)
+YT_ID_RE = re.compile(r"^[A-Za-z0-9_-]{6,20}$")
+ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+
+RESOLVE_TTL = 3 * 3600.0
+SEARCH_TTL = 300.0
+SEARCH_CACHE_MAX = 200
+DISCOVER_TTL = 1800.0
+DISCOVER_CACHE_MAX = 80
+RELATED_TTL = 1800.0
+RELATED_CACHE_MAX = 150
+BACKUP_TTL = 600.0
+BACKUP_CACHE_MAX = 20
+BACKUP_MAX_BYTES = 2 * 1024 * 1024
+BACKUP_TOKEN_RE = re.compile(r"^[A-Za-z0-9_-]{6,24}$")
+AUDIO_CACHE_MAX_BYTES = int(os.environ.get("SONORA_CACHE_MAX_MB", "1500")) * 1024 * 1024
+STREAM_CHUNK = 64 * 1024
+DEFAULT_UA = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/145.0.0.0 Safari/537.36"
+)
+
+MIME_BY_EXT = {
+    "m4a": "audio/mp4",
+    "mp4": "audio/mp4",
+    "mp3": "audio/mpeg",
+    "webm": "audio/webm",
+    "opus": "audio/ogg",
+    "ogg": "audio/ogg",
+    "aac": "audio/aac",
+    "flac": "audio/flac",
+    "wav": "audio/wav",
+}
+
+log = logging.getLogger("sonora.backend")
+
+
+class ResolveError(RuntimeError):
+    """Error controlado al resolver una pista (se devuelve como 502 con mensaje claro)."""
+
+
+# --------------------------------------------------------------------------- #
+# Caché en memoria y en disco
+# --------------------------------------------------------------------------- #
+
+
+@dataclass
+class Resolved:
+    kind: str  # "direct" (URL temporal de yt-dlp) | "file" (audio en caché)
+    created: float
+    expires: float = 0.0
+    url: str = ""
+    headers: dict[str, str] = field(default_factory=dict)
+    mime: str = "audio/mp4"
+    path: Optional[Path] = None
+    codec: str = ""
+    abr: int = 0
+    asr: int = 0
+    ext: str = ""
+    loudness_db: Optional[float] = None
+
+
+_search_cache: dict[tuple[str, str, int], tuple[float, list[dict[str, Any]]]] = {}
+_discover_cache: dict[tuple[str, str, str, int], tuple[float, list[dict[str, Any]]]] = {}
+_related_cache: dict[tuple[str, str, int], tuple[float, list[dict[str, Any]]]] = {}
+_backup_store: dict[str, tuple[float, dict[str, Any]]] = {}
+_resolve_cache: dict[tuple[str, str, str], Resolved] = {}
+_key_locks: dict[tuple[str, str, str], asyncio.Lock] = {}
+
+
+def _get_lock(key: tuple[str, str, str]) -> asyncio.Lock:
+    lock = _key_locks.get(key)
+    if lock is None:
+        lock = asyncio.Lock()
+        _key_locks[key] = lock
+    return lock
+
+
+def _cache_key(source: str, ident: str) -> str:
+    return f"{source}-{ident}"
+
+
+def invalidate_resolve(source: str, ident: str, prefer: str = "") -> None:
+    if prefer:
+        _resolve_cache.pop((source, ident, prefer), None)
+    else:
+        for k in list(_resolve_cache.keys()):
+            if k[0] == source and k[1] == ident:
+                _resolve_cache.pop(k, None)
+
+
+def _cache_stats() -> dict[str, Any]:
+    files = 0
+    size = 0
+    if AUDIO_CACHE_DIR.is_dir():
+        for entry in AUDIO_CACHE_DIR.iterdir():
+            if entry.is_file():
+                files += 1
+                with contextlib.suppress(OSError):
+                    size += entry.stat().st_size
+    return {
+        "resolved": len(_resolve_cache),
+        "search_entries": len(_search_cache),
+        "discover_entries": len(_discover_cache),
+        "related_entries": len(_related_cache),
+        "audio_files": files,
+        "audio_bytes": size,
+    }
+
+
+# --------------------------------------------------------------------------- #
+# Utilidades de yt-dlp
+# --------------------------------------------------------------------------- #
+
+
+def _cookies_file() -> Optional[str]:
+    """Archivo cookies.txt opcional (SONORA_COOKIES_FILE o server/cookies.txt)."""
+    env = (os.environ.get("SONORA_COOKIES_FILE") or "").strip()
+    if env:
+        candidate = Path(env).expanduser()
+        if candidate.is_file():
+            return str(candidate)
+    default = SERVER_DIR / "cookies.txt"
+    return str(default) if default.is_file() else None
+
+
+def _ydl_opts(**extra: Any) -> dict[str, Any]:
+    with contextlib.suppress(OSError):
+        YTDLP_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+    opts: dict[str, Any] = {
+        "quiet": True,
+        "no_warnings": True,
+        "color": "never",
+        "cachedir": str(YTDLP_CACHE_DIR),
+        "socket_timeout": 25,
+        "noplaylist": True,
+        "retries": 2,
+    }
+    cookies = _cookies_file()
+    if cookies:
+        opts["cookiefile"] = cookies
+    opts.update(extra)
+    return opts
+
+
+def _clean_error(exc: BaseException, limit: int = 280) -> str:
+    text = ANSI_RE.sub("", str(exc)).strip()
+    text = re.sub(r"^(ERROR:\s*)+", "", text, flags=re.IGNORECASE)
+    text = re.sub(r"\s+", " ", text)
+    return (text[:limit] or exc.__class__.__name__)
+
+
+def _ffmpeg_available() -> bool:
+    from shutil import which
+
+    return bool(which("ffmpeg"))
+
+
+def _watch_url(_source: str, ident: str) -> str:
+    return f"https://www.youtube.com/watch?v={ident}"
+
+
+def _guess_mime(ext: str) -> str:
+    return MIME_BY_EXT.get((ext or "").lower().lstrip("."), "application/octet-stream")
+
+
+def _url_expiry(url: str) -> float:
+    try:
+        raw = parse_qs(urlsplit(url).query).get("expire", [""])[0]
+        return float(raw) if raw else 0.0
+    except (ValueError, TypeError):
+        return 0.0
+
+
+def _validate_source_id(source: str, ident: str) -> tuple[str, str]:
+    src = (source or "youtube").strip().lower()
+    if src not in SOURCES:
+        raise HTTPException(status_code=400, detail="Fuente no válida. Sonora usa YouTube.")
+    value = (ident or "").strip()
+    if not YT_ID_RE.match(value):
+        raise HTTPException(status_code=400, detail="Identificador de pista no válido.")
+    return src, value
+
+
+# --------------------------------------------------------------------------- #
+# Búsqueda
+# --------------------------------------------------------------------------- #
+
+
+def _best_thumbnail(entry: dict[str, Any]) -> str:
+    best_url = ""
+    best_score = -1.0
+    for thumb in entry.get("thumbnails") or []:
+        if not isinstance(thumb, dict):
+            continue
+        url = thumb.get("url") or ""
+        if not isinstance(url, str) or not url.startswith(("http://", "https://")):
+            continue
+        width = float(thumb.get("width") or 0)
+        height = float(thumb.get("height") or 0)
+        score = width * height or float(thumb.get("preference") or 0)
+        if score >= best_score:
+            best_url, best_score = url, score
+    return best_url or str(entry.get("thumbnail") or entry.get("artwork_url") or "")
+
+
+def _normalize_search_entry(source: str, entry: dict[str, Any], *, genre: str = "") -> Optional[dict[str, Any]]:
+    raw_id = entry.get("id")
+    ident = str(raw_id) if raw_id is not None else ""
+    if not ident:
+        return None
+
+    title = re.sub(r"\s+", " ", str(entry.get("title") or "")).strip() or "Sin título"
+    duration_raw = entry.get("duration")
+    try:
+        duration = max(0, int(round(float(duration_raw)))) if duration_raw is not None else 0
+    except (TypeError, ValueError):
+        duration = 0
+
+    views_raw = entry.get("view_count")
+    try:
+        play_count = max(0, int(views_raw)) if views_raw is not None else 0
+    except (TypeError, ValueError):
+        play_count = 0
+
+    if not YT_ID_RE.match(ident):
+        return None
+    # Los directos (radio 24 h) no se pueden reproducir como audio progresivo.
+    if str(entry.get("live_status") or "") in ("is_live", "is_upcoming"):
+        return None
+    artist = str(entry.get("channel") or entry.get("uploader") or entry.get("creator") or "YouTube").strip()
+    artwork = f"https://i.ytimg.com/vi/{ident}/hqdefault.jpg"
+    page_url = f"https://www.youtube.com/watch?v={ident}"
+
+    return {
+        "source": "youtube",
+        "id": ident,
+        "title": title[:200],
+        "artist": artist[:160] or "YouTube",
+        "duration": duration,
+        "artwork": artwork,
+        "pageUrl": page_url,
+        "playCount": play_count,
+        "genre": genre,
+    }
+
+
+NON_MUSIC_TITLE_RE = re.compile(
+    r"\b("
+    r"podcast|entrevista|interview|reacci[oó]n|reaction|reacts?\s+to|"
+    r"gameplay|walkthrough|let'?s\s+play|tutorial|how\s+to|unboxing|"
+    r"review|rese[nñ]a|resumen|trailer|tr[aá]iler|teaser|vlog|"
+    r"noticias|breaking\s+news|documental|documentary|behind\s+the\s+scenes|"
+    r"making\s+of|bloopers|funny\s+moments|prank|challenge|top\s+\d+\s+worst|"
+    r"explained|explicado|historia\s+de|biograf[ií]a|vs\.?\s+battle\s+rap\s+reaction|"
+    r"storytime|curiosidades|iceberg|tier\s*list|exposed|pol[eé]mica|an[aá]lisis|"
+    r"shady\s+cases|no\s+sea\s+de\s+fiar|linkedin"
+    r")\b",
+    flags=re.IGNORECASE,
+)
+
+MUSIC_HINT_RE = re.compile(
+    r"\b(m[uú]sica|music|song|canci[oó]n|audio|remix|live|en\s+vivo|cover|album|[aá]lbum|"
+    r"ost|beat|beats|lo-?fi|radio|mix|session|sesi[oó]n|bzrp|karaoke|instrumental|official)\b",
+    flags=re.IGNORECASE,
+)
+
+LONG_QUERY_RE = re.compile(
+    r"\b(mix|set|dj|session|sesi[oó]n|full\s+album|[aá]lbum\s+completo|concierto|concert|live|hour|hora|hours|horas|study|estudiar|sleep|dormir|podcast)\b",
+    flags=re.IGNORECASE,
+)
+
+
+NON_LATIN_SCRIPT_RE = re.compile(
+    r"[\u0400-\u04FF\u0600-\u06FF\u0900-\u0D7F\u0E00-\u0E7F\u3040-\u30FF\u4E00-\u9FFF\uAC00-\uD7AF]"
+)
+
+NON_REGIONAL_CHANNEL_RE = re.compile(
+    r"\b(t-?series|play\s*dmf|zee\s*music|saregama|tips\s*official|desi\s*music\s*factory|"
+    r"aditya\s*music|wave\s*music|sony\s*music\s*india|speed\s*records|white\s*hill\s*music|"
+    r"yrf|eros\s*now|lahari\s*music|junglee\s*music|think\s*music\s*india)\b",
+    flags=re.IGNORECASE,
+)
+
+
+def _is_regional_music_ok(item: dict[str, Any]) -> bool:
+    """Descarta escrituras ajenas (árabe, hindi, cirílico, CJK) y sellos de Bollywood."""
+    title = str(item.get("title") or "")
+    artist = str(item.get("artist") or "")
+    if NON_LATIN_SCRIPT_RE.search(title) or NON_LATIN_SCRIPT_RE.search(artist):
+        return False
+    if NON_REGIONAL_CHANNEL_RE.search(artist) or NON_REGIONAL_CHANNEL_RE.search(title):
+        return False
+    return True
+
+
+def _is_music_entry(
+    item: dict[str, Any],
+    *,
+    query: str = "",
+    min_duration: int = 45,
+    max_duration: int = 900,
+) -> bool:
+    """Filtra Shorts, directos, podcasts, reacciones, gameplays y vídeos no musicales."""
+    title = str(item.get("title") or "")
+    dur = int(item.get("duration") or 0)
+
+    # Si el usuario pidió explícitamente un mix/set/álbum/concierto, permitimos mayor duración.
+    effective_max = 7200 if (query and LONG_QUERY_RE.search(query)) else max_duration
+    if dur > 0 and (dur < min_duration or dur > effective_max):
+        return False
+
+    # Si el título parece vídeo no musical (entrevista, reacción, gameplay, tutorial...),
+    # lo descartamos salvo que el usuario haya buscado esa palabra a propósito.
+    match = NON_MUSIC_TITLE_RE.search(title)
+    if match:
+        if not query or match.group(0).casefold() not in query.casefold():
+            return False
+    return True
+
+
+def _run_search(_source: str, query: str, limit: int) -> list[dict[str, Any]]:
+    # Si la búsqueda es corta (1-2 palabras) y no menciona música, sesgamos hacia música
+    # para evitar vídeos hablados ajenos (ej. "linkin" -> LinkedIn).
+    words = query.split()
+    search_term = f"{query} music" if (len(words) <= 2 and not MUSIC_HINT_RE.search(query)) else query
+    # Pedimos un pequeño margen sin superar 1 página de YouTube (~20-22 ítems) para responder rápido.
+    fetch_count = min(limit + 6, 22)
+    opts = _ydl_opts(skip_download=True, extract_flat=True, playlistend=fetch_count)
+    with yt_dlp.YoutubeDL(opts) as ydl:
+        data = ydl.extract_info(f"ytsearch{fetch_count}:{search_term}", download=False)
+    entries = data.get("entries") if isinstance(data, dict) else None
+    results: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for entry in entries or []:
+        if not isinstance(entry, dict):
+            continue
+        item = _normalize_search_entry("youtube", entry)
+        if not item or item["id"] in seen:
+            continue
+        if not _is_music_entry(item, query=query, min_duration=45, max_duration=660):
+            continue
+        seen.add(item["id"])
+        results.append(item)
+        if len(results) >= limit:
+            break
+    return results
+
+
+# --------------------------------------------------------------------------- #
+# Descubrir (tendencias de YouTube)
+# --------------------------------------------------------------------------- #
+
+YT_REGIONS = ("latam_intl", "latam", "us", "world")
+
+# Playlists oficiales verificadas del canal YouTube Music Global Charts (UCrKZcyOJVWnJ60zM1XWllNw)
+YT_REGIONAL_PLAYLISTS: dict[str, dict[str, list[str]]] = {
+    "latam_intl": {
+        "week": [
+            "https://www.youtube.com/playlist?list=PL4fGSI1pDJn6J8V3F1Nfgigbyrhd2fhgI",  # Top Colombia (Latam)
+            "https://www.youtube.com/playlist?list=PL4fGSI1pDJn69On1f-8NAvX_CYlx7QyZc",  # Top Music Videos US
+        ],
+        "month": [
+            "https://www.youtube.com/playlist?list=PL4fGSI1pDJn7fvWchioTU4Hr694rakoFq",  # Top Argentina (Latam)
+            "https://www.youtube.com/playlist?list=PL4fGSI1pDJn6O1LS0XSdF3RyO0Rq_LDeI",  # Top Songs US
+        ],
+        "allTime": [
+            "https://www.youtube.com/playlist?list=PL4fGSI1pDJn70HL5aWGmCq6gQf2qUrh53",  # Top Spain (Español)
+            "https://www.youtube.com/playlist?list=PL4fGSI1pDJn6O1LS0XSdF3RyO0Rq_LDeI",  # Top Songs US
+        ],
+    },
+    "latam": {
+        "week": [
+            "https://www.youtube.com/playlist?list=PL4fGSI1pDJn6J8V3F1Nfgigbyrhd2fhgI",  # Colombia
+            "https://www.youtube.com/playlist?list=PL4fGSI1pDJn7fvWchioTU4Hr694rakoFq",  # Argentina
+        ],
+        "month": [
+            "https://www.youtube.com/playlist?list=PL4fGSI1pDJn70HL5aWGmCq6gQf2qUrh53",  # España
+            "https://www.youtube.com/playlist?list=PL4fGSI1pDJn6J8V3F1Nfgigbyrhd2fhgI",  # Colombia
+        ],
+        "allTime": [
+            "https://www.youtube.com/playlist?list=PL4fGSI1pDJn6azVrDd92CNW7SGzJWulAE",  # Chile
+            "https://www.youtube.com/playlist?list=PL4fGSI1pDJn4pUfp4kzYqLnPcm5uaXjzt",  # Perú
+        ],
+    },
+    "us": {
+        "week": ["https://www.youtube.com/playlist?list=PL4fGSI1pDJn69On1f-8NAvX_CYlx7QyZc"],
+        "month": ["https://www.youtube.com/playlist?list=PL4fGSI1pDJn6O1LS0XSdF3RyO0Rq_LDeI"],
+        "allTime": ["https://www.youtube.com/playlist?list=PL4fGSI1pDJn6O1LS0XSdF3RyO0Rq_LDeI"],
+    },
+    "world": {
+        "week": ["https://www.youtube.com/playlist?list=PL4fGSI1pDJn6puJdseH2Rt9sMvt9E2M4i"],
+        "month": ["https://www.youtube.com/playlist?list=PL4fGSI1pDJn5kI81J1fYWK5eZRl1zJ5kM"],
+        "allTime": ["https://www.youtube.com/playlist?list=PL4fGSI1pDJn6O1LS0XSdF3RyO0Rq_LDeI"],
+    },
+}
+
+YT_DISCOVER_GENRES: dict[str, tuple[str, str]] = {
+    "Latin": ("Latino", "musica latina reggaeton"),
+    "Pop": ("Pop", "pop music"),
+    "Electronic": ("Electrónica", "electronic edm music"),
+    "Hip-Hop/Rap": ("Hip-Hop", "hip hop rap"),
+    "Lo-Fi": ("Lo-Fi", "lofi hip hop beats"),
+    "Rock": ("Rock", "rock music"),
+    "House": ("House", "house music"),
+    "Techno": ("Techno", "techno music"),
+    "Dubstep": ("Dubstep", "dubstep bass"),
+    "Drum & Bass": ("Drum & Bass", "drum and bass dnb"),
+    "Trap": ("Trap", "trap music"),
+    "R&B/Soul": ("R&B / Soul", "r&b soul music"),
+    "Alternative": ("Alternativa", "indie alternative rock"),
+    "Metal": ("Metal", "heavy metal rock"),
+    "Ambient": ("Ambient", "ambient chill music"),
+    "Folk": ("Folk", "indie folk acoustic"),
+    "Soundtrack": ("Soundtrack", "epic soundtrack score"),
+}
+
+YT_TIME_SUFFIX: dict[str, str] = {
+    "week": "new hits official audio",
+    "month": "top hits official music video",
+    "allTime": "best songs official audio",
+}
+
+
+def _extract_yt_discover(
+    target: str,
+    limit: int,
+    *,
+    genre_label: str = "",
+    max_duration: int = 900,
+    regional_filter: bool = True,
+) -> list[dict[str, Any]]:
+    fetch_count = min(limit + 12, 42)
+    opts = _ydl_opts(skip_download=True, extract_flat=True, noplaylist=False, playlistend=fetch_count)
+    with yt_dlp.YoutubeDL(opts) as ydl:
+        data = ydl.extract_info(target, download=False)
+    entries = data.get("entries") if isinstance(data, dict) else None
+    results: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for entry in entries or []:
+        if not isinstance(entry, dict):
+            continue
+        item = _normalize_search_entry("youtube", entry, genre=genre_label)
+        if not item or item["id"] in seen:
+            continue
+        dur = item.get("duration") or 0
+        # Descarta directos sin duración, Shorts (<45s), vídeos no musicales y recopilatorios largos.
+        if dur < 45 or not _is_music_entry(item, min_duration=45, max_duration=max_duration):
+            continue
+        if regional_filter and not _is_regional_music_ok(item):
+            continue
+        seen.add(item["id"])
+        results.append(item)
+        if len(results) >= limit:
+            break
+    return results
+
+
+def _interleave_unique(lists: list[list[dict[str, Any]]], limit: int) -> list[dict[str, Any]]:
+    out: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    max_len = max((len(lst) for lst in lists), default=0)
+    for idx in range(max_len):
+        for lst in lists:
+            if idx >= len(lst):
+                continue
+            item = lst[idx]
+            if item["id"] in seen:
+                continue
+            seen.add(item["id"])
+            out.append(item)
+            if len(out) >= limit:
+                return out
+    return out
+
+
+def _run_youtube_discover(genre: str, period: str, limit: int, *, region: str = "latam_intl") -> list[dict[str, Any]]:
+    clean_period = period if period in ("week", "month", "allTime") else "week"
+    clean_genre = (genre or "").strip()
+    clean_region = region if region in YT_REGIONS else "latam_intl"
+    use_regional_filter = clean_region != "world"
+
+    if not clean_genre:
+        urls = YT_REGIONAL_PLAYLISTS.get(clean_region, YT_REGIONAL_PLAYLISTS["latam_intl"]).get(clean_period, [])
+        if urls:
+            per_list = max(limit, 18) if len(urls) == 1 else max((limit // len(urls)) + 6, 14)
+            label = "Top Latino" if clean_region == "latam" else ("Top EE. UU." if clean_region == "us" else "Top YouTube")
+            try:
+                if len(urls) == 1:
+                    items = _extract_yt_discover(urls[0], limit, genre_label=label, regional_filter=use_regional_filter)
+                else:
+                    with ThreadPoolExecutor(max_workers=len(urls)) as pool:
+                        futs = [
+                            pool.submit(_extract_yt_discover, u, per_list, genre_label=label, regional_filter=use_regional_filter)
+                            for u in urls
+                        ]
+                        lists = []
+                        for f in futs:
+                            with contextlib.suppress(Exception):
+                                lists.append(f.result())
+                    items = _interleave_unique(lists, limit)
+                if items:
+                    return items
+            except Exception as exc:  # noqa: BLE001
+                log.warning("Playlist de tendencias YouTube (%s/%s) falló, usando búsqueda: %s", clean_region, clean_period, _clean_error(exc))
+        fallback_q = f"top music {YT_TIME_SUFFIX[clean_period]}"
+        return _extract_yt_discover(f"ytsearch{min(limit + 10, 35)}:{fallback_q}", limit, genre_label="Top YouTube")
+
+    label, query_base = YT_DISCOVER_GENRES.get(clean_genre, (clean_genre, f"{clean_genre} music"))
+    max_dur = 1800 if clean_genre in ("Lo-Fi", "Ambient") else 900
+    query = f"{query_base} {YT_TIME_SUFFIX[clean_period]}"
+    return _extract_yt_discover(f"ytsearch{min(limit + 10, 35)}:{query}", limit, genre_label=label, max_duration=max_dur)
+
+
+def _run_related(_source: str, ident: str, limit: int) -> list[dict[str, Any]]:
+    fetch_count = min(limit + 6, 35)
+    url = f"https://www.youtube.com/watch?v={ident}&list=RD{ident}"
+    opts = _ydl_opts(skip_download=True, extract_flat=True, noplaylist=False, playlistend=fetch_count)
+    with yt_dlp.YoutubeDL(opts) as ydl:
+        data = ydl.extract_info(url, download=False)
+    entries = data.get("entries") if isinstance(data, dict) else None
+    results: list[dict[str, Any]] = []
+    seen: set[str] = {ident}
+    for entry in entries or []:
+        if not isinstance(entry, dict):
+            continue
+        item = _normalize_search_entry("youtube", entry)
+        if not item or item["id"] in seen:
+            continue
+        if not _is_music_entry(item, min_duration=45, max_duration=900):
+            continue
+        seen.add(item["id"])
+        results.append(item)
+        if len(results) >= limit:
+            break
+    return results
+
+
+# --------------------------------------------------------------------------- #
+# Resolución de audio (yt-dlp)
+# --------------------------------------------------------------------------- #
+
+
+def _normalize_prefer(prefer: str) -> str:
+    val = (prefer or "").strip().lower()
+    return "aac" if val == "aac" else "opus"
+
+
+def _normalize_codec(acodec: Any, ext: str = "") -> str:
+    raw = str(acodec or "").strip().lower()
+    if raw and raw != "none":
+        if "opus" in raw:
+            return "OPUS"
+        if "mp4a" in raw or "aac" in raw:
+            return "AAC"
+        if "mp3" in raw or "mpeg" in raw:
+            return "MP3"
+        if "vorbis" in raw:
+            return "VORBIS"
+        if "flac" in raw:
+            return "FLAC"
+        if "pcm" in raw or "wav" in raw:
+            return "WAV"
+        return raw.split(".")[0].upper()[:10]
+    ext_low = (ext or "").strip().lower().lstrip(".")
+    return {
+        "webm": "OPUS",
+        "opus": "OPUS",
+        "ogg": "OGG",
+        "m4a": "AAC",
+        "mp4": "AAC",
+        "aac": "AAC",
+        "mp3": "MP3",
+        "flac": "FLAC",
+        "wav": "WAV",
+    }.get(ext_low, ext_low.upper()[:10] if ext_low else "")
+
+
+def _extract_audio_meta(source_dict: dict[str, Any], ext: str = "", parent_info: Optional[dict[str, Any]] = None) -> dict[str, Any]:
+    raw_abr = source_dict.get("abr") or source_dict.get("tbr") or 0
+    try:
+        abr = max(0, int(round(float(raw_abr))))
+    except (TypeError, ValueError):
+        abr = 0
+    raw_asr = source_dict.get("asr") or 0
+    try:
+        asr = max(0, int(round(float(raw_asr))))
+    except (TypeError, ValueError):
+        asr = 0
+    codec = _normalize_codec(source_dict.get("acodec"), ext)
+    loudness_raw = source_dict.get("loudness")
+    if loudness_raw is None and isinstance(parent_info, dict):
+        loudness_raw = parent_info.get("loudness")
+    loudness_db: Optional[float] = None
+    if loudness_raw is not None:
+        try:
+            val = float(loudness_raw)
+            if -30.0 <= val <= 30.0:
+                loudness_db = round(val, 2)
+        except (TypeError, ValueError):
+            loudness_db = None
+    return {
+        "codec": codec,
+        "abr": abr,
+        "asr": asr,
+        "ext": (ext or "").lower().lstrip("."),
+        "loudness_db": loudness_db,
+    }
+
+
+def _audio_meta_headers(entry: Resolved) -> dict[str, str]:
+    headers: dict[str, str] = {}
+    if entry.codec:
+        headers["X-Sonora-Codec"] = entry.codec
+    if entry.abr > 0:
+        headers["X-Sonora-Bitrate"] = str(entry.abr)
+    if entry.asr > 0:
+        headers["X-Sonora-SampleRate"] = str(entry.asr)
+    if entry.loudness_db is not None:
+        headers["X-Sonora-Loudness"] = str(entry.loudness_db)
+    return headers
+
+
+def _direct_resolved(
+    stream_url: str,
+    headers: dict[str, Any],
+    ext: str,
+    now: float,
+    meta: Optional[dict[str, Any]] = None,
+) -> Resolved:
+    expires = now + RESOLVE_TTL
+    url_exp = _url_expiry(stream_url)
+    if url_exp > 0:
+        expires = min(expires, max(now + 60.0, url_exp - 300.0))
+    clean_headers = {str(k): str(v) for k, v in (headers or {}).items() if isinstance(v, (str, int, float))}
+    m = meta or {}
+    return Resolved(
+        kind="direct",
+        created=now,
+        expires=expires,
+        url=stream_url,
+        headers=clean_headers,
+        mime=_guess_mime(ext),
+        codec=str(m.get("codec") or _normalize_codec("", ext)),
+        abr=int(m.get("abr") or 0),
+        asr=int(m.get("asr") or 0),
+        ext=str(m.get("ext") or ext),
+        loudness_db=m.get("loudness_db"),
+    )
+
+
+def _pick_progressive_format(info: dict[str, Any], now: float, prefer: str = "opus") -> Optional[Resolved]:
+    """Elige el mejor formato progresivo HTTP (Opus 48 kHz por defecto o M4A/AAC en Safari)."""
+    best: Optional[dict[str, Any]] = None
+    best_score = -1.0
+    prefer_opus = _normalize_prefer(prefer) == "opus"
+    for fmt in info.get("formats") or []:
+        if not isinstance(fmt, dict):
+            continue
+        if fmt.get("acodec") == "none" or not fmt.get("url"):
+            continue
+        if not str(fmt.get("protocol") or "").startswith("http"):
+            continue
+        ext = str(fmt.get("ext") or "").lower()
+        acodec = str(fmt.get("acodec") or "").lower()
+        try:
+            abr = float(fmt.get("abr") or fmt.get("tbr") or 0)
+        except (TypeError, ValueError):
+            abr = 0.0
+        score = abr
+        if prefer_opus:
+            if "opus" in acodec or ext in ("webm", "opus"):
+                score += 45
+            elif ext == "m4a" or "mp4a" in acodec or "aac" in acodec:
+                score += 22
+            elif ext == "mp3":
+                score += 10
+        else:
+            if ext == "m4a" or "mp4a" in acodec or "aac" in acodec:
+                score += 45
+            elif ext == "mp3":
+                score += 25
+            elif "opus" in acodec or ext in ("webm", "opus", "ogg"):
+                score += 5
+        if score > best_score:
+            best, best_score = fmt, score
+    if not best:
+        return None
+    ext = str(best.get("ext") or ("webm" if prefer_opus else "m4a"))
+    headers = best.get("http_headers") or info.get("http_headers") or {}
+    meta = _extract_audio_meta(best, ext, info)
+    return _direct_resolved(str(best["url"]), headers, ext, now, meta)
+
+
+def _resolve_youtube_direct(ident: str, prefer: str = "opus") -> Optional[Resolved]:
+    pref = _normalize_prefer(prefer)
+    if pref == "opus":
+        selector = (
+            "bestaudio[protocol^=http][acodec^=opus]/bestaudio[protocol^=http][ext=webm]/"
+            "bestaudio[protocol^=http][ext=m4a]/bestaudio[protocol^=http][ext=mp3]/"
+            "bestaudio[protocol^=http]/bestaudio/best"
+        )
+    else:
+        selector = (
+            "bestaudio[protocol^=http][ext=m4a]/bestaudio[protocol^=http][ext=mp3]/"
+            "bestaudio[protocol^=http][ext=webm]/bestaudio[protocol^=http]/bestaudio/best"
+        )
+    opts = _ydl_opts(skip_download=True, format=selector)
+    with yt_dlp.YoutubeDL(opts) as ydl:
+        info = ydl.extract_info(_watch_url("youtube", ident), download=False)
+    if not isinstance(info, dict):
+        raise ResolveError("yt-dlp no devolvió información del audio.")
+    if info.get("is_live") or str(info.get("live_status") or "") in ("is_live", "is_upcoming"):
+        raise ResolveError("Es una emisión en directo de YouTube; Sonora no puede reproducir directos.")
+    now = time.time()
+    stream_url = str(info.get("url") or "")
+    protocol = str(info.get("protocol") or "")
+    headers = info.get("http_headers") or {}
+    ext = str(info.get("ext") or ("webm" if pref == "opus" else "m4a"))
+    if stream_url and protocol.startswith("http"):
+        meta = _extract_audio_meta(info, ext, info)
+        return _direct_resolved(stream_url, headers, ext, now, meta)
+    # Algunos vídeos solo ofrecen HLS/DASH: probamos a mano entre sus formatos.
+    return _pick_progressive_format(info, now, pref)
+
+
+def _prune_audio_cache(keep: Path) -> None:
+    try:
+        files = sorted((p for p in AUDIO_CACHE_DIR.iterdir() if p.is_file()), key=lambda p: p.stat().st_mtime)
+        total = sum(p.stat().st_size for p in files)
+        keep_resolved = keep.resolve()
+        for path in files:
+            if total <= AUDIO_CACHE_MAX_BYTES:
+                break
+            if path.resolve() == keep_resolved:
+                continue
+            try:
+                size = path.stat().st_size
+                path.unlink()
+                total -= size
+            except OSError:
+                continue
+    except OSError:
+        return
+
+
+def _download_audio_file(source: str, ident: str) -> Resolved:
+    """Descarga el audio a la caché local (respaldo si una pista solo ofrece HLS)."""
+    AUDIO_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+    key = _cache_key(source, ident)
+    outtmpl = str(AUDIO_CACHE_DIR / f"{key}.%(ext)s")
+    # Limpia restos de intentos anteriores para no servir un archivo viejo o parcial.
+    for old in glob.glob(str(AUDIO_CACHE_DIR / f"{key}.*")):
+        with contextlib.suppress(OSError):
+            Path(old).unlink()
+    opts = _ydl_opts(
+        format="bestaudio/best",
+        outtmpl=outtmpl,
+        noprogress=True,
+        retries=3,
+        fragment_retries=3,
+        concurrent_fragment_downloads=4,
+    )
+    with yt_dlp.YoutubeDL(opts) as ydl:
+        info = ydl.extract_info(_watch_url(source, ident), download=True)
+    path: Optional[Path] = None
+    if isinstance(info, dict):
+        for item in info.get("requested_downloads") or []:
+            if not isinstance(item, dict):
+                continue
+            candidate = item.get("filepath") or item.get("_filename")
+            if candidate and Path(candidate).is_file():
+                path = Path(candidate)
+                break
+    if path is None:
+        matches = [Path(p) for p in glob.glob(str(AUDIO_CACHE_DIR / f"{key}.*"))]
+        matches = [p for p in matches if p.is_file() and p.stat().st_size > 0 and not p.name.endswith(".part")]
+        matches.sort(key=lambda p: p.stat().st_mtime, reverse=True)
+        path = matches[0] if matches else None
+    if path is None or not path.is_file() or path.stat().st_size == 0:
+        raise RuntimeError("yt-dlp no generó el archivo de audio.")
+    _prune_audio_cache(path)
+    ext = path.suffix.lstrip(".")
+    meta = _extract_audio_meta(info if isinstance(info, dict) else {}, ext, info if isinstance(info, dict) else None)
+    return Resolved(
+        kind="file",
+        created=time.time(),
+        expires=float("inf"),
+        mime=_guess_mime(ext),
+        path=path,
+        codec=meta["codec"],
+        abr=meta["abr"],
+        asr=meta["asr"],
+        ext=meta["ext"],
+        loudness_db=meta["loudness_db"],
+    )
+
+
+def _find_cached_audio_file(source: str, ident: str) -> Optional[Resolved]:
+    """Reutiliza un audio completo ya descargado en disco tras reiniciar el servidor."""
+    if not AUDIO_CACHE_DIR.is_dir():
+        return None
+    key = _cache_key(source, ident)
+    matches = [
+        Path(p)
+        for p in glob.glob(str(AUDIO_CACHE_DIR / f"{key}.*"))
+        if not p.endswith((".part", ".ytdl")) and ".part-" not in Path(p).name
+    ]
+    valid = [p for p in matches if p.is_file() and p.stat().st_size > 1024]
+    if not valid:
+        return None
+    valid.sort(key=lambda p: p.stat().st_mtime, reverse=True)
+    path = valid[0]
+    ext = path.suffix.lstrip(".")
+    return Resolved(
+        kind="file",
+        created=time.time(),
+        expires=float("inf"),
+        mime=_guess_mime(ext),
+        path=path,
+        codec=_normalize_codec("", ext),
+        ext=ext.lower(),
+    )
+
+
+def _resolve_sync(source: str, ident: str, prefer: str = "opus") -> Resolved:
+    if source == "youtube":
+        direct = _resolve_youtube_direct(ident, prefer)
+        if direct is not None:
+            return direct
+    cached_file = _find_cached_audio_file(source, ident)
+    if cached_file is not None:
+        return cached_file
+    return _download_audio_file(source, ident)
+
+
+async def _get_resolved(source: str, ident: str, *, prefer: str = "opus", force_refresh: bool = False) -> Resolved:
+    pref = _normalize_prefer(prefer) if source == "youtube" else "default"
+    key = (source, ident, pref)
+    now = time.time()
+
+    def _fresh(entry: Optional[Resolved]) -> bool:
+        if entry is None:
+            return False
+        if entry.kind == "direct":
+            return bool(entry.url) and entry.expires > now
+        return bool(entry.path and entry.path.is_file())
+
+    entry = _resolve_cache.get(key)
+    if not force_refresh and _fresh(entry):
+        return entry  # type: ignore[return-value]
+
+    async with _get_lock(key):
+        entry = _resolve_cache.get(key)
+        if not force_refresh and _fresh(entry):
+            return entry  # type: ignore[return-value]
+        if force_refresh:
+            _resolve_cache.pop(key, None)
+        fresh = await asyncio.to_thread(_resolve_sync, source, ident, pref)
+        _resolve_cache[key] = fresh
+        return fresh
+
+
+# --------------------------------------------------------------------------- #
+# Streaming (proxy directo y archivos en caché con Range)
+# --------------------------------------------------------------------------- #
+
+
+def _parse_range(value: str, size: int) -> Any:
+    """Devuelve (start, end), "unsatisfiable" o None si no es un Range de un tramo."""
+    match = re.match(r"^\s*bytes=(\d*)-(\d*)\s*$", value or "")
+    if not match:
+        return None
+    first, last = match.group(1), match.group(2)
+    if not first and not last:
+        return None
+    try:
+        if not first:
+            length = int(last)
+            if length <= 0:
+                return "unsatisfiable"
+            return max(0, size - length), size - 1
+        start = int(first)
+        end = int(last) if last else size - 1
+        if start >= size or end < start:
+            return "unsatisfiable"
+        return start, min(end, size - 1)
+    except ValueError:
+        return None
+
+
+def _range_headers() -> dict[str, str]:
+    return {"Accept-Ranges": "bytes", "Cache-Control": "no-store"}
+
+
+def _serve_file(path: Path, request: Request, entry: Optional[Resolved] = None) -> Response:
+    size = path.stat().st_size
+    if size <= 0:
+        raise HTTPException(status_code=502, detail="El archivo de audio está vacío.")
+    media_type = _guess_mime(path.suffix)
+    status = 200
+    start, end = 0, size - 1
+    range_header = request.headers.get("range")
+    if range_header:
+        parsed = _parse_range(range_header, size)
+        if parsed == "unsatisfiable":
+            return Response(
+                status_code=416,
+                headers={"Content-Range": f"bytes */{size}", "Accept-Ranges": "bytes"},
+            )
+        if isinstance(parsed, tuple):
+            start, end = parsed
+            status = 206
+    length = end - start + 1
+    headers = {
+        **_range_headers(),
+        **(_audio_meta_headers(entry) if entry else {}),
+        "Content-Length": str(length),
+    }
+    if status == 206:
+        headers["Content-Range"] = f"bytes {start}-{end}/{size}"
+    if request.method == "HEAD":
+        return Response(status_code=status, headers=headers, media_type=media_type)
+
+    async def body():
+        async with await anyio.open_file(path, "rb") as handle:
+            await handle.seek(start)
+            remaining = length
+            while remaining > 0:
+                chunk = await handle.read(min(STREAM_CHUNK, remaining))
+                if not chunk:
+                    break
+                remaining -= len(chunk)
+                yield chunk
+
+    return StreamingResponse(body(), status_code=status, media_type=media_type, headers=headers)
+
+
+_http_client: Optional[httpx.AsyncClient] = None
+
+
+def _get_http_client() -> httpx.AsyncClient:
+    global _http_client
+    if _http_client is None or _http_client.is_closed:
+        _http_client = httpx.AsyncClient(
+            timeout=httpx.Timeout(connect=10.0, read=45.0, write=30.0, pool=10.0),
+            limits=httpx.Limits(max_keepalive_connections=20, max_connections=40, keepalive_expiry=60.0),
+            follow_redirects=True,
+        )
+    return _http_client
+
+
+YT_RANGE_CHUNK = 1024 * 1024  # 1 MB: evita el throttle de ~20 KB/s de googlevideo.com
+OPEN_RANGE_RE = re.compile(r"^\s*bytes=(\d+)-\s*$")
+
+
+async def _proxy_direct_chunked(
+    source: str,
+    ident: str,
+    entry: Resolved,
+    request: Request,
+    *,
+    prefer: str = "opus",
+    start: int = 0,
+    as_partial: bool = False,
+    retried: bool = False,
+) -> Response:
+    """Transmite YouTube en bloques Range de 1 MB para evitar el throttle de googlevideo."""
+    base_headers: dict[str, str] = {}
+    for key, value in (entry.headers or {}).items():
+        if isinstance(value, str) and value:
+            base_headers[key] = value
+    base_headers.setdefault("User-Agent", DEFAULT_UA)
+    base_headers["Accept-Encoding"] = "identity"
+
+    client = _get_http_client()
+    first_end = start + YT_RANGE_CHUNK - 1
+    first_headers = {**base_headers, "Range": f"bytes={start}-{first_end}"}
+
+    try:
+        req = client.build_request("GET", entry.url, headers=first_headers)
+        first_resp = await client.send(req, stream=True)
+    except httpx.HTTPError as exc:
+        raise HTTPException(
+            status_code=502,
+            detail=f"No se pudo conectar con la fuente de audio ({exc.__class__.__name__}).",
+        ) from exc
+
+    if first_resp.status_code in (401, 403, 404, 410) and not retried:
+        preview = b""
+        with contextlib.suppress(Exception):
+            preview = (await first_resp.aread())[:160]
+        await first_resp.aclose()
+        log.warning("Upstream %s para %s:%s; renovando URL (%s)", first_resp.status_code, source, ident, preview[:80])
+        with contextlib.suppress(Exception):
+            invalidate_resolve(source, ident, prefer)
+            fresh = await _get_resolved(source, ident, prefer=prefer, force_refresh=True)
+            if fresh.kind == "file" and fresh.path:
+                return _serve_file(fresh.path, request, fresh)
+            if fresh.kind == "direct":
+                return await _proxy_direct_chunked(
+                    source, ident, fresh, request, prefer=prefer, start=start, as_partial=as_partial, retried=True
+                )
+        raise HTTPException(status_code=502, detail=f"La fuente de audio respondió {first_resp.status_code}.")
+
+    if first_resp.status_code >= 400:
+        await first_resp.aclose()
+        raise HTTPException(status_code=502, detail=f"La fuente de audio respondió {first_resp.status_code}.")
+
+    media_type = first_resp.headers.get("content-type") or entry.mime
+    cr = first_resp.headers.get("content-range") or ""
+    cr_match = re.match(r"^bytes\s+(\d+)-(\d+)/(\d+)$", cr)
+
+    if first_resp.status_code != 206 or not cr_match:
+        out_headers = {**_range_headers(), **_audio_meta_headers(entry)}
+        for name in ("content-range", "content-length"):
+            val = first_resp.headers.get(name)
+            if val:
+                out_headers[name] = val
+
+        async def single_body():
+            try:
+                async for chunk in first_resp.aiter_raw():
+                    yield chunk
+            finally:
+                with contextlib.suppress(Exception):
+                    await first_resp.aclose()
+
+        return StreamingResponse(single_body(), status_code=first_resp.status_code, media_type=media_type, headers=out_headers)
+
+    got_end = int(cr_match.group(2))
+    total_size = int(cr_match.group(3))
+    remaining_len = max(0, total_size - start)
+    out_headers = {**_range_headers(), **_audio_meta_headers(entry), "Content-Length": str(remaining_len)}
+    status_code = 200
+    if as_partial:
+        status_code = 206
+        out_headers["Content-Range"] = f"bytes {start}-{total_size - 1}/{total_size}"
+
+    if request.method == "HEAD":
+        await first_resp.aclose()
+        return Response(status_code=status_code, media_type=media_type, headers=out_headers)
+
+    async def chunked_body():
+        pos = got_end + 1
+        try:
+            async for data in first_resp.aiter_raw():
+                yield data
+        finally:
+            with contextlib.suppress(Exception):
+                await first_resp.aclose()
+
+        while pos < total_size:
+            end = min(pos + YT_RANGE_CHUNK - 1, total_size - 1)
+            next_headers = {**base_headers, "Range": f"bytes={pos}-{end}"}
+            next_resp = None
+            try:
+                next_req = client.build_request("GET", entry.url, headers=next_headers)
+                next_resp = await client.send(next_req, stream=True)
+                if next_resp.status_code >= 400:
+                    break
+                async for data in next_resp.aiter_raw():
+                    yield data
+            except httpx.HTTPError:
+                break
+            finally:
+                if next_resp is not None:
+                    with contextlib.suppress(Exception):
+                        await next_resp.aclose()
+            pos = end + 1
+
+    return StreamingResponse(chunked_body(), status_code=status_code, media_type=media_type, headers=out_headers)
+
+
+async def _proxy_direct(
+    source: str,
+    ident: str,
+    entry: Resolved,
+    request: Request,
+    *,
+    prefer: str = "opus",
+    retried: bool = False,
+) -> Response:
+    range_header = request.headers.get("range")
+    # En YouTube, pedir sin Range o con Range abierto (bytes=0-) dispara el throttle de ~20 KB/s.
+    # Lo servimos en bloques Range de 1 MB a máxima velocidad.
+    if source == "youtube":
+        if not range_header:
+            return await _proxy_direct_chunked(
+                source, ident, entry, request, prefer=prefer, start=0, as_partial=False, retried=retried
+            )
+        open_match = OPEN_RANGE_RE.match(range_header)
+        if open_match:
+            return await _proxy_direct_chunked(
+                source,
+                ident,
+                entry,
+                request,
+                prefer=prefer,
+                start=int(open_match.group(1)),
+                as_partial=True,
+                retried=retried,
+            )
+
+    headers: dict[str, str] = {}
+    for key, value in (entry.headers or {}).items():
+        if isinstance(value, str) and value:
+            headers[key] = value
+    headers.setdefault("User-Agent", DEFAULT_UA)
+    headers["Accept-Encoding"] = "identity"
+    if range_header:
+        headers["Range"] = range_header
+
+    client = _get_http_client()
+    try:
+        req = client.build_request("GET", entry.url, headers=headers)
+        upstream = await client.send(req, stream=True)
+    except httpx.HTTPError as exc:
+        raise HTTPException(
+            status_code=502,
+            detail=f"No se pudo conectar con la fuente de audio ({exc.__class__.__name__}).",
+        ) from exc
+
+    # La URL de googlevideo puede caducar o ser revocada: reintenta una vez.
+    if upstream.status_code in (401, 403, 404, 410) and not retried:
+        preview = b""
+        with contextlib.suppress(Exception):
+            preview = (await upstream.aread())[:160]
+        await upstream.aclose()
+        log.warning("Upstream %s para %s:%s; renovando URL (%s)", upstream.status_code, source, ident, preview[:80])
+        with contextlib.suppress(Exception):
+            invalidate_resolve(source, ident, prefer)
+            fresh = await _get_resolved(source, ident, prefer=prefer, force_refresh=True)
+            if fresh.kind == "file" and fresh.path:
+                return _serve_file(fresh.path, request, fresh)
+            if fresh.kind == "direct":
+                return await _proxy_direct(source, ident, fresh, request, prefer=prefer, retried=True)
+        raise HTTPException(status_code=502, detail=f"La fuente de audio respondió {upstream.status_code}.")
+
+    if upstream.status_code >= 400:
+        await upstream.aclose()
+        raise HTTPException(status_code=502, detail=f"La fuente de audio respondió {upstream.status_code}.")
+
+    out_headers = {**_range_headers(), **_audio_meta_headers(entry)}
+    for name in ("content-range", "content-length"):
+        value = upstream.headers.get(name)
+        if value:
+            out_headers[name] = value
+    media_type = upstream.headers.get("content-type") or entry.mime
+
+    async def body():
+        try:
+            async for chunk in upstream.aiter_raw():
+                yield chunk
+        finally:
+            with contextlib.suppress(Exception):
+                await upstream.aclose()
+
+    return StreamingResponse(body(), status_code=upstream.status_code, media_type=media_type, headers=out_headers)
+
+
+# --------------------------------------------------------------------------- #
+# Aplicación FastAPI
+# --------------------------------------------------------------------------- #
+
+
+@contextlib.asynccontextmanager
+async def _lifespan(_app: FastAPI):
+    _get_http_client()
+    try:
+        yield
+    finally:
+        global _http_client
+        if _http_client is not None and not _http_client.is_closed:
+            await _http_client.aclose()
+            _http_client = None
+
+
+app = FastAPI(title="Sonora backend", version=APP_VERSION, docs_url=None, redoc_url=None, lifespan=_lifespan)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=False,
+    allow_methods=["GET", "POST", "HEAD", "OPTIONS"],
+    allow_headers=["*"],
+    expose_headers=[
+        "Content-Range",
+        "Accept-Ranges",
+        "Content-Length",
+        "X-Sonora-Codec",
+        "X-Sonora-Bitrate",
+        "X-Sonora-SampleRate",
+        "X-Sonora-Loudness",
+    ],
+)
+
+
+@app.get("/api/health")
+async def api_health() -> dict[str, Any]:
+    return {
+        "ok": True,
+        "version": APP_VERSION,
+        "yt_dlp": getattr(yt_dlp.version, "__version__", "desconocida"),
+        "ffmpeg": _ffmpeg_available(),
+        "cookies": bool(_cookies_file()),
+        "sources": list(SOURCES),
+        "cache": _cache_stats(),
+    }
+
+
+@app.get("/api/search")
+async def api_search(
+    source: str = Query("youtube"),
+    q: str = Query(""),
+    limit: int = Query(15),
+) -> dict[str, Any]:
+    src = (source or "youtube").strip().lower()
+    if src not in SOURCES:
+        raise HTTPException(status_code=400, detail="Fuente no válida. Sonora usa YouTube.")
+    query = " ".join((q or "").split())[:120]
+    if len(query) < 1:
+        raise HTTPException(status_code=400, detail="Escribe algo para buscar.")
+    count = max(1, min(int(limit or 15), 30))
+
+    cache_key = (src, query.casefold(), count)
+    now = time.time()
+    cached = _search_cache.get(cache_key)
+    if cached and now - cached[0] < SEARCH_TTL:
+        return {"source": src, "query": query, "cached": True, "results": cached[1]}
+
+    try:
+        results = await asyncio.to_thread(_run_search, src, query, count)
+    except yt_dlp.utils.DownloadError as exc:
+        detail = _clean_error(exc)
+        log.warning("Búsqueda fallida (%s) %r: %s", src, query, detail)
+        raise HTTPException(status_code=502, detail=f"yt-dlp no pudo buscar: {detail}") from exc
+    except Exception as exc:  # noqa: BLE001
+        log.exception("Error inesperado buscando %s %r", src, query)
+        raise HTTPException(status_code=500, detail="Error interno del backend al buscar.") from exc
+
+    _search_cache[cache_key] = (now, results)
+    if len(_search_cache) > SEARCH_CACHE_MAX:
+        oldest = sorted(_search_cache.items(), key=lambda item: item[1][0])[: len(_search_cache) - SEARCH_CACHE_MAX]
+        for key, _ in oldest:
+            _search_cache.pop(key, None)
+    return {"source": src, "query": query, "cached": False, "results": results}
+
+
+@app.get("/api/discover")
+async def api_discover(
+    genre: str = Query(""),
+    time_range: str = Query("week", alias="time"),
+    region: str = Query("latam_intl"),
+    limit: int = Query(26),
+) -> dict[str, Any]:
+    clean_genre = (genre or "").strip()[:60]
+    clean_time = time_range if time_range in ("week", "month", "allTime") else "week"
+    clean_region = region if region in YT_REGIONS else "latam_intl"
+    count = max(1, min(int(limit or 26), 30))
+
+    cache_key = (clean_region, clean_genre.casefold(), clean_time, count)
+    now = time.time()
+    cached = _discover_cache.get(cache_key)
+    if cached and now - cached[0] < DISCOVER_TTL:
+        return {"source": "youtube", "region": clean_region, "genre": clean_genre, "time": clean_time, "cached": True, "results": cached[1]}
+
+    try:
+        results = await asyncio.to_thread(_run_youtube_discover, clean_genre, clean_time, count, region=clean_region)
+    except yt_dlp.utils.DownloadError as exc:
+        detail = _clean_error(exc)
+        log.warning("Descubrir YouTube falló (%s, %r, %s): %s", clean_region, clean_genre, clean_time, detail)
+        raise HTTPException(status_code=502, detail=f"yt-dlp no pudo cargar tendencias de YouTube: {detail}") from exc
+    except Exception as exc:  # noqa: BLE001
+        log.exception("Error inesperado en descubrir YouTube (%s, %r, %s)", clean_region, clean_genre, clean_time)
+        raise HTTPException(status_code=500, detail="Error interno del backend al cargar tendencias.") from exc
+
+    _discover_cache[cache_key] = (now, results)
+    if len(_discover_cache) > DISCOVER_CACHE_MAX:
+        oldest = sorted(_discover_cache.items(), key=lambda item: item[1][0])[: len(_discover_cache) - DISCOVER_CACHE_MAX]
+        for key, _ in oldest:
+            _discover_cache.pop(key, None)
+    return {"source": "youtube", "region": clean_region, "genre": clean_genre, "time": clean_time, "cached": False, "results": results}
+
+
+@app.get("/api/related")
+async def api_related(
+    source: str = Query(""),
+    id: str = Query(""),
+    limit: int = Query(20),
+) -> dict[str, Any]:
+    src, track_id = _validate_source_id(source, id)
+    count = max(1, min(int(limit or 20), 30))
+
+    cache_key = (src, track_id, count)
+    now = time.time()
+    cached = _related_cache.get(cache_key)
+    if cached and now - cached[0] < RELATED_TTL:
+        return {"source": src, "id": track_id, "cached": True, "results": cached[1]}
+
+    try:
+        results = await asyncio.to_thread(_run_related, src, track_id, count)
+    except yt_dlp.utils.DownloadError as exc:
+        detail = _clean_error(exc)
+        log.warning("Relacionadas fallidas (%s:%s): %s", src, track_id, detail)
+        raise HTTPException(status_code=502, detail=f"yt-dlp no pudo obtener relacionadas: {detail}") from exc
+    except Exception as exc:  # noqa: BLE001
+        log.exception("Error inesperado obteniendo relacionadas %s:%s", src, track_id)
+        raise HTTPException(status_code=500, detail="Error interno del backend al buscar relacionadas.") from exc
+
+    _related_cache[cache_key] = (now, results)
+    if len(_related_cache) > RELATED_CACHE_MAX:
+        oldest = sorted(_related_cache.items(), key=lambda item: item[1][0])[: len(_related_cache) - RELATED_CACHE_MAX]
+        for key, _ in oldest:
+            _related_cache.pop(key, None)
+    return {"source": src, "id": track_id, "cached": False, "results": results}
+
+
+async def _handle_stream(source: str, ident: str, request: Request, prefer: str = "opus") -> Response:
+    src, track_id = _validate_source_id(source, ident)
+    pref = _normalize_prefer(prefer)
+    try:
+        entry = await _get_resolved(src, track_id, prefer=pref)
+    except ResolveError as exc:
+        log.info("Pista no reproducible %s:%s: %s", src, track_id, exc)
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    except yt_dlp.utils.DownloadError as exc:
+        detail = _clean_error(exc)
+        log.warning("No se pudo resolver %s:%s: %s", src, track_id, detail)
+        raise HTTPException(status_code=502, detail=f"yt-dlp no pudo obtener el audio: {detail}") from exc
+    except HTTPException:
+        raise
+    except Exception as exc:  # noqa: BLE001
+        log.exception("Error inesperado resolviendo %s:%s", src, track_id)
+        raise HTTPException(status_code=500, detail="Error interno del backend al preparar el audio.") from exc
+
+    if entry.kind == "file" and entry.path and entry.path.is_file():
+        return _serve_file(entry.path, request, entry)
+    if entry.kind == "direct" and entry.url:
+        return await _proxy_direct(src, track_id, entry, request, prefer=pref)
+    raise HTTPException(status_code=502, detail="El backend no pudo preparar el audio.")
+
+
+def _audio_info_payload(entry: Resolved) -> dict[str, Any]:
+    return {
+        "codec": entry.codec or "",
+        "abr": entry.abr or 0,
+        "asr": entry.asr or 0,
+        "ext": entry.ext or "",
+        "loudnessDb": entry.loudness_db,
+    }
+
+
+@app.get("/api/prefetch")
+async def api_prefetch(
+    source: str = Query(""),
+    id: str = Query(""),
+    prefer: str = Query("opus"),
+) -> dict[str, Any]:
+    src, track_id = _validate_source_id(source, id)
+    if src != "youtube":
+        return {"ok": False, "skipped": True, "reason": "Solo se pre-resuelve YouTube en memoria."}
+    pref = _normalize_prefer(prefer)
+    already = (src, track_id, pref) in _resolve_cache
+    try:
+        entry = await _get_resolved(src, track_id, prefer=pref)
+    except Exception as exc:  # noqa: BLE001
+        log.debug("Prefetch omitido %s:%s: %s", src, track_id, exc)
+        return {"ok": False, "cached": False}
+    return {"ok": True, "cached": already, "audio": _audio_info_payload(entry)}
+
+
+@app.get("/api/audio-info")
+async def api_audio_info(
+    source: str = Query(""),
+    id: str = Query(""),
+    prefer: str = Query("opus"),
+) -> dict[str, Any]:
+    src, track_id = _validate_source_id(source, id)
+    pref = _normalize_prefer(prefer) if src == "youtube" else "default"
+    entry = _resolve_cache.get((src, track_id, pref))
+    if entry is None:
+        try:
+            entry = await _get_resolved(src, track_id, prefer=pref)
+        except Exception as exc:  # noqa: BLE001
+            log.debug("Audio-info no disponible %s:%s: %s", src, track_id, exc)
+            return {"ok": False, "audio": None}
+    return {"ok": True, "audio": _audio_info_payload(entry)}
+
+
+def _make_qr_svg(text: str) -> str:
+    try:
+        import segno
+
+        qr = segno.make(text, error="m")
+        return qr.svg_inline(scale=6, border=2, dark="#0a0b0e", light="#ffffff")
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+@app.post("/api/backup")
+async def api_backup_create(request: Request) -> dict[str, Any]:
+    raw = await request.body()
+    if not raw or len(raw) > BACKUP_MAX_BYTES:
+        raise HTTPException(status_code=400, detail="El respaldo está vacío o supera el límite de 2 MB.")
+    try:
+        payload = await request.json()
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=400, detail="El respaldo no es un JSON válido.") from exc
+    if not isinstance(payload, dict):
+        raise HTTPException(status_code=400, detail="Formato de respaldo no válido.")
+
+    now = time.time()
+    for tok in [k for k, (ts, _) in _backup_store.items() if now - ts >= BACKUP_TTL]:
+        _backup_store.pop(tok, None)
+    if len(_backup_store) >= BACKUP_CACHE_MAX:
+        oldest = sorted(_backup_store.items(), key=lambda item: item[1][0])[: len(_backup_store) - BACKUP_CACHE_MAX + 1]
+        for tok, _ in oldest:
+            _backup_store.pop(tok, None)
+
+    token = secrets.token_urlsafe(6)
+    _backup_store[token] = (now, payload)
+
+    port = request.url.port or int(os.environ.get("SONORA_PORT", "8787"))
+    lan = _lan_ip()
+    if lan:
+        base = f"http://{lan}:{port}"
+    else:
+        base = str(request.base_url).rstrip("/")
+    share_url = f"{base}/?import={token}"
+    return {
+        "ok": True,
+        "token": token,
+        "url": share_url,
+        "expiresIn": int(BACKUP_TTL),
+        "qrSvg": _make_qr_svg(share_url),
+    }
+
+
+@app.get("/api/backup/{token}")
+async def api_backup_get(token: str) -> dict[str, Any]:
+    clean = (token or "").strip()
+    if not BACKUP_TOKEN_RE.match(clean):
+        raise HTTPException(status_code=400, detail="Código de respaldo no válido.")
+    entry = _backup_store.get(clean)
+    if not entry or time.time() - entry[0] >= BACKUP_TTL:
+        _backup_store.pop(clean, None)
+        raise HTTPException(status_code=404, detail="El respaldo expiró o no existe. Genera un nuevo código QR.")
+    return {"ok": True, "backup": entry[1]}
+
+
+@app.api_route("/api/stream", methods=["GET", "HEAD"])
+async def api_stream(
+    request: Request,
+    source: str = Query(""),
+    id: str = Query(""),
+    prefer: str = Query("opus"),
+) -> Response:
+    return await _handle_stream(source, id, request, prefer=prefer)
+
+
+# --------------------------------------------------------------------------- #
+# Archivos estáticos de la PWA (mismo origen que la API)
+# --------------------------------------------------------------------------- #
+
+if (ROOT_DIR / "css").is_dir():
+    app.mount("/css", StaticFiles(directory=ROOT_DIR / "css"), name="css")
+if (ROOT_DIR / "js").is_dir():
+    app.mount("/js", StaticFiles(directory=ROOT_DIR / "js"), name="js")
+if (ROOT_DIR / "icons").is_dir():
+    app.mount("/icons", StaticFiles(directory=ROOT_DIR / "icons"), name="icons")
+
+
+@app.get("/", include_in_schema=False)
+async def static_index() -> FileResponse:
+    return FileResponse(ROOT_DIR / "index.html", media_type="text/html", headers={"Cache-Control": "no-cache"})
+
+
+@app.get("/index.html", include_in_schema=False)
+async def static_index_file() -> FileResponse:
+    return FileResponse(ROOT_DIR / "index.html", media_type="text/html", headers={"Cache-Control": "no-cache"})
+
+
+@app.get("/manifest.webmanifest", include_in_schema=False)
+async def static_manifest() -> FileResponse:
+    return FileResponse(
+        ROOT_DIR / "manifest.webmanifest",
+        media_type="application/manifest+json",
+        headers={"Cache-Control": "no-cache"},
+    )
+
+
+@app.get("/sw.js", include_in_schema=False)
+async def static_service_worker() -> FileResponse:
+    return FileResponse(
+        ROOT_DIR / "sw.js",
+        media_type="application/javascript",
+        headers={"Cache-Control": "no-cache", "Service-Worker-Allowed": "/"},
+    )
+
+
+@app.get("/favicon.ico", include_in_schema=False)
+async def favicon() -> Response:
+    return Response(status_code=204)
+
+
+# --------------------------------------------------------------------------- #
+# Arranque directo: python server/app.py
+# --------------------------------------------------------------------------- #
+
+
+def _lan_ip() -> str:
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+            sock.settimeout(0.5)
+            sock.connect(("8.8.8.8", 80))
+            return sock.getsockname()[0]
+    except OSError:
+        return ""
+
+
+def main() -> None:
+    import uvicorn
+
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s  %(levelname)s  %(message)s", datefmt="%H:%M:%S")
+    # Evita que httpx inunde la consola con las URLs firmadas de googlevideo.
+    logging.getLogger("httpx").setLevel(logging.WARNING)
+    logging.getLogger("httpcore").setLevel(logging.WARNING)
+    host = os.environ.get("SONORA_HOST", "0.0.0.0")
+    try:
+        port = int(os.environ.get("SONORA_PORT", "8787"))
+    except ValueError:
+        port = 8787
+    local_url = f"http://127.0.0.1:{port}/"
+    lan_ip = _lan_ip()
+
+    print("")
+    print("  Sonora backend local")
+    print(f"  yt-dlp {getattr(yt_dlp.version, '__version__', '?')}  ·  ffmpeg {'sí' if _ffmpeg_available() else 'NO detectado'}")
+    print(f"  Abre Sonora en:   {local_url}")
+    if host in ("0.0.0.0", "::") and lan_ip:
+        print(f"  Desde tu móvil:   http://{lan_ip}:{port}/  (misma Wi-Fi)")
+    print("  Pulsa Ctrl+C para detener el servidor.")
+    print("")
+
+    open_browser = os.environ.get("SONORA_NO_BROWSER") != "1" and "--no-browser" not in sys.argv
+    if open_browser:
+        threading.Timer(1.3, lambda: webbrowser.open(local_url)).start()
+
+    uvicorn.run(app, host=host, port=port, log_level="info", access_log=False)
+
+
+if __name__ == "__main__":
+    main()

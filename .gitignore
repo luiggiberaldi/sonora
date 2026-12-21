@@ -1,0 +1,35 @@
+# Python / Backend
+server/__pycache__/
+server/cache/
+server/cookies.txt
+*.pyc
+.venv/
+venv/
+
+# Android / Gradle
+android/.gradle/
+android/.kotlin/
+android/build/
+android/app/build/
+android/local.properties
+android/app/src/main/assets/www/
+*.apk
+*.aab
+*.keystore
+*.jks
+*.p12
+
+# Node / Electron (cuando se cree)
+node_modules/
+dist/
+out/
+release/
+
+# OS / IDE
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.log
+.env
+.env.*

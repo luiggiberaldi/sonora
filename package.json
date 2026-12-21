@@ -1,0 +1,63 @@
+{
+  "name": "sonora",
+  "version": "1.4.1",
+  "description": "Reproductor de música personal sin anuncios con soporte Web, Android APK y Electron.",
+  "main": "electron/main.js",
+  "private": true,
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/luiggiberaldi/sonora.git"
+  },
+  "scripts": {
+    "bump": "python tools/bump_version.py"
+  },
+  "build": {
+    "appId": "app.sonora.desktop",
+    "productName": "Sonora",
+    "directories": {
+      "output": "dist"
+    },
+    "files": [
+      "index.html",
+      "manifest.webmanifest",
+      "sw.js",
+      "css/**/*",
+      "js/**/*",
+      "icons/**/*",
+      "electron/**/*",
+      "package.json"
+    ],
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "luiggiberaldi",
+        "repo": "sonora",
+        "releaseType": "release"
+      }
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": ["x64"]
+        }
+      ],
+      "icon": "icons/icon-512.png"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true
+    },
+    "mac": {
+      "target": ["dmg", "zip"],
+      "category": "public.app-category.music",
+      "icon": "icons/icon-512.png"
+    },
+    "linux": {
+      "target": ["AppImage"],
+      "category": "Audio",
+      "icon": "icons/icon-512.png"
+    }
+  }
+}

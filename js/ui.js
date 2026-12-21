@@ -1,0 +1,209 @@
+// Sonora — componentes de interfaz reutilizables (plantillas HTML y toasts).
+
+import { icon } from "./icons.js";
+import { escapeHtml, fmtTime } from "./utils.js";
+import { isFavorite, isOfflineBusy, isOfflineSaved } from "./store.js";
+
+export const SOURCE_LABEL = {
+  youtube: "YouTube",
+};
+
+function getToastHost() {
+  const openDialogs = [...document.querySelectorAll("dialog[open]")];
+  const dialog = openDialogs[openDialogs.length - 1];
+  if (dialog) {
+    let host = [...dialog.children].find((child) => child.classList?.contains("toasts"));
+    if (!host) {
+      host = document.createElement("div");
+      host.className = "toasts toasts--dialog";
+      host.setAttribute("aria-live", "polite");
+      host.setAttribute("aria-atomic", "false");
+      dialog.appendChild(host);
+      dialog.addEventListener(
+        "close",
+        () => {
+          setTimeout(() => {
+            if (!dialog.open) host.remove();
+          }, 0);
+        },
+        { once: true }
+      );
+    }
+    return host;
+  }
+  return document.getElementById("toasts");
+}
+
+export function toast(message, type = "info", duration = 3400) {
+  const host = getToastHost();
+  if (!host) return;
+  const iconName = type === "success" ? "check" : type === "error" ? "alert" : "info";
+  const node = document.createElement("div");
+  node.className = `toast toast--${type}`;
+  node.setAttribute("role", type === "error" ? "alert" : "status");
+  node.innerHTML = `<span class="toast-icon">${icon(iconName)}</span><span class="toast-text"></span><button class="toast-close" type="button" aria-label="Cerrar aviso">${icon("close")}</button>`;
+  node.querySelector(".toast-text").textContent = message;
+  const remove = () => {
+    node.classList.add("is-leaving");
+    setTimeout(() => node.remove(), 220);
+  };
+  node.querySelector(".toast-close").addEventListener("click", remove);
+  host.appendChild(node);
+  while (host.children.length > 3) host.firstElementChild?.remove();
+  if (duration > 0) setTimeout(remove, duration);
+}
+
+export function sourcePill(source, extraClass = "") {
+  const label = SOURCE_LABEL[source] || source;
+  return `<span class="source-pill source-${source}${extraClass ? " " + extraClass : ""}"><span class="source-dot ${source}"></span>${escapeHtml(label)}</span>`;
+}
+
+export function artBox(url, className = "", alt = "") {
+  const safeUrl = typeof url === "string" ? url.trim() : "";
+  const img = safeUrl
+    ? `<img src="${escapeHtml(safeUrl)}" alt="${escapeHtml(alt)}" loading="lazy" decoding="async" referrerpolicy="no-referrer">`
+    : "";
+  return `<span class="art-box${className ? " " + className : ""}${safeUrl ? "" : " no-art"}">${img}</span>`;
+}
+
+function playStateIcons() {
+  return `<span class="ic-play">${icon("play")}</span><span class="ic-pause">${icon("pause")}</span>`;
+}
+
+function likeButton(track, extraClass = "") {
+  const liked = isFavorite(track.uid);
+  return `<button class="icon-btn like-btn${extraClass ? " " + extraClass : ""}" type="button" data-action="like" data-uid="${escapeHtml(track.uid)}" data-like-uid="${escapeHtml(track.uid)}" aria-label="${liked ? "Quitar de favoritos" : "Añadir a favoritos"}" aria-pressed="${liked}" title="${liked ? "Quitar de favoritos" : "Añadir a favoritos"}">${icon("heart")}</button>`;
+}
+
+function offlineButton(track, extraClass = "") {
+  const uid = escapeHtml(track.uid);
+  const saved = isOfflineSaved(track.uid);
+  const busy = isOfflineBusy(track.uid);
+  const label = busy
+    ? "Descargando para escuchar sin conexión…"
+    : saved
+      ? "Guardada sin conexión (pulsar para quitar)"
+      : "Descargar para escuchar sin conexión";
+  return `<button class="icon-btn offline-btn${saved ? " is-saved" : ""}${busy ? " is-busy" : ""}${extraClass ? " " + extraClass : ""}" type="button" data-action="offline-toggle" data-uid="${uid}" data-offline-uid="${uid}" aria-label="${label}" aria-pressed="${saved}" title="${label}"${busy ? " disabled" : ""}><span class="ic-dl">${icon("download")}</span><span class="ic-saved">${icon("check")}</span><span class="spinner spinner--xs" aria-hidden="true"></span></button>`;
+}
+
+export function trackCard(track, { dismissible = false } = {}) {
+  const uid = escapeHtml(track.uid);
+  const title = escapeHtml(track.title);
+  const artist = escapeHtml(track.artist);
+  const dismissBtn = dismissible
+    ? `<button class="card-dismiss" type="button" data-action="dismiss-rec" data-uid="${uid}" aria-label="No me interesa ${title}" title="No me interesa">${icon("close")}</button>`
+    : "";
+  return `
+  <article class="track-card" data-card-uid="${uid}">
+    <div class="card-art-wrap">
+      ${artBox(track.artwork, "card-art", "")}
+      <button class="card-play" type="button" data-action="play" data-uid="${uid}" aria-label="Reproducir ${title}" aria-pressed="false">${playStateIcons()}</button>
+      ${sourcePill(track.source)}
+      ${dismissBtn}
+    </div>
+    <div class="card-meta">
+      <div class="card-text">
+        <h3 class="card-title" title="${title}">${title}</h3>
+        <p class="card-artist" title="${artist}">${artist}</p>
+      </div>
+      <div class="card-actions">
+        ${offlineButton(track)}
+        ${likeButton(track)}
+      </div>
+    </div>
+  </article>`;
+}
+
+export function trackRow(track, opts = {}) {
+  const {
+    removePlaylistId = "",
+    hideAdd = false,
+    subSuffix = "",
+  } = opts;
+  const uid = escapeHtml(track.uid);
+  const title = escapeHtml(track.title);
+  const artist = escapeHtml(track.artist);
+  const album = track.album ? `<span class="dot-sep">·</span><span class="row-album">${escapeHtml(track.album)}</span>` : "";
+  const genre = escapeHtml(track.genre || SOURCE_LABEL[track.source] || "");
+  const subSuffixHtml = subSuffix ? `<span class="dot-sep">·</span><span class="row-extra">${escapeHtml(subSuffix)}</span>` : "";
+  const addBtn = hideAdd
+    ? ""
+    : `<button class="icon-btn" type="button" data-action="add-to-playlist" data-uid="${uid}" aria-label="Añadir a una lista" title="Añadir a una lista">${icon("playlistAdd")}</button>`;
+  const removeBtn = removePlaylistId
+    ? `<button class="icon-btn row-remove" type="button" data-action="remove-from-playlist" data-playlist-id="${escapeHtml(removePlaylistId)}" data-uid="${uid}" aria-label="Quitar de la lista" title="Quitar de la lista">${icon("close")}</button>`
+    : "";
+  const downloadBtn = offlineButton(track);
+  return `
+  <li class="track-row" data-row-uid="${uid}">
+    <button class="row-art art-box${track.artwork ? "" : " no-art"}" type="button" data-action="play" data-uid="${uid}" aria-label="Reproducir ${title}" aria-pressed="false">
+      ${track.artwork ? `<img src="${escapeHtml(track.artwork)}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer">` : ""}
+      <span class="row-art-overlay">${playStateIcons()}</span>
+    </button>
+    <button class="row-text" type="button" data-action="play" data-uid="${uid}">
+      <span class="row-title" title="${title}">${title}</span>
+      <span class="row-sub"><span class="row-artist">${artist}</span>${album}${subSuffixHtml}</span>
+    </button>
+    <span class="row-genre">${genre}</span>
+    <span class="row-source-cell">${sourcePill(track.source)}</span>
+    <span class="row-dur">${fmtTime(track.duration)}</span>
+    <div class="row-actions">
+      ${likeButton(track)}
+      ${removeBtn}
+      ${addBtn}
+      ${downloadBtn}
+    </div>
+  </li>`;
+}
+
+export function trackList(tracks, opts = {}) {
+  return `<ul class="track-list" role="list">${tracks.map((t) => trackRow(t, opts)).join("")}</ul>`;
+}
+
+export function skeletonCards(count = 8) {
+  return Array.from({ length: count }, () => `
+    <div class="track-card skeleton-card" aria-hidden="true">
+      <div class="skeleton skeleton-art"></div>
+      <div class="skeleton skeleton-line skeleton-line--title"></div>
+      <div class="skeleton skeleton-line skeleton-line--sub"></div>
+    </div>`).join("");
+}
+
+export function skeletonRows(count = 6) {
+  return `<ul class="track-list" aria-hidden="true">${Array.from({ length: count }, () => `
+    <li class="track-row skeleton-row">
+      <div class="skeleton skeleton-art-sm"></div>
+      <div class="skeleton-row-text">
+        <div class="skeleton skeleton-line skeleton-line--title"></div>
+        <div class="skeleton skeleton-line skeleton-line--sub"></div>
+      </div>
+    </li>`).join("")}</ul>`;
+}
+
+export function emptyState({ iconName = "music", title = "", text = "", actionHtml = "", extraClass = "" }) {
+  return `
+  <div class="empty-state${extraClass ? " " + extraClass : ""}">
+    <div class="empty-icon">${icon(iconName)}</div>
+    <h3>${escapeHtml(title)}</h3>
+    <p>${escapeHtml(text)}</p>
+    ${actionHtml ? `<div class="empty-actions">${actionHtml}</div>` : ""}
+  </div>`;
+}
+
+export function errorState(message, { retryAction = "", retryLabel = "Reintentar" } = {}) {
+  return `
+  <div class="error-state" role="alert">
+    <div class="empty-icon empty-icon--error">${icon("alert")}</div>
+    <div class="error-text">
+      <h3>Algo no ha ido bien</h3>
+      <p>${escapeHtml(message)}</p>
+    </div>
+    ${retryAction ? `<button class="btn btn-ghost btn-sm" type="button" data-action="${escapeHtml(retryAction)}">${icon("radio")} ${escapeHtml(retryLabel)}</button>` : ""}
+  </div>`;
+}
+
+export function notice(message, type = "info", actionHtml = "") {
+  return `<div class="notice notice--${type}"><span class="notice-icon">${icon(type === "error" ? "alert" : "info")}</span><p>${escapeHtml(message)}</p>${actionHtml}</div>`;
+}
+
+export { playStateIcons, likeButton, offlineButton };
