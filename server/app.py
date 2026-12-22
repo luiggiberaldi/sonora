@@ -64,7 +64,7 @@ CACHE_DIR = DATA_DIR / "cache"
 AUDIO_CACHE_DIR = CACHE_DIR / "audio"
 YTDLP_CACHE_DIR = CACHE_DIR / "ytdlp"
 
-APP_VERSION = "1.0.7"
+APP_VERSION = "1.0.8"
 SOURCES = ("youtube",)
 YT_ID_RE = re.compile(r"^[A-Za-z0-9_-]{6,20}$")
 ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
@@ -1984,6 +1984,15 @@ if (ROOT_DIR / "js").is_dir():
     app.mount("/js", StaticFiles(directory=ROOT_DIR / "js"), name="js")
 if (ROOT_DIR / "icons").is_dir():
     app.mount("/icons", StaticFiles(directory=ROOT_DIR / "icons"), name="icons")
+
+
+@app.middleware("http")
+async def _no_cache_app_shell(request: Request, call_next: Any) -> Response:
+    response = await call_next(request)
+    path = request.url.path or ""
+    if path.startswith("/js/") or path.startswith("/css/") or path in ("/", "/index.html", "/sw.js"):
+        response.headers["Cache-Control"] = "no-cache"
+    return response
 
 
 @app.get("/", include_in_schema=False)

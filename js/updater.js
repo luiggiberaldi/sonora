@@ -8,7 +8,7 @@ import { getBackendBase } from "./api.js";
 import { escapeHtml } from "./utils.js";
 import { toast } from "./ui.js";
 
-const CHECK_COOLDOWN_MS = 6 * 60 * 60 * 1000; // 6 horas entre comprobaciones automáticas
+const CHECK_COOLDOWN_MS = 20 * 1000; // Evita doble consulta en 20 s, pero revisa cada vez que abres la app
 const KEY_LAST_CHECK = `${STORAGE_PREFIX}updater:lastCheck`;
 const KEY_DISMISSED = `${STORAGE_PREFIX}updater:dismissedVersion`;
 
@@ -592,10 +592,11 @@ export function initUpdater() {
   });
 
   renderUpdaterUI();
-  detectWindowsUpdaterCapability();
 
-  // Comprobación silenciosa al arrancar (espera 4 s para no competir con el arranque inicial)
-  window.setTimeout(() => {
-    checkForUpdates({ manual: false });
-  }, 4000);
+  // Detecta el actualizador nativo de Windows primero y revisa automáticamente al abrir (2,5 s)
+  detectWindowsUpdaterCapability().finally(() => {
+    window.setTimeout(() => {
+      checkForUpdates({ manual: false });
+    }, 2500);
+  });
 }

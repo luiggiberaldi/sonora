@@ -216,3 +216,14 @@
 - Mejorada la ventana **Actualizar Sonora** en [js/updater.js](js/updater.js) y [css/components.css](css/components.css): convierte las notas en viñetas claras en español sencillo, oculta URLs del repositorio, *Full Changelog* y códigos internos (`ERR-NNN`), añade el aviso de datos protegidos y descarga directamente el instalador en Windows/Android sin abrir el repositorio.
 **Casos y errores:** [CASO-004](docs/casos/CASO-004-sala-sonora-sincronizada.md).
 **Verificación:** `node --check` en todos los JS, `npm test` (13/13 en verde), `python tools/bump_version.py --check`, `npm run docs:check`, compilación de `dist/Sonora-v1.0.7.apk` y `dist/Sonora-Setup-1.0.7.exe`, y publicación del Release `v1.0.7`. *No verificado:* prueba física en vivo entre dos dispositivos reales.
+
+
+## 2026-12-22 — Botón «Escuchar juntos» en barra lateral, limpieza automática de caché y Release `v1.0.8`
+
+**Contexto:** al instalar `v1.0.7` encima de `v1.0.4` en Windows, WebView2 mantuvo en caché el archivo `js/icons.js` viejo dejando invisible el ícono de Sala Sonora hasta recargar manualmente, y el botón solo estaba como ícono pequeño en la barra inferior.
+**Cambios:**
+- Añadido botón visible **«Escuchar juntos»** con ícono, texto y contador en la barra lateral izquierda de escritorio ([index.html](index.html), [css/player.css](css/player.css)).
+- Añadido middleware `Cache-Control: no-cache` para `/js/`, `/css/`, `/` y `/sw.js` en [server/app.py](server/app.py) y recarga automática al cambiar el Service Worker en [js/app.js](js/app.js) + [sw.js](sw.js) (`sonora-v1.0.8-r15`).
+- Versión subida a **`1.0.8`** (`versionCode = 9`) y copia web Android sincronizada.
+**Casos y errores:** relacionado con [CASO-004](docs/casos/CASO-004-sala-sonora-sincronizada.md).
+**Verificación:** `node --check`, `py_compile`, `npm test` (13/13 en verde), `python tools/bump_version.py --check`, `npm run docs:check`, compilación de `dist/Sonora-v1.0.8.apk` y `dist/Sonora-Setup-1.0.8.exe`, y Release `v1.0.8`. *No verificado:* actualización física en PC y móvil.

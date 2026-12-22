@@ -1347,6 +1347,16 @@
   pointer-events: none;
 }
 
+.sync-badge--inline {
+  position: static;
+  margin-left: auto;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 6px;
+  font-size: 0.72rem;
+  line-height: 20px;
+}
+
 .mobile-topbar-actions {
   display: flex;
   align-items: center;

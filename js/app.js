@@ -413,9 +413,18 @@ function syncFromHash() {
 
 function registerServiceWorker() {
   if (!("serviceWorker" in navigator) || location.protocol === "file:") return;
+  let reloading = false;
+  navigator.serviceWorker.addEventListener("controllerchange", () => {
+    if (reloading) return;
+    reloading = true;
+    window.location.reload();
+  });
   const register = () => {
     navigator.serviceWorker
-      .register(new URL("./sw.js", location.href))
+      .register(new URL("./sw.js", location.href), { updateViaCache: "none" })
+      .then((reg) => {
+        reg.update().catch(() => {});
+      })
       .catch((error) => console.warn("[sw] No se pudo registrar el service worker:", error));
   };
   if (document.readyState === "complete") register();
