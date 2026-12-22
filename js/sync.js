@@ -39,7 +39,6 @@ const ICE_SERVERS = [
 
 const DEADBAND_MS = 35;
 const HARD_SEEK_MS = 460;
-const COORD_LEAD_MS = 750;
 
 /* ----------------------------- Utilidades puras ----------------------------- */
 
@@ -208,9 +207,13 @@ const clockSamples = [];
 let pingTimer = null;
 let driftTimer = null;
 let hostHeartbeatTimer = null;
+let hostReconnectTimer = null;
 let startWaitTimer = null;
 let connectTimeout = null;
 let latestRoomSnapshot = null;
+let lastAudioDriftTickMs = 0;
+let lastAudioPingMs = 0;
+let lastHostBroadcastMs = 0;
 
 function notifySyncUI() {
   emit("syncchange", getSyncStatus());
@@ -375,9 +378,31 @@ function openSignaling(peerId) {
         settled = true;
         clearTimeout(timer);
         reject(new Error("Se cerró la conexión antes de abrir la sala."));
+        return;
+      }
+      // Si el anfitrión sigue con la sala abierta, reconecta el canal de enlace en segundo plano
+      // para que nuevos equipos puedan seguir uniéndose con el mismo código de 6 letras.
+      if (ws === socket && syncState.role === "host" && syncState.status === "open" && syncState.code) {
+        scheduleHostSignalingReconnect();
       }
     });
   });
+}
+
+function scheduleHostSignalingReconnect() {
+  clearTimeout(hostReconnectTimer);
+  hostReconnectTimer = setTimeout(async () => {
+    hostReconnectTimer = null;
+    if (syncState.role !== "host" || syncState.status !== "open" || !syncState.code) return;
+    if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) return;
+    try {
+      await openSignaling(`${ROOM_PREFIX}${syncState.code.toLowerCase()}`);
+    } catch {
+      if (syncState.role === "host" && syncState.status === "open") {
+        scheduleHostSignalingReconnect();
+      }
+    }
+  }, 3500);
 }
 
 function sendSignal(obj) {
@@ -406,6 +431,18 @@ function stopWsHeartbeat() {
 
 /* ----------------------------- WebRTC Host / Guest -------------------------- */
 
+async function flushPendingCandidates(pc, queue) {
+  if (!pc || !Array.isArray(queue) || !queue.length) return;
+  const copy = queue.splice(0, queue.length);
+  for (const cand of copy) {
+    try {
+      await pc.addIceCandidate(new RTCIceCandidate(cand));
+    } catch {
+      /* noop */
+    }
+  }
+}
+
 async function handleSignalingMessage(msg) {
   const { type, src, payload } = msg;
   if (!src || !payload) return;
@@ -416,10 +453,14 @@ async function handleSignalingMessage(msg) {
     } else if (type === "CANDIDATE") {
       const entry = connections.get(src);
       if (entry && payload.candidate) {
-        try {
-          await entry.pc.addIceCandidate(new RTCIceCandidate(payload.candidate));
-        } catch {
-          /* noop */
+        if (!entry.remoteDescReady) {
+          entry.pendingCandidates.push(payload.candidate);
+        } else {
+          try {
+            await entry.pc.addIceCandidate(new RTCIceCandidate(payload.candidate));
+          } catch {
+            /* noop */
+          }
         }
       }
     }
@@ -430,14 +471,20 @@ async function handleSignalingMessage(msg) {
     if (type === "ANSWER" && payload.sdp) {
       try {
         await hostConn.pc.setRemoteDescription(new RTCSessionDescription(payload.sdp));
+        hostConn.remoteDescReady = true;
+        await flushPendingCandidates(hostConn.pc, hostConn.pendingCandidates);
       } catch (err) {
         failRoom("No se pudo completar el enlace con la sala.");
       }
     } else if (type === "CANDIDATE" && payload.candidate) {
-      try {
-        await hostConn.pc.addIceCandidate(new RTCIceCandidate(payload.candidate));
-      } catch {
-        /* noop */
+      if (!hostConn.remoteDescReady) {
+        hostConn.pendingCandidates.push(payload.candidate);
+      } else {
+        try {
+          await hostConn.pc.addIceCandidate(new RTCIceCandidate(payload.candidate));
+        } catch {
+          /* noop */
+        }
       }
     }
   }
@@ -459,6 +506,8 @@ async function acceptGuestOffer(remoteId, payload) {
     rttMs: null,
     connectionId,
     rejectedFull: isFull,
+    remoteDescReady: false,
+    pendingCandidates: [],
   };
   if (!isFull) {
     connections.set(remoteId, entry);
@@ -516,6 +565,8 @@ async function acceptGuestOffer(remoteId, payload) {
 
   try {
     await pc.setRemoteDescription(new RTCSessionDescription(payload.sdp));
+    entry.remoteDescReady = true;
+    await flushPendingCandidates(pc, entry.pendingCandidates);
     const answer = await pc.createAnswer();
     await pc.setLocalDescription(answer);
     sendSignal({
@@ -623,6 +674,7 @@ function buildRoomSnapshot(reason = "sync", { leadMs = 0 } = {}) {
 
 function broadcastState(reason = "sync", { leadMs = 0 } = {}) {
   if (syncState.role !== "host" || syncState.status !== "open") return;
+  lastHostBroadcastMs = Date.now();
   const snapshot = buildRoomSnapshot(reason, { leadMs });
   broadcastRaw({ t: "state", snapshot });
 }
@@ -745,7 +797,8 @@ function hostNow() {
 }
 
 function sendClockPing() {
-  sendToHost({ t: "ping", c0: Date.now() });
+  lastAudioPingMs = Date.now();
+  sendToHost({ t: "ping", c0: lastAudioPingMs });
 }
 
 function startGuestTimers() {
@@ -822,6 +875,20 @@ function handleGuestDataMessage(raw) {
 function applyHostSnapshot(snapshot) {
   latestRoomSnapshot = snapshot;
   syncState.djOnly = Boolean(snapshot.djOnly);
+
+  // Latido ligero (heartbeat): si ya estamos en la misma canción y mismo estado play/pausa,
+  // NO reconstruimos la cola ni cortamos el ajuste suave de velocidad (evita parpadeos cada 3 s).
+  if (snapshot.reason === "heartbeat" && snapshot.track?.id) {
+    const cur = currentTrack();
+    const deck = getAudioElement();
+    const sameTrack = Boolean(cur && cur.id === String(snapshot.track.id));
+    const samePlay = Boolean(deck && !deck.paused === Boolean(snapshot.playing));
+    if (sameTrack && samePlay) {
+      applyDriftCorrection({ forceSeek: false });
+      return;
+    }
+  }
+
   if (startWaitTimer) {
     clearTimeout(startWaitTimer);
     startWaitTimer = null;
@@ -1004,7 +1071,7 @@ export async function joinRoom(rawCode) {
   const pc = new RTCPeerConnection({ iceServers: ICE_SERVERS });
   const connectionId = `dc_${randomToken(8)}`;
   const dc = pc.createDataChannel("sonora-sync", { ordered: true });
-  hostConn = { pc, dc, connectionId };
+  hostConn = { pc, dc, connectionId, remoteDescReady: false, pendingCandidates: [] };
 
   connectTimeout = setTimeout(() => {
     if (syncState.status === "connecting") {
@@ -1101,6 +1168,8 @@ export function leaveRoom({ silent = false } = {}) {
   const wasActive = syncState.status === "open" || syncState.status === "connecting";
   clearTimeout(connectTimeout);
   connectTimeout = null;
+  clearTimeout(hostReconnectTimer);
+  hostReconnectTimer = null;
   stopGuestTimers();
   stopHostHeartbeat();
   stopWsHeartbeat();
@@ -1198,23 +1267,72 @@ function bindAudioSyncController() {
         if (payload.seconds != null) msg.seconds = payload.seconds;
         if (payload.index != null) msg.index = payload.index;
         if (payload.track) msg.track = slimTrack(payload.track);
-        if (Array.isArray(payload.list)) msg.list = payload.list.slice(0, 25).map(slimTrack).filter(Boolean);
+        if (Array.isArray(payload.list)) {
+          // Ventana centrada desde la canción elegida para que listas de +25 canciones no corten la selección.
+          const startIdx = clamp(Math.trunc(Number(payload.index) || 0), 0, Math.max(0, payload.list.length - 1));
+          msg.list = payload.list.slice(startIdx, startIdx + 25).map(slimTrack).filter(Boolean);
+          msg.index = 0;
+        }
         sendToHost(msg);
         return true;
       }
       return false;
     },
+    shouldSuppressAutoAdvance() {
+      return syncState.status === "open" && syncState.role === "guest";
+    },
+    onAudioTimeUpdate() {
+      // Mantiene sincronía activa en segundo plano (móvil bloqueado) usando el pulso del propio audio,
+      // ya que Android/iOS duermen setInterval pero mantienen timeupdate vivo mientras suena música.
+      if (syncState.status !== "open") return;
+      const now = Date.now();
+      if (syncState.role === "guest") {
+        if (now - lastAudioDriftTickMs >= 900) {
+          lastAudioDriftTickMs = now;
+          applyDriftCorrection({ forceSeek: false });
+        }
+        if (now - lastAudioPingMs >= 6000) {
+          sendClockPing();
+        }
+      } else if (syncState.role === "host" && connections.size > 0) {
+        if (now - lastHostBroadcastMs >= 3500) {
+          broadcastState("heartbeat");
+        }
+      }
+    },
     onLocalStateChanged(reason) {
       if (suppressLocalBroadcast) return;
       if (syncState.status !== "open" || syncState.role !== "host") return;
       if (connections.size === 0) return;
-      const useLead = reason === "track-load" && state.player.playing;
-      broadcastState(reason, { leadMs: useLead ? COORD_LEAD_MS : 0 });
+      broadcastState(reason, { leadMs: 0 });
     },
   });
 }
 
+let lifecycleBound = false;
+
+function bindBackgroundResync() {
+  if (lifecycleBound || typeof document === "undefined") return;
+  lifecycleBound = true;
+  const handleWake = () => {
+    if (document.visibilityState && document.visibilityState !== "visible") return;
+    if (syncState.status !== "open") return;
+    if (syncState.role === "guest") {
+      sendClockPing();
+      sendToHost({ t: "request-sync" });
+      applyDriftCorrection({ forceSeek: false });
+    } else if (syncState.role === "host") {
+      if (connections.size > 0) broadcastState("heartbeat");
+      if (!ws || ws.readyState === WebSocket.CLOSED) scheduleHostSignalingReconnect();
+    }
+  };
+  document.addEventListener("visibilitychange", handleWake);
+  window.addEventListener("pageshow", handleWake);
+  window.addEventListener("focus", handleWake);
+}
+
 export function initSync() {
+  bindBackgroundResync();
   // Revisa si llegaron desde un enlace/QR con ?room=XXXXXX
   try {
     const params = new URLSearchParams(window.location.search);

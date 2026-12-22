@@ -318,8 +318,8 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
-    height: calc(var(--topbar-h) + env(safe-area-inset-top));
-    padding: env(safe-area-inset-top) 16px 0;
+    height: calc(var(--topbar-h) + var(--safe-top));
+    padding: var(--safe-top) 16px 0;
     background: rgba(8, 9, 13, 0.82);
     border-bottom: 1px solid var(--line);
     backdrop-filter: blur(18px);
@@ -348,8 +348,8 @@
 
   .main {
     margin-left: 0;
-    padding: calc(var(--topbar-h) + env(safe-area-inset-top) + 22px) 18px
-      calc(var(--player-h-mobile) + var(--bottom-nav-h) + env(safe-area-inset-bottom) + 30px);
+    padding: calc(var(--topbar-h) + var(--safe-top) + 14px) 16px
+      calc(var(--player-h-mobile) + var(--bottom-nav-h) + var(--safe-bottom) + 18px);
   }
 
   .view-head {
@@ -379,8 +379,8 @@
     display: flex;
     align-items: stretch;
     justify-content: space-around;
-    height: calc(var(--bottom-nav-h) + env(safe-area-inset-bottom));
-    padding: 4px 8px env(safe-area-inset-bottom);
+    height: calc(var(--bottom-nav-h) + var(--safe-bottom));
+    padding: 4px 8px var(--safe-bottom);
     background: rgba(10, 11, 15, 0.94);
     border-top: 1px solid var(--line);
     backdrop-filter: blur(20px);
@@ -426,7 +426,7 @@
   .toasts {
     left: 12px;
     right: 12px;
-    bottom: calc(var(--player-h-mobile) + var(--bottom-nav-h) + env(safe-area-inset-bottom) + 10px);
+    bottom: calc(var(--player-h-mobile) + var(--bottom-nav-h) + var(--safe-bottom) + 10px);
     max-width: none;
     align-items: stretch;
   }

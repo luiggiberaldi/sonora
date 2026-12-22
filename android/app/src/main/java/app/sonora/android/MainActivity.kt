@@ -14,6 +14,7 @@ import android.provider.Settings
 import android.util.Log
 import android.webkit.ConsoleMessage
 import android.webkit.JavascriptInterface
+import android.webkit.PermissionRequest
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
@@ -38,6 +39,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var webView: WebView
     private val handler = Handler(Looper.getMainLooper())
     private var loaded = false
+    private var pendingWebPermission: PermissionRequest? = null
     @Volatile
     private var updateDownloading = false
 
@@ -229,6 +231,32 @@ class MainActivity : AppCompatActivity() {
                     }
                     return true
                 }
+
+                override fun onPermissionRequest(request: PermissionRequest?) {
+                    val req = request ?: return
+                    val wantsVideo = req.resources.contains(PermissionRequest.RESOURCE_VIDEO_CAPTURE)
+                    if (!wantsVideo) {
+                        req.deny()
+                        return
+                    }
+                    handler.post {
+                        val granted = ContextCompat.checkSelfPermission(
+                            this@MainActivity,
+                            Manifest.permission.CAMERA
+                        ) == PackageManager.PERMISSION_GRANTED
+                        if (granted) {
+                            req.grant(req.resources)
+                        } else {
+                            pendingWebPermission?.deny()
+                            pendingWebPermission = req
+                            ActivityCompat.requestPermissions(
+                                this@MainActivity,
+                                arrayOf(Manifest.permission.CAMERA),
+                                101
+                            )
+                        }
+                    }
+                }
             }
             webViewClient = object : WebViewClient() {
                 override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
@@ -336,7 +364,25 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == 101) {
+            val req = pendingWebPermission
+            pendingWebPermission = null
+            val ok = grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED
+            if (req != null) {
+                if (ok) req.grant(req.resources) else req.deny()
+            }
+        }
+    }
+
     override fun onDestroy() {
+        pendingWebPermission?.deny()
+        pendingWebPermission = null
         SonoraService.mediaActionListener = null
         handler.removeCallbacksAndMessages(null)
         super.onDestroy()

@@ -648,6 +648,9 @@ function registerBusHandlers() {
 }
 
 function boot() {
+  if (typeof window !== "undefined" && window.SonoraAndroid) {
+    document.documentElement.dataset.androidApp = "1";
+  }
   hydrateIcons();
   applyAccent();
 

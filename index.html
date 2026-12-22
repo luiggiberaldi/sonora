@@ -795,7 +795,20 @@
             </div>
             <div class="sync-join-row">
               <input id="syncJoinInput" class="sync-input sync-code-input" type="text" maxlength="80" placeholder="K7M-4P9" autocapitalize="characters" spellcheck="false">
+              <button class="btn btn-ghost btn-sm" type="button" id="syncScanQrBtn" aria-label="Escanear código QR" title="Escanear código QR">
+                <span data-icon="qr"></span> QR
+              </button>
               <button class="btn btn-primary btn-sm" type="submit" id="syncJoinBtn">Unirse</button>
+            </div>
+            <div class="sync-scanner" id="syncScannerWrap" hidden>
+              <div class="sync-scanner-frame">
+                <video id="syncScannerVideo" playsinline muted autoplay></video>
+                <div class="sync-scanner-reticle" aria-hidden="true"></div>
+              </div>
+              <div class="sync-scanner-foot">
+                <small id="syncScannerHint">Apunta la cámara al código QR de la sala…</small>
+                <button class="btn btn-ghost btn-sm" type="button" id="syncScannerCloseBtn">Cerrar cámara</button>
+              </div>
             </div>
           </form>
         </div>

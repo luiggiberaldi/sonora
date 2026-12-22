@@ -36,9 +36,11 @@
 
   --sidebar-w: 252px;
   --player-h: 92px;
-  --player-h-mobile: 68px;
-  --bottom-nav-h: 62px;
-  --topbar-h: 58px;
+  --player-h-mobile: 62px;
+  --bottom-nav-h: 56px;
+  --topbar-h: 52px;
+  --safe-top: env(safe-area-inset-top, 0px);
+  --safe-bottom: env(safe-area-inset-bottom, 0px);
 
   --shadow-sm: 0 4px 14px rgba(0, 0, 0, 0.28);
   --shadow-md: 0 14px 36px rgba(0, 0, 0, 0.38);
@@ -70,6 +72,16 @@ html[data-accent="orchid"] {
 *::before,
 *::after {
   box-sizing: border-box;
+  -webkit-tap-highlight-color: transparent;
+}
+
+:focus:not(:focus-visible) {
+  outline: none;
+}
+
+html[data-android-app="1"] {
+  --safe-top: 0px;
+  --safe-bottom: 0px;
 }
 
 html {

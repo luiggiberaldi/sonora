@@ -239,3 +239,14 @@
 - Versión subida a **`1.0.9`** (`versionCode = 10`) y copia web Android sincronizada.
 **Casos y errores:** relacionado con [CASO-004](docs/casos/CASO-004-sala-sonora-sincronizada.md).
 **Verificación:** `node --check`, `py_compile` (`desktop.py` y `server/app.py`), `npm test` (13/13 en verde), `npm run docs:check`, compilación de `dist/Sonora-v1.0.9.apk` y `dist/Sonora-Setup-1.0.9.exe`, y Release `v1.0.9`. *No verificado:* ejecución física del instalador en tu PC.
+
+
+## 2026-12-22 — Auditoría y blindaje de Sala Sonora en segundo plano + fix recuadro gris táctil (`v1.0.10`)
+
+**Contexto:** el dueño pidió auditar «Escuchar juntos» para corregir bugs ocultos, evitar desincronización en móvil al pasar la app a segundo plano y eliminar el recuadro gris al pulsar botones en móvil.
+**Cambios:**
+- [js/sync.js](js/sync.js) y [js/audio.js](js/audio.js): eliminado el desfase artificial de 750 ms al cambiar de pista; bloqueado el avance automático local al terminar canción y los clics en cola en modo invitado; separados los latidos (`heartbeat`) ligeros para no reconstruir la cola cada 3 s; añadida reconexión automática del enlace del anfitrión + cola de candidatos ICE tempranos; corregida la selección en listas de más de 25 canciones; y añadida sincronización guiada por el pulso del audio (`timeupdate`) + re-emparejamiento automático al volver de segundo plano (`visibilitychange`/`pageshow`/`focus`).
+- [css/base.css](css/base.css): añadido `-webkit-tap-highlight-color: transparent` y `:focus:not(:focus-visible) { outline: none; }` para eliminar el recuadro gris táctil en Android/móvil manteniendo el foco de teclado en PC.
+- Versión subida a **`1.0.10`** (`versionCode = 11`) y copia web Android sincronizada.
+**Casos y errores:** relacionado con [CASO-004](docs/casos/CASO-004-sala-sonora-sincronizada.md).
+**Verificación:** `node --check`, `npm test` (13/13 en verde), `npm run docs:check`, compilación de `dist/Sonora-v1.0.10.apk` y `dist/Sonora-Setup-1.0.10.exe`, y Release `v1.0.10`. *No verificado:* prueba física en segundo plano en teléfono real.

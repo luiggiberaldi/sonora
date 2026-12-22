@@ -978,7 +978,7 @@
 
 @media (max-width: 980px) {
   .player-bar {
-    bottom: calc(var(--bottom-nav-h) + env(safe-area-inset-bottom));
+    bottom: calc(var(--bottom-nav-h) + var(--safe-bottom));
     display: flex;
     align-items: center;
     gap: 8px;
@@ -1092,7 +1092,7 @@
 
 @media (max-width: 860px) {
   .np-shell {
-    padding: 0 16px calc(14px + env(safe-area-inset-bottom));
+    padding: 0 16px calc(14px + var(--safe-bottom));
   }
 
   .np-head {
@@ -1294,7 +1294,7 @@
     display: block;
     width: 38px;
     height: 4px;
-    margin: calc(10px + env(safe-area-inset-top)) auto 0;
+    margin: calc(10px + var(--safe-top)) auto 0;
     border-radius: 999px;
     background: rgba(255, 255, 255, 0.24);
   }

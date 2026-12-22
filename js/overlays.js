@@ -54,6 +54,7 @@ import {
   getSyncStatus,
   joinRoom,
   leaveRoom,
+  normalizeRoomCode,
   resyncNow,
   setDeviceName,
   setDjOnly,
@@ -309,7 +310,18 @@ function bindDialogs() {
     }
 
     if (target.closest("#syncCreateBtn")) {
+      stopQrScanner();
       createRoom();
+      return;
+    }
+
+    if (target.closest("#syncScanQrBtn")) {
+      startQrScanner();
+      return;
+    }
+
+    if (target.closest("#syncScannerCloseBtn")) {
+      stopQrScanner();
       return;
     }
 
@@ -2078,7 +2090,114 @@ export function initOverlays() {
     openSyncDialog({ prefillCode: code });
   });
 
+  el("syncDialog")?.addEventListener("close", () => {
+    stopQrScanner();
+  });
+
   renderSyncUI(getSyncStatus());
+}
+
+let qrScanStream = null;
+let qrScanTimer = null;
+
+function stopQrScanner() {
+  if (qrScanTimer) {
+    clearInterval(qrScanTimer);
+    qrScanTimer = null;
+  }
+  if (qrScanStream) {
+    try {
+      qrScanStream.getTracks().forEach((t) => t.stop());
+    } catch {
+      /* noop */
+    }
+    qrScanStream = null;
+  }
+  const video = el("syncScannerVideo");
+  if (video instanceof HTMLVideoElement) {
+    video.srcObject = null;
+  }
+  const wrap = el("syncScannerWrap");
+  if (wrap) wrap.hidden = true;
+}
+
+async function startQrScanner() {
+  const wrap = el("syncScannerWrap");
+  const video = el("syncScannerVideo");
+  const hint = el("syncScannerHint");
+  if (!wrap || !(video instanceof HTMLVideoElement)) return;
+
+  if (qrScanStream) {
+    stopQrScanner();
+    return;
+  }
+
+  if (typeof window.BarcodeDetector === "undefined") {
+    toast("Este equipo no soporta lectura de QR por cámara; escribe las 6 letras del código.", "info", 3600);
+    return;
+  }
+  if (!navigator.mediaDevices?.getUserMedia) {
+    toast("No se encontró cámara disponible en este dispositivo.", "error", 3200);
+    return;
+  }
+
+  let detector;
+  try {
+    detector = new window.BarcodeDetector({ formats: ["qr_code"] });
+  } catch {
+    toast("No se pudo iniciar el lector de QR en este navegador.", "error", 3200);
+    return;
+  }
+
+  wrap.hidden = false;
+  if (hint) hint.textContent = "Abriendo cámara…";
+
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: { ideal: "environment" } },
+      audio: false,
+    });
+    qrScanStream = stream;
+    video.srcObject = stream;
+    await video.play().catch(() => {});
+    if (hint) hint.textContent = "Apunta la cámara al código QR de la sala…";
+
+    let busy = false;
+    qrScanTimer = setInterval(async () => {
+      if (busy || !qrScanStream || video.readyState < 2) return;
+      busy = true;
+      try {
+        const codes = await detector.detect(video);
+        for (const item of codes || []) {
+          const code = normalizeRoomCode(item?.rawValue || "");
+          if (code.length === 6) {
+            stopQrScanner();
+            const input = el("syncJoinInput");
+            if (input instanceof HTMLInputElement) {
+              input.value = formatRoomCode(code);
+            }
+            toast(`Código detectado: ${formatRoomCode(code)}`, "success", 2000);
+            joinRoom(code);
+            break;
+          }
+        }
+      } catch {
+        /* noop */
+      } finally {
+        busy = false;
+      }
+    }, 220);
+  } catch (err) {
+    stopQrScanner();
+    const denied = err?.name === "NotAllowedError" || err?.name === "PermissionDeniedError";
+    toast(
+      denied
+        ? "Permite el acceso a la cámara para escanear el código QR."
+        : "No se pudo abrir la cámara. Puedes escribir las 6 letras del código.",
+      "error",
+      3800
+    );
+  }
 }
 
 export function openSyncDialog({ prefillCode = "" } = {}) {

@@ -870,10 +870,11 @@ function playAudio() {
   playDeck(activeDeck);
 }
 
-export function loadIndex(index, { autoplay = true, fromError = false } = {}) {
+export function loadIndex(index, { autoplay = true, fromError = false, fromSync = false } = {}) {
   const p = state.player;
   const len = p.queue.length;
   if (!len) return;
+  if (!fromSync && !fromError && interceptSync("load-index", { index })) return;
   clearPendingError();
   cancelCrossfade();
   if (!fromError) errorStreak = 0;
@@ -1497,6 +1498,11 @@ function handleEnded(deck) {
   flushListenSession({ completed: true });
   const p = state.player;
   if (!p.queue.length) return;
+  if (syncController?.shouldSuppressAutoAdvance?.()) {
+    p.playing = false;
+    emitPlayerState();
+    return;
+  }
   next({ auto: true });
 }
 
@@ -1639,6 +1645,9 @@ function bindDeckEvents(deck) {
     }
 
     emitProgress();
+    if (syncController?.onAudioTimeUpdate) {
+      syncController.onAudioTimeUpdate();
+    }
   });
 
   deck.addEventListener("ended", () => handleEnded(deck));
@@ -1815,7 +1824,7 @@ export function applySyncPlayback({ track, queue = [], index = 0, playing = fals
   }
 
   // Cargar nueva pista desde el backend local del invitado y saltar a targetPos al estar lista
-  loadIndex(p.index >= 0 ? p.index : 0, { autoplay: false });
+  loadIndex(p.index >= 0 ? p.index : 0, { autoplay: false, fromSync: true });
   return new Promise((resolve) => {
     const deck = activeDeck;
     let done = false;
