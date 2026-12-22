@@ -1,6 +1,6 @@
 {
   "name": "sonora",
-  "version": "1.0.12",
+  "version": "1.0.13",
   "description": "Reproductor de música personal sin anuncios con soporte Web, Android APK y Electron.",
   "main": "electron/main.js",
   "private": true,

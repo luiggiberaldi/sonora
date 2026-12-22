@@ -2,7 +2,7 @@
 // con seguimiento en tiempo real de peso, progreso y velocidad de descarga.
 
 import { isOfflineBusy, isOfflineSaved, saveOfflineMeta, state, updateTrackDuration } from "./store.js";
-import { streamUrlFor } from "./api.js";
+import { fetchLyrics, streamUrlFor } from "./api.js";
 import { emit } from "./bus.js";
 
 export const OFFLINE_CACHE_NAME = "sonora-offline-audio-v1";
@@ -361,6 +361,10 @@ export async function downloadTrackOffline(track) {
     saveOfflineMeta();
     if (detectedDuration > 0) {
       updateTrackDuration(track.uid, detectedDuration);
+    }
+    // Guarda también la letra en caché local en segundo plano para tenerla sin conexión.
+    if (typeof document !== "undefined" && track?.title) {
+      fetchLyrics(track).catch(() => {});
     }
     return { ok: true, sizeBytes: blob.size };
   } catch (error) {

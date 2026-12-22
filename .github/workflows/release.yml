@@ -50,23 +50,26 @@ jobs:
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: gradle assembleRelease --no-daemon
 
-      - name: Prepare APK artifact
+      - name: Prepare APK artifact & latest.json manifest
         id: apk
         run: |
           TAG="${{ inputs.tag || github.ref_name }}"
           APK_SRC=$(find android/app/build/outputs/apk/release -name "*.apk" | head -n 1)
           APK_OUT="Sonora-${TAG}.apk"
           cp "$APK_SRC" "$APK_OUT"
+          python3 tools/generate_latest_manifest.py --tag "$TAG" --apk "$APK_OUT" --out latest.json
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "apk_path=$APK_OUT" >> "$GITHUB_OUTPUT"
 
-      - name: Publish APK to GitHub Release
+      - name: Publish APK & latest.json to GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.apk.outputs.tag }}
           name: "Sonora ${{ steps.apk.outputs.tag }}"
           generate_release_notes: false
-          files: ${{ steps.apk.outputs.apk_path }}
+          files: |
+            ${{ steps.apk.outputs.apk_path }}
+            latest.json
 
       - name: Prune old GitHub releases (keep current + previous)
         env:

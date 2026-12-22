@@ -3,12 +3,19 @@
 // - En Android APK: consulta GitHub Releases y descarga/instala el .apk mediante window.SonoraAndroid.
 // - En Web / navegador: consulta GitHub Releases y ofrece abrir la página de descarga.
 
-import { APP_VERSION, RELEASES_API_URL, RELEASES_PAGE_URL, STORAGE_PREFIX } from "./config.js";
+import {
+  APP_VERSION,
+  RELEASES_API_URL,
+  RELEASES_MANIFEST_URL,
+  RELEASES_PAGE_URL,
+  STORAGE_PREFIX,
+} from "./config.js";
 import { getBackendBase } from "./api.js";
 import { escapeHtml } from "./utils.js";
 import { toast } from "./ui.js";
 
-const CHECK_COOLDOWN_MS = 20 * 1000; // Evita doble consulta en 20 s, pero revisa cada vez que abres la app
+// Evita consultas automáticas excesivas (2 horas entre chequeos automáticos; el botón manual siempre consulta al instante).
+export const CHECK_COOLDOWN_MS = 2 * 60 * 60 * 1000;
 const KEY_LAST_CHECK = `${STORAGE_PREFIX}updater:lastCheck`;
 const KEY_DISMISSED = `${STORAGE_PREFIX}updater:dismissedVersion`;
 
@@ -306,6 +313,88 @@ function renderUpdaterUI() {
 
 /* ------------------------------- Core Logic ---------------------------------- */
 
+export function pickManifestDownloadUrl(manifest, platform = updaterState.platform) {
+  if (!manifest || typeof manifest !== "object") return null;
+  const assets = manifest.assets;
+  if (Array.isArray(assets)) {
+    const picked = pickReleaseAsset(assets, platform);
+    return picked?.browser_download_url || picked?.url || null;
+  }
+  if (assets && typeof assets === "object") {
+    const ua = typeof navigator !== "undefined" ? navigator.userAgent || "" : "";
+    if (platform === "android" || /Android/i.test(ua)) {
+      return assets.apk || null;
+    }
+    if (/Windows/i.test(ua) || platform === "windows" || platform === "electron") {
+      return assets.windowsExe || assets.exe || null;
+    }
+    if (/Mac/i.test(ua)) {
+      return assets.mac || null;
+    }
+    return assets.linux || assets.windowsExe || assets.apk || null;
+  }
+  return null;
+}
+
+export async function fetchLatestReleaseInfo(platform = updaterState.platform) {
+  // 1. Intento principal: latest.json desde GitHub Releases CDN (sin límite de 60 req/h de api.github.com).
+  try {
+    const manifestRes = await fetch(RELEASES_MANIFEST_URL, {
+      headers: { Accept: "application/json" },
+      cache: "no-store",
+    });
+    if (manifestRes.ok) {
+      const manifest = await manifestRes.json().catch(() => null);
+      const latest = cleanVersion(manifest?.version || manifest?.tag || "");
+      if (latest) {
+        return {
+          status: "ok",
+          source: "manifest",
+          latest,
+          releaseUrl: manifest.releaseUrl || RELEASES_PAGE_URL,
+          downloadUrl: pickManifestDownloadUrl(manifest, platform),
+          releaseNotes: String(manifest.notes || ""),
+        };
+      }
+    }
+  } catch {
+    // Si falla el manifiesto (o aún no existe en un release antiguo), caer al API de GitHub.
+  }
+
+  // 2. Respaldo: GitHub Releases API (para compatibilidad con versiones anteriores sin latest.json).
+  const res = await fetch(RELEASES_API_URL, {
+    headers: { Accept: "application/vnd.github+json" },
+    cache: "no-store",
+  });
+
+  if (res.status === 404) {
+    return { status: "not_found", source: "github_api" };
+  }
+  if (res.status === 403 || res.status === 429) {
+    const err = new Error("Demasiadas comprobaciones desde esta red. Inténtalo más tarde.");
+    err.rateLimited = true;
+    throw err;
+  }
+  if (!res.ok) {
+    throw new Error(`El servidor de actualizaciones respondió ${res.status}`);
+  }
+
+  const release = await res.json();
+  const latest = cleanVersion(release.tag_name || release.name || "");
+  if (!latest) {
+    return { status: "empty", source: "github_api" };
+  }
+  const asset = pickReleaseAsset(release.assets, platform);
+  return {
+    status: "ok",
+    source: "github_api",
+    latest,
+    releaseUrl: release.html_url || RELEASES_PAGE_URL,
+    downloadUrl: asset?.browser_download_url || null,
+    releaseNotes: release.body || "",
+  };
+}
+
 export async function checkForUpdates({ manual = false } = {}) {
   // 1. Si estamos en Electron con puente nativo de electron-updater:
   if (window.sonoraElectron?.updater?.checkForUpdates) {
@@ -323,7 +412,7 @@ export async function checkForUpdates({ manual = false } = {}) {
     return;
   }
 
-  // 2. Comprobación estándar contra GitHub Releases (Android APK, Electron sin puente, Web):
+  // 2. Comprobación estándar contra latest.json (CDN sin límite) con respaldo a GitHub Releases API:
   if (!manual) {
     const last = Number(localStorage.getItem(KEY_LAST_CHECK) || "0");
     if (last && Date.now() - last < CHECK_COOLDOWN_MS) return;
@@ -334,38 +423,21 @@ export async function checkForUpdates({ manual = false } = {}) {
   renderUpdaterUI();
 
   try {
-    const res = await fetch(RELEASES_API_URL, {
-      headers: { Accept: "application/vnd.github+json" },
-      cache: "no-store",
-    });
+    const info = await fetchLatestReleaseInfo(updaterState.platform);
+    localStorage.setItem(KEY_LAST_CHECK, String(Date.now()));
 
-    if (res.status === 404) {
-      localStorage.setItem(KEY_LAST_CHECK, String(Date.now()));
+    if (info.status === "not_found" || info.status === "empty") {
       updaterState.status = "up-to-date";
       renderUpdaterUI();
       if (manual) toast("Ya tienes la versión más reciente disponible.", "info", 2800);
       return;
     }
 
-    if (!res.ok) {
-      throw new Error(`El servidor de actualizaciones respondió ${res.status}`);
-    }
-
-    const release = await res.json();
-    localStorage.setItem(KEY_LAST_CHECK, String(Date.now()));
-
-    const latest = cleanVersion(release.tag_name || release.name || "");
-    if (!latest) {
-      updaterState.status = "up-to-date";
-      renderUpdaterUI();
-      return;
-    }
-
-    const asset = pickReleaseAsset(release.assets, updaterState.platform);
+    const latest = info.latest;
     updaterState.latestVersion = latest;
-    updaterState.releaseUrl = release.html_url || RELEASES_PAGE_URL;
-    updaterState.downloadUrl = asset?.browser_download_url || null;
-    updaterState.releaseNotes = release.body || "";
+    updaterState.releaseUrl = info.releaseUrl || RELEASES_PAGE_URL;
+    updaterState.downloadUrl = info.downloadUrl || null;
+    updaterState.releaseNotes = info.releaseNotes || "";
 
     if (compareVersions(latest, updaterState.currentVersion) > 0) {
       updaterState.status = "available";
@@ -383,8 +455,16 @@ export async function checkForUpdates({ manual = false } = {}) {
       }
     }
   } catch (error) {
+    if (error?.rateLimited && !manual) {
+      updaterState.status = "idle";
+      updaterState.message = "";
+      renderUpdaterUI();
+      return;
+    }
     updaterState.status = "error";
-    updaterState.message = "No se pudo comprobar si hay actualizaciones. Revisa tu conexión a internet.";
+    updaterState.message = error?.rateLimited
+      ? error.message
+      : "No se pudo comprobar si hay actualizaciones. Revisa tu conexión a internet.";
     renderUpdaterUI();
     if (manual) {
       toast(updaterState.message, "error", 3200);

@@ -937,54 +937,76 @@
               </div>
             </div>
 
-            <div class="sc-messages" id="syncChatMessages" aria-live="polite"></div>
+            <div class="sc-messages-wrap">
+              <div class="sc-messages" id="syncChatMessages" aria-live="polite"></div>
+              <div class="sc-typing" id="syncChatTyping" hidden></div>
+              <button class="sc-scroll-down" id="syncChatScrollDown" type="button" aria-label="Bajar al último mensaje" hidden>
+                <span data-icon="chevronDown"></span>
+                <span class="sc-scroll-badge" id="syncChatScrollBadge" hidden>0</span>
+              </button>
+            </div>
 
             <div class="sc-chips" id="syncChatChips" aria-label="Mensajes rápidos"></div>
 
-            <!-- Bandeja desplegable de Emojis y Stickers -->
-            <div class="sc-tray" id="syncChatTray" hidden>
-              <div class="sc-tray-head">
-                <div class="sc-tray-tabs" role="tablist">
-                  <button class="sc-tray-tab is-active" type="button" data-chat-tray-tab="emoji">Emojis</button>
-                  <button class="sc-tray-tab" type="button" data-chat-tray-tab="builtin">Stickers</button>
-                  <button class="sc-tray-tab" type="button" data-chat-tray-tab="custom">Mis stickers</button>
-                </div>
-                <button class="icon-btn sc-icon-btn" type="button" id="syncChatTrayCloseBtn" aria-label="Cerrar panel">
-                  <span data-icon="close"></span>
+            <div class="sc-composer-dock">
+              <form class="sc-compose" id="syncChatForm" autocomplete="off">
+                <button class="icon-btn sc-icon-btn" type="button" id="syncChatEmojiBtn" aria-label="Insertar emoji" title="Emojis">
+                  <span data-icon="smile"></span>
                 </button>
-              </div>
+                <button class="icon-btn sc-icon-btn" type="button" id="syncChatStickerBtn" aria-label="Enviar sticker" title="Stickers">
+                  <span data-icon="sticker"></span>
+                </button>
+                <input id="syncChatInput" class="sync-input sc-input" type="text" maxlength="160" placeholder="Escribe en Sonora Chat…" autocomplete="off">
+                <button class="btn btn-primary btn-sm sc-send-btn" type="submit" id="syncChatSendBtn" aria-label="Enviar mensaje">
+                  <span data-icon="send"></span>
+                </button>
+              </form>
 
-              <div class="sc-tray-body" id="syncEmojiGrid"></div>
-              <div class="sc-tray-body" id="syncBuiltinStickerGrid" hidden></div>
-              <div class="sc-tray-body sc-custom-body" id="syncCustomStickerPanel" hidden>
-                <div class="sc-custom-head">
-                  <small>Importa tus <code>.webp</code> de WhatsApp o pega con <code>Ctrl+V</code>.</small>
-                  <button class="btn btn-primary btn-xs" type="button" id="syncStickerImportBtn">
-                    <span data-icon="plus"></span> Importar
+              <!-- Bandeja desplegable de Emojis y Stickers (abajo hacia arriba en móvil, popover en PC) -->
+              <div class="sc-tray" id="syncChatTray" hidden>
+                <div class="sc-tray-head">
+                  <div class="sc-tray-tabs" role="tablist">
+                    <button class="sc-tray-tab is-active" type="button" data-chat-tray-tab="emoji">Emojis</button>
+                    <button class="sc-tray-tab" type="button" data-chat-tray-tab="builtin">Stickers</button>
+                    <button class="sc-tray-tab" type="button" data-chat-tray-tab="custom">Mis stickers</button>
+                  </div>
+                  <button class="icon-btn sc-icon-btn" type="button" id="syncChatTrayCloseBtn" aria-label="Cerrar panel">
+                    <span data-icon="close"></span>
                   </button>
-                  <input id="syncStickerFileInput" type="file" accept="image/webp,image/png,image/jpeg,image/gif" multiple hidden>
                 </div>
-                <div class="sc-sticker-grid" id="syncCustomStickerGrid"></div>
+
+                <div class="sc-tray-body" id="syncEmojiGrid"></div>
+                <div class="sc-tray-body" id="syncBuiltinStickerGrid" hidden></div>
+                <div class="sc-tray-body sc-custom-body" id="syncCustomStickerPanel" hidden>
+                  <div class="sc-custom-head">
+                    <small id="syncStickerHint">Importa tus <code>.webp</code> de WhatsApp o pega con <code>Ctrl+V</code>.</small>
+                    <button class="btn btn-primary btn-xs" type="button" id="syncStickerImportBtn">
+                      <span data-icon="plus"></span> Importar
+                    </button>
+                    <input id="syncStickerFileInput" type="file" accept="image/webp,image/png,image/jpeg,image/gif" multiple hidden>
+                  </div>
+                  <div class="sc-sticker-grid" id="syncCustomStickerGrid"></div>
+                </div>
               </div>
             </div>
-
-            <form class="sc-compose" id="syncChatForm" autocomplete="off">
-              <button class="icon-btn sc-icon-btn" type="button" id="syncChatEmojiBtn" aria-label="Insertar emoji" title="Emojis">
-                <span data-icon="smile"></span>
-              </button>
-              <button class="icon-btn sc-icon-btn" type="button" id="syncChatStickerBtn" aria-label="Enviar sticker" title="Stickers">
-                <span data-icon="sticker"></span>
-              </button>
-              <input id="syncChatInput" class="sync-input sc-input" type="text" maxlength="160" placeholder="Escribe en Sonora Chat…" autocomplete="off">
-              <button class="btn btn-primary btn-sm sc-send-btn" type="submit" id="syncChatSendBtn" aria-label="Enviar mensaje">
-                <span data-icon="send"></span>
-              </button>
-            </form>
           </div>
         </div>
       </div>
     </div>
   </dialog>
+
+  <!-- Burbuja flotante no invasiva de Sonora Chat (visible solo en sala activa) -->
+  <div class="sc-fab-wrap" id="syncChatFabWrap" hidden>
+    <button class="sc-fab-preview" id="syncChatFabPreview" type="button" hidden>
+      <span class="sc-fab-preview-name" id="syncChatFabPreviewName"></span>
+      <span class="sc-fab-preview-text" id="syncChatFabPreviewText"></span>
+    </button>
+    <button class="sc-fab" id="syncChatFab" type="button" aria-label="Abrir Sonora Chat" title="Sonora Chat en vivo">
+      <span class="sc-fab-dot" aria-hidden="true"></span>
+      <span class="sc-fab-icon" data-icon="chat"></span>
+      <span class="sc-fab-badge" id="syncChatFabBadge" hidden>0</span>
+    </button>
+  </div>
 
   <div id="toasts" class="toasts" aria-live="polite" aria-atomic="false"></div>
 

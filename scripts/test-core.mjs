@@ -222,5 +222,119 @@ check(
     syncMod.validateStickerPayload("data:image/webp;base64," + "A".repeat(80000)).valid === false
 );
 
+// 20: Updater usa latest.json sin tocar api.github.com + cooldown >= 1 h
+const updaterMod = await import(pathToFileURL(path.join(ROOT, "js/updater.js")).href);
+const apiMod = await import(pathToFileURL(path.join(ROOT, "js/api.js")).href);
+const fetchedUrls20 = [];
+globalThis.fetch = async (url) => {
+  fetchedUrls20.push(String(url));
+  if (String(url).includes("latest.json")) {
+    return new Response(
+      JSON.stringify({
+        version: "1.9.9",
+        tag: "v1.9.9",
+        notes: "Mejoras de rendimiento",
+        releaseUrl: "https://github.com/luiggiberaldi/sonora/releases/tag/v1.9.9",
+        assets: { apk: "https://github.com/luiggiberaldi/sonora/releases/download/v1.9.9/Sonora-v1.9.9.apk" },
+      }),
+      { status: 200, headers: { "content-type": "application/json" } }
+    );
+  }
+  throw new Error("No debía consultar api.github.com");
+};
+const rel20 = await updaterMod.fetchLatestReleaseInfo("android");
+check(
+  "20 Updater usa latest.json (CDN sin límite) y cooldown >= 1 h",
+  updaterMod.CHECK_COOLDOWN_MS >= 3600000 &&
+    rel20.status === "ok" &&
+    rel20.source === "manifest" &&
+    rel20.latest === "1.9.9" &&
+    rel20.downloadUrl.endsWith(".apk") &&
+    !fetchedUrls20.some((u) => u.includes("api.github.com"))
+);
+
+// 21: Updater cae a GitHub API si latest.json devuelve 404
+globalThis.fetch = async (url) => {
+  if (String(url).includes("latest.json")) {
+    return new Response("Not Found", { status: 404 });
+  }
+  return new Response(
+    JSON.stringify({
+      tag_name: "v1.0.12",
+      html_url: "https://github.com/luiggiberaldi/sonora/releases/tag/v1.0.12",
+      body: "Release clásico",
+      assets: [{ name: "Sonora-v1.0.12.apk", browser_download_url: "https://example.com/Sonora-v1.0.12.apk" }],
+    }),
+    { status: 200, headers: { "content-type": "application/json" } }
+  );
+};
+const rel21 = await updaterMod.fetchLatestReleaseInfo("android");
+check(
+  "21 Updater hace respaldo a GitHub API si latest.json no existe",
+  rel21.status === "ok" && rel21.source === "github_api" && rel21.latest === "1.0.12"
+);
+
+// 22: Letras con respaldo lyrics.ovh cuando LRCLIB falla + caché persistente sin red
+let lyricsNetCalls = 0;
+globalThis.fetch = async (url) => {
+  lyricsNetCalls += 1;
+  if (String(url).includes("lrclib.net")) {
+    return new Response("Service Unavailable", { status: 503 });
+  }
+  if (String(url).includes("api.lyrics.ovh")) {
+    return new Response(JSON.stringify({ lyrics: "Hola mundo desde respaldo\nSegunda línea" }), {
+      status: 200,
+      headers: { "content-type": "application/json" },
+    });
+  }
+  return new Response("", { status: 404 });
+};
+const lyrTrack = mk("lyrics00001", "Mi Canción");
+const lyr1 = await apiMod.fetchLyrics(lyrTrack);
+const callsAfterFirst = lyricsNetCalls;
+globalThis.fetch = async () => {
+  lyricsNetCalls += 1;
+  throw new Error("Sin red");
+};
+const lyr2 = await apiMod.fetchLyrics(lyrTrack);
+check(
+  "22 Letras usan respaldo lyrics.ovh y caché persistente sin internet",
+  lyr1?.provider === "lyrics.ovh" &&
+    lyr1.plain.includes("Hola mundo") &&
+    lyr2?.plain === lyr1.plain &&
+    lyricsNetCalls === callsAfterFirst
+);
+
+// 23: Backoff 429 pausa prefetch y discover usa caché local ante fallos
+apiMod.clearYouTubeRateLimit();
+let prefetchCalls = 0;
+globalThis.fetch = async (url) => {
+  const u = String(url);
+  if (u.includes("/api/discover")) {
+    return new Response(
+      JSON.stringify({
+        results: [{ source: "youtube", id: "disc0000001", title: "Hit Local", artist: "Artista", duration: 200 }],
+      }),
+      { status: 200, headers: { "content-type": "application/json" } }
+    );
+  }
+  prefetchCalls += 1;
+  return new Response(JSON.stringify({ ok: false }), { status: 200 });
+};
+const disc1 = await apiMod.fetchYouTubeDiscover({ genre: "Pop", time: "week", region: "latam_intl", limit: 10 });
+globalThis.fetch = async () => {
+  prefetchCalls += 1;
+  return new Response("Too Many Requests", { status: 429, headers: { "retry-after": "60" } });
+};
+const disc2 = await apiMod.fetchYouTubeDiscover({ genre: "Pop", time: "week", region: "latam_intl", limit: 10 });
+apiMod.noteYouTubeRateLimit(60);
+const beforePausedPrefetch = prefetchCalls;
+const prefRes = await apiMod.prefetchLocalTrack("youtube", "rate0000001");
+apiMod.clearYouTubeRateLimit();
+check(
+  "23 Caché cliente de discover y pausa de prefetch ante límite 429",
+  disc1.length === 1 && disc2.length === 1 && prefRes === null && prefetchCalls === beforePausedPrefetch
+);
+
 console.log(`\nResultado: ${passed}/${passed + failed} pruebas en verde.`);
 if (failed > 0) process.exit(1);

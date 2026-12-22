@@ -2,6 +2,8 @@
 
 import {
   LRCLIB_BASE,
+  LYRICS_FALLBACK_BASE,
+  STORAGE_PREFIX,
   defaultBackendBase,
   isLocalSource,
 } from "./config.js";
@@ -257,8 +259,68 @@ export async function searchLocal(source, query, { limit = 15, signal } = {}) {
   return awaitWithAbort(task, signal);
 }
 
+/* ------------------- Caché local de catálogo y backoff 429 ------------------ */
+
+const DISCOVER_CLIENT_TTL_MS = 4 * 60 * 60 * 1000; // 4 h para reducir llamadas repetidas en Wi-Fi compartido
+const RELATED_CLIENT_TTL_MS = 2 * 60 * 60 * 1000; // 2 h
+const DISCOVER_STORE_PREFIX = `${STORAGE_PREFIX}cache:discover:`;
+const RELATED_MEM_MAX = 80;
+const relatedMemCache = new Map(); // key -> { savedAt, results }
+let ytRateLimitUntil = 0;
+
+export function isYouTubeRateLimited(now = Date.now()) {
+  return ytRateLimitUntil > now;
+}
+
+export function noteYouTubeRateLimit(retryAfterSec = 45) {
+  const sec = Math.max(15, Math.min(Number(retryAfterSec) || 45, 300));
+  const until = Date.now() + sec * 1000;
+  if (until > ytRateLimitUntil) ytRateLimitUntil = until;
+}
+
+export function clearYouTubeRateLimit() {
+  ytRateLimitUntil = 0;
+}
+
+function readDiscoverCache(cacheKey) {
+  try {
+    const raw = localStorage.getItem(DISCOVER_STORE_PREFIX + cacheKey);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!parsed || !Array.isArray(parsed.results) || !parsed.results.length) return null;
+    return { savedAt: Number(parsed.savedAt) || 0, results: parsed.results };
+  } catch {
+    return null;
+  }
+}
+
+function writeDiscoverCache(cacheKey, results) {
+  if (!Array.isArray(results) || !results.length) return;
+  try {
+    localStorage.setItem(
+      DISCOVER_STORE_PREFIX + cacheKey,
+      JSON.stringify({ savedAt: Date.now(), results: results.slice(0, 30) })
+    );
+  } catch {
+    // Si localStorage está lleno, no bloquear la reproducción ni la carga.
+  }
+}
+
+function parseRetryAfterHeader(response) {
+  const raw = response?.headers?.get?.("retry-after");
+  const n = Number(raw);
+  return Number.isFinite(n) && n > 0 ? n : 45;
+}
+
 export async function fetchLocalRelated(source, id, { limit = 20, signal } = {}) {
   if (!isLocalSource(source) || !id) throw new ApiError("Pista local no válida.", "http");
+  const cacheKey = `${source}:${id}:${limit}`;
+  const now = Date.now();
+  const cached = relatedMemCache.get(cacheKey);
+  if (cached && now - cached.savedAt < RELATED_CLIENT_TTL_MS) {
+    return cached.results;
+  }
+
   const params = new URLSearchParams({ source, id: String(id), limit: String(limit) });
 
   const controller = new AbortController();
@@ -281,6 +343,7 @@ export async function fetchLocalRelated(source, id, { limit = 20, signal } = {})
     });
   } catch (error) {
     if (signal?.aborted) throw error;
+    if (cached?.results?.length) return cached.results;
     if (timedOut) {
       throw new ApiError("La búsqueda en YouTube tardó demasiado. Pulsa Reintentar.", "network");
     }
@@ -300,22 +363,48 @@ export async function fetchLocalRelated(source, id, { limit = 20, signal } = {})
     data = null;
   }
   if (!response.ok) {
+    if (response.status === 429) {
+      noteYouTubeRateLimit(parseRetryAfterHeader(response));
+      if (cached?.results?.length) return cached.results;
+    }
     const detail = typeof data?.detail === "string" ? data.detail : "";
     if (response.status === 400 || response.status === 422) throw new ApiError(detail || "Petición no válida.", "http");
-    if (response.status >= 500) throw new ApiError(detail || `El backend local respondió ${response.status}.`, "ytdlp");
+    if (response.status >= 500) {
+      if (cached?.results?.length) return cached.results;
+      throw new ApiError(detail || `El backend local respondió ${response.status}.`, "ytdlp");
+    }
     throw new ApiError(detail || `El backend local respondió ${response.status}.`, "http");
   }
   const list = Array.isArray(data?.results) ? data.results : [];
-  return list.map(normalizeLocal).filter((track) => track.id && track.streamUrl);
+  const normalized = list.map(normalizeLocal).filter((track) => track.id && track.streamUrl);
+  if (normalized.length) {
+    relatedMemCache.delete(cacheKey);
+    relatedMemCache.set(cacheKey, { savedAt: Date.now(), results: normalized });
+    while (relatedMemCache.size > RELATED_MEM_MAX) {
+      const oldest = relatedMemCache.keys().next().value;
+      if (oldest === undefined) break;
+      relatedMemCache.delete(oldest);
+    }
+  }
+  return normalized;
 }
 
-export async function fetchYouTubeDiscover({ genre = "", time = "week", region = "latam_intl", limit = 26, signal } = {}) {
+export async function fetchYouTubeDiscover({ genre = "", time = "week", region = "latam_intl", limit = 26, signal, force = false } = {}) {
+  const cleanGenre = String(genre || "").trim();
+  const cleanTime = String(time || "week");
+  const cleanRegion = String(region || "latam_intl");
+  const cacheKey = `${cleanRegion}|${cleanGenre.toLowerCase()}|${cleanTime}|${limit}`;
+  const cached = readDiscoverCache(cacheKey);
+  if (!force && cached && Date.now() - cached.savedAt < DISCOVER_CLIENT_TTL_MS) {
+    return cached.results.map(normalizeLocal).filter((track) => track.id && track.streamUrl);
+  }
+
   const params = new URLSearchParams({
-    time: String(time || "week"),
-    region: String(region || "latam_intl"),
+    time: cleanTime,
+    region: cleanRegion,
     limit: String(limit),
   });
-  if (genre) params.set("genre", String(genre));
+  if (cleanGenre) params.set("genre", cleanGenre);
 
   const controller = new AbortController();
   let timedOut = false;
@@ -337,6 +426,9 @@ export async function fetchYouTubeDiscover({ genre = "", time = "week", region =
     });
   } catch (error) {
     if (signal?.aborted) throw error;
+    if (cached?.results?.length) {
+      return cached.results.map(normalizeLocal).filter((track) => track.id && track.streamUrl);
+    }
     if (timedOut) {
       throw new ApiError("La búsqueda en YouTube tardó demasiado. Pulsa Reintentar.", "network");
     }
@@ -356,12 +448,20 @@ export async function fetchYouTubeDiscover({ genre = "", time = "week", region =
     data = null;
   }
   if (!response.ok) {
+    if (response.status === 429) {
+      noteYouTubeRateLimit(parseRetryAfterHeader(response));
+    }
+    if (cached?.results?.length) {
+      return cached.results.map(normalizeLocal).filter((track) => track.id && track.streamUrl);
+    }
     const detail = typeof data?.detail === "string" ? data.detail : "";
     if (response.status >= 500) throw new ApiError(detail || `El backend local respondió ${response.status}.`, "ytdlp");
     throw new ApiError(detail || `El backend local respondió ${response.status}.`, "http");
   }
   const list = Array.isArray(data?.results) ? data.results : [];
-  return list.map(normalizeLocal).filter((track) => track.id && track.streamUrl);
+  const normalized = list.map(normalizeLocal).filter((track) => track.id && track.streamUrl);
+  if (normalized.length) writeDiscoverCache(cacheKey, list);
+  return normalized;
 }
 
 const PREFETCH_TTL_MS = 2 * 60 * 60 * 1000;
@@ -461,7 +561,19 @@ function sharedFetchAudioEntry(source, id, endpoint = "/api/audio-info", { prior
   if (priority) opts.priority = priority;
 
   const task = fetch(`${getBackendBase()}${endpoint}?${params}`, opts)
-    .then((r) => (r.ok ? r.json() : null))
+    .then(async (r) => {
+      if (r.status === 429) {
+        noteYouTubeRateLimit(parseRetryAfterHeader(r));
+        return null;
+      }
+      if (!r.ok) return null;
+      const data = await r.json().catch(() => null);
+      if (data?.rateLimited) {
+        noteYouTubeRateLimit(data.retryAfterSec || 45);
+        return null;
+      }
+      return data;
+    })
     .then((data) => {
       if (data?.ok && data.audio) {
         return setAudioCache(key, data.audio, data);
@@ -481,6 +593,7 @@ export function prefetchLocalTrack(source, id, { signal } = {}) {
   if (source !== "youtube" || !id) return Promise.resolve(null);
   if (signal?.aborted) return Promise.resolve(null);
   if (state.backend.status === "offline") return Promise.resolve(null);
+  if (isYouTubeRateLimited()) return Promise.resolve(null);
   const now = Date.now();
   const key = audioCacheKey(source, id);
   const cached = getFreshAudioCache(key, now);
@@ -663,19 +776,163 @@ function pickBestLyricsCandidate(data, trackDuration = 0) {
   };
 }
 
-export async function fetchLyrics(track, { signal } = {}) {
-  if (!track?.title) return null;
-  const queries = buildLyricsQueries(track);
-  let instrumentalFallback = null;
+export const LYRICS_CACHE_NAME = "sonora-lyrics-cache-v1";
+const LYRICS_TTL_MS = 45 * 24 * 60 * 60 * 1000; // 45 días para letras encontradas
+const LYRICS_INSTRUMENTAL_TTL_MS = 24 * 60 * 60 * 1000; // 24 h para pistas instrumentales
+const LYRICS_MEM_MAX = 120;
+const lyricsMemCache = new Map();
 
-  for (const params of queries) {
-    const data = await getJson(`${LRCLIB_BASE}/search?${params}`, { signal });
-    const match = pickBestLyricsCandidate(data, Number(track.duration) || 0);
-    if (match && !match.instrumental) return match;
-    if (match?.instrumental && !instrumentalFallback) instrumentalFallback = match;
+function lyricsTrackKey(track) {
+  if (track?.uid) return String(track.uid);
+  if (track?.source && track?.id) return `${track.source}:${track.id}`;
+  const title = normCompare(stripYouTubeNoise(track?.title || ""));
+  const artist = normCompare(cleanArtistForLyrics(track?.artist || ""));
+  return title ? `meta:${artist}|${title}` : "";
+}
+
+function lyricsCacheUrlFor(key) {
+  const base = typeof window !== "undefined" && window.location?.href ? window.location.href : "http://127.0.0.1:8787/";
+  return new URL(`./offline-lyrics/${encodeURIComponent(key)}`, base).href;
+}
+
+function isFreshLyricsEntry(entry, now = Date.now()) {
+  if (!entry || typeof entry !== "object") return false;
+  const ttl = entry.instrumental ? LYRICS_INSTRUMENTAL_TTL_MS : LYRICS_TTL_MS;
+  return Number(entry.savedAt) > 0 && now - Number(entry.savedAt) < ttl;
+}
+
+export async function getCachedLyrics(track) {
+  const key = lyricsTrackKey(track);
+  if (!key) return null;
+  const now = Date.now();
+  const mem = lyricsMemCache.get(key);
+  if (isFreshLyricsEntry(mem, now)) return mem.data;
+  if (mem) lyricsMemCache.delete(key);
+
+  if (typeof caches === "undefined") return null;
+  try {
+    const cache = await caches.open(LYRICS_CACHE_NAME);
+    const match = await cache.match(lyricsCacheUrlFor(key));
+    if (!match) return null;
+    const parsed = await match.json().catch(() => null);
+    if (!isFreshLyricsEntry(parsed, now) || !parsed.data) return null;
+    lyricsMemCache.set(key, parsed);
+    return parsed.data;
+  } catch {
+    return null;
+  }
+}
+
+export async function saveCachedLyrics(track, data) {
+  const key = lyricsTrackKey(track);
+  if (!key || !data) return false;
+  const entry = {
+    savedAt: Date.now(),
+    instrumental: Boolean(data.instrumental),
+    data,
+  };
+  lyricsMemCache.delete(key);
+  lyricsMemCache.set(key, entry);
+  while (lyricsMemCache.size > LYRICS_MEM_MAX) {
+    const oldest = lyricsMemCache.keys().next().value;
+    if (oldest === undefined) break;
+    lyricsMemCache.delete(oldest);
+  }
+  if (typeof caches === "undefined") return true;
+  try {
+    const cache = await caches.open(LYRICS_CACHE_NAME);
+    const resp = new Response(JSON.stringify(entry), {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    });
+    await cache.put(lyricsCacheUrlFor(key), resp);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function fetchLyricsFallbackOvh(track, { signal } = {}) {
+  const queries = buildLyricsQueries(track);
+  const pair = queries.find((p) => p.get("artist_name") && p.get("track_name"));
+  if (!pair) return null;
+  const artist = pair.get("artist_name");
+  const title = pair.get("track_name");
+
+  const controller = new AbortController();
+  const onOuterAbort = () => controller.abort();
+  if (signal) {
+    if (signal.aborted) return null;
+    signal.addEventListener("abort", onOuterAbort, { once: true });
+  }
+  const timer = setTimeout(() => controller.abort(), 7000);
+  try {
+    const url = `${LYRICS_FALLBACK_BASE}/${encodeURIComponent(artist)}/${encodeURIComponent(title)}`;
+    const res = await fetch(url, { signal: controller.signal, headers: { Accept: "application/json" } });
+    if (!res.ok) return null;
+    const data = await res.json().catch(() => null);
+    const plain = typeof data?.lyrics === "string" ? data.lyrics.trim() : "";
+    if (!plain) return null;
+    return {
+      instrumental: false,
+      syncedLines: [],
+      plain,
+      provider: "lyrics.ovh",
+    };
+  } catch (err) {
+    if (signal?.aborted) throw err;
+    return null;
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener("abort", onOuterAbort);
+  }
+}
+
+export async function fetchLyrics(track, { signal, bypassCache = false } = {}) {
+  if (!track?.title) return null;
+  if (!bypassCache) {
+    const cached = await getCachedLyrics(track);
+    if (cached) return cached;
   }
 
-  return instrumentalFallback;
+  const queries = buildLyricsQueries(track);
+  let instrumentalFallback = null;
+  let lastError = null;
+
+  for (const params of queries) {
+    try {
+      const data = await getJson(`${LRCLIB_BASE}/search?${params}`, { signal });
+      const match = pickBestLyricsCandidate(data, Number(track.duration) || 0);
+      if (match && !match.instrumental) {
+        const result = { ...match, provider: "lrclib" };
+        await saveCachedLyrics(track, result);
+        return result;
+      }
+      if (match?.instrumental && !instrumentalFallback) {
+        instrumentalFallback = { ...match, provider: "lrclib" };
+      }
+    } catch (err) {
+      if (err?.name === "AbortError" || signal?.aborted) throw err;
+      lastError = err;
+      // Si LRCLIB está caído o limita peticiones, pasar directo al respaldo en vez de repetir 4 veces.
+      break;
+    }
+  }
+
+  // Respaldo gratuito (lyrics.ovh) si LRCLIB falló o no devolvió letra.
+  const fallback = await fetchLyricsFallbackOvh(track, { signal });
+  if (fallback) {
+    await saveCachedLyrics(track, fallback);
+    return fallback;
+  }
+
+  if (instrumentalFallback) {
+    await saveCachedLyrics(track, instrumentalFallback);
+    return instrumentalFallback;
+  }
+
+  if (lastError) throw lastError;
+  return null;
 }
 
 /* ----------------------------- Respaldo y QR -------------------------------- */

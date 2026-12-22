@@ -324,3 +324,27 @@
 **Cambios:** configurados los 4 secretos cifrados (`ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`) en GitHub desde la llave local y restaurado `Sonora-v1.0.12.apk` correctamente firmado en el Release `v1.0.12`. Sin cambios de código ni exposición de claves.  
 **Casos y errores:** `ERR-017`.  
 **Verificación:** `gh secret list` (4/4 configurados), `gh release view v1.0.12` (APK actualizado) y `npm run docs:check`.
+
+
+## 2026-12-22 — Resiliencia contra límites de GitHub, Letras y YouTube
+
+**Contexto:** el dueño pidió solventar los 3 límites externos identificados al escalar Sonora: tope de 60 consultas/hora de la API de GitHub en el auto-actualizador, dependencia única de LRCLIB para letras y riesgos de bloqueo por misma IP o cambios internos en YouTube.  
+**Cambios:**
+- **Actualizaciones sin límite de API:** [js/config.js](js/config.js) y [js/updater.js](js/updater.js) consultan primero `latest.json` desde el CDN de GitHub Releases (sin tope de 60/h), con respaldo automático a la API de GitHub y cooldown automático elevado de `20 s` a `2 horas`. Creado [tools/generate_latest_manifest.py](tools/generate_latest_manifest.py) e integrado en [.github/workflows/release.yml](.github/workflows/release.yml).
+- **Letras con caché persistente y respaldo:** [js/api.js](js/api.js) guarda las letras encontradas en caché local persistente (`sonora-lyrics-cache-v1`, 45 días, utilizable sin internet) y cae automáticamente a `lyrics.ovh` si LRCLIB falla o no responde; [js/offline.js](js/offline.js) precarga la letra en segundo plano al descargar pistas offline.
+- **Resiliencia YouTube y vigilancia:** [server/app.py](server/app.py) añade backoff progresivo ante `429`/anti-bot que pausa `/api/prefetch`, caché ampliado (`discover` 4 h, `related` 3 h, `search` 15 min) con respaldo de lista previa si YouTube falla, más endpoints `/api/ytdlp/status` y `/api/ytdlp/update` para actualizar `yt-dlp` en modo Python. [js/api.js](js/api.js) añade caché cliente de `discover`/`related` y pausa de prefetch ante `429`. Creado [.github/workflows/youtube-health.yml](.github/workflows/youtube-health.yml) para vigilancia diaria de extracción.
+- **Android y pruebas:** sincronizados `js/config.js`, `js/updater.js`, `js/api.js` y `js/offline.js` hacia `android/app/src/main/assets/www/js/` y añadidas pruebas `20–23` en [scripts/test-core.mjs](scripts/test-core.mjs).
+**Casos y errores:** ninguno nuevo.  
+**Verificación:** `npm test` (19/19 en verde), `node --check` en los 4 archivos JS, `python -m py_compile` en `server/app.py` y `tools/generate_latest_manifest.py`, prueba unitaria del backoff `429` en Python, paridad SHA-256 con `android/app/src/main/assets/www/js/` y `npm run docs:check`. *No verificado:* ejecución en GitHub Actions ni pruebas en dispositivo Android físico / `.exe` compilado.
+
+
+## 2026-12-22 — Sonora Chat estilo WhatsApp/Telegram, burbuja flotante e importador nativo Android (`CASO-006`)
+
+**Contexto:** auditoría de Sala Sonora en móvil y PC con capturas reales del usuario.  
+**Cambios:**
+- Android ([MainActivity.kt](android/app/src/main/java/app/sonora/android/MainActivity.kt)): implementado `onShowFileChooser` con selección múltiple y ruta inicial hacia `WhatsApp Stickers` (`DocumentsContract.EXTRA_INITIAL_URI`), habilitando *Importar stickers* y respaldos `.json` en Android.
+- Protocolo P2P ([js/sync.js](js/sync.js), [js/chat.js](js/chat.js)): reacciones rápidas (`toggleChatReaction`) e indicador «escribiendo…» (`sendTypingIndicator`).
+- Interfaz ([index.html](index.html), [js/overlays.js](js/overlays.js), [css/components.css](css/components.css)): chat a pantalla completa en móvil con bandeja deslizante desde abajo sin cortar la barra de escribir, popover flotante + mini-ventana Messenger en PC, burbujas agrupadas con hora integrada, chips en 1 fila, botón bajar con no leídos, texto adaptado sin `Ctrl+V` en móvil y burbuja flotante no invasiva (imantada arrastrable en móvil y con vista previa en PC).
+- Copia web de Android sincronizada `24/24`.
+**Casos y errores:** [CASO-006](docs/casos/CASO-006-sonora-chat-whatsapp-y-burbuja.md), `ERR-018`.  
+**Verificación:** `node --check` en los 3 módulos JS (0 errores), paridad `24/24` con Android y `npm run docs:check`. Compilación de APK `v1.0.13` y prueba física pendientes.

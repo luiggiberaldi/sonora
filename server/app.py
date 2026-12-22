@@ -26,6 +26,7 @@ import os
 import re
 import secrets
 import socket
+import subprocess
 import sys
 import threading
 import time
@@ -64,17 +65,17 @@ CACHE_DIR = DATA_DIR / "cache"
 AUDIO_CACHE_DIR = CACHE_DIR / "audio"
 YTDLP_CACHE_DIR = CACHE_DIR / "ytdlp"
 
-APP_VERSION = "1.0.12"
+APP_VERSION = "1.0.13"
 SOURCES = ("youtube",)
 YT_ID_RE = re.compile(r"^[A-Za-z0-9_-]{6,20}$")
 ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 
 RESOLVE_TTL = 3 * 3600.0
-SEARCH_TTL = 300.0
+SEARCH_TTL = 900.0
 SEARCH_CACHE_MAX = 200
-DISCOVER_TTL = 1800.0
+DISCOVER_TTL = 4 * 3600.0
 DISCOVER_CACHE_MAX = 80
-RELATED_TTL = 1800.0
+RELATED_TTL = 3 * 3600.0
 RELATED_CACHE_MAX = 150
 BACKUP_TTL = 600.0
 BACKUP_CACHE_MAX = 20
@@ -131,6 +132,49 @@ class Resolved:
 
 RESOLVE_CACHE_MAX = 200
 _BOT_CHECK_RE = re.compile(r"not a bot|sign in to confirm|confirm you.?re not a bot", re.IGNORECASE)
+_RATE_LIMIT_RE = re.compile(r"\b429\b|too many requests|rate.?limit", re.IGNORECASE)
+
+_yt_backoff_lock = threading.Lock()
+_yt_rate_limit_until: float = 0.0
+_yt_rate_limit_streak: int = 0
+_yt_extract_failures: int = 0
+
+_ytdlp_update_lock = threading.Lock()
+_ytdlp_update_state: dict[str, Any] = {
+    "status": "idle",  # idle | updating | updated | unsupported | error
+    "message": "",
+    "version": getattr(yt_dlp.version, "__version__", "desconocida"),
+    "updatedAt": 0.0,
+}
+
+
+def _yt_retry_after_sec(now: Optional[float] = None) -> int:
+    ts = time.time() if now is None else now
+    with _yt_backoff_lock:
+        rem = _yt_rate_limit_until - ts
+    return max(0, int(round(rem))) if rem > 0 else 0
+
+
+def _note_yt_error(detail: str) -> bool:
+    """Registra errores de extracción/429 y activa backoff progresivo si YouTube limita la IP."""
+    global _yt_rate_limit_until, _yt_rate_limit_streak, _yt_extract_failures
+    text = str(detail or "")
+    is_rate_limit = bool(_RATE_LIMIT_RE.search(text) or _BOT_CHECK_RE.search(text))
+    with _yt_backoff_lock:
+        _yt_extract_failures += 1
+        if is_rate_limit:
+            _yt_rate_limit_streak = min(_yt_rate_limit_streak + 1, 4)
+            wait_sec = min(30 * (2 ** (_yt_rate_limit_streak - 1)), 180)
+            _yt_rate_limit_until = max(_yt_rate_limit_until, time.time() + wait_sec)
+    return is_rate_limit
+
+
+def _clear_yt_backoff() -> None:
+    global _yt_rate_limit_until, _yt_rate_limit_streak, _yt_extract_failures
+    with _yt_backoff_lock:
+        _yt_rate_limit_until = 0.0
+        _yt_rate_limit_streak = 0
+        _yt_extract_failures = 0
 
 _search_cache: dict[tuple[str, str, int], tuple[float, list[dict[str, Any]]]] = {}
 _search_inflight: dict[tuple[str, str, int], asyncio.Task[list[dict[str, Any]]]] = {}
@@ -1430,6 +1474,9 @@ app.add_middleware(
 @app.get("/api/health")
 async def api_health() -> dict[str, Any]:
     ck = _cookies_status()
+    retry_after = _yt_retry_after_sec()
+    with _yt_backoff_lock:
+        failures = _yt_extract_failures
     return {
         "ok": True,
         "version": APP_VERSION,
@@ -1441,6 +1488,9 @@ async def api_health() -> dict[str, Any]:
         "cookies_count": ck["cookie_count"],
         "sources": list(SOURCES),
         "cache": _cache_stats(),
+        "yt_rate_limited": retry_after > 0,
+        "yt_retry_after_sec": retry_after,
+        "yt_extract_failures": failures,
     }
 
 
@@ -1662,12 +1712,41 @@ async def api_discover(
 
     try:
         results = await asyncio.to_thread(_run_youtube_discover, clean_genre, clean_time, count, region=clean_region)
+        _clear_yt_backoff()
     except yt_dlp.utils.DownloadError as exc:
         detail = _clean_error(exc)
+        rate_limited = _note_yt_error(detail)
         log.warning("Descubrir YouTube falló (%s, %r, %s): %s", clean_region, clean_genre, clean_time, detail)
+        if cached and cached[1]:
+            return {
+                "source": "youtube",
+                "region": clean_region,
+                "genre": clean_genre,
+                "time": clean_time,
+                "cached": True,
+                "stale": True,
+                "results": cached[1],
+            }
+        if rate_limited:
+            retry_after = max(30, _yt_retry_after_sec())
+            raise HTTPException(
+                status_code=429,
+                detail="YouTube limitó temporalmente esta red. Inténtalo en unos segundos.",
+                headers={"Retry-After": str(retry_after)},
+            ) from exc
         raise HTTPException(status_code=502, detail=f"yt-dlp no pudo cargar tendencias de YouTube: {detail}") from exc
     except Exception as exc:  # noqa: BLE001
         log.exception("Error inesperado en descubrir YouTube (%s, %r, %s)", clean_region, clean_genre, clean_time)
+        if cached and cached[1]:
+            return {
+                "source": "youtube",
+                "region": clean_region,
+                "genre": clean_genre,
+                "time": clean_time,
+                "cached": True,
+                "stale": True,
+                "results": cached[1],
+            }
         raise HTTPException(status_code=500, detail="Error interno del backend al cargar tendencias.") from exc
 
     _discover_cache[cache_key] = (now, results)
@@ -1695,12 +1774,25 @@ async def api_related(
 
     try:
         results = await asyncio.to_thread(_run_related, src, track_id, count)
+        _clear_yt_backoff()
     except yt_dlp.utils.DownloadError as exc:
         detail = _clean_error(exc)
+        rate_limited = _note_yt_error(detail)
         log.warning("Relacionadas fallidas (%s:%s): %s", src, track_id, detail)
+        if cached and cached[1]:
+            return {"source": src, "id": track_id, "cached": True, "stale": True, "results": cached[1]}
+        if rate_limited:
+            retry_after = max(30, _yt_retry_after_sec())
+            raise HTTPException(
+                status_code=429,
+                detail="YouTube limitó temporalmente esta red. Inténtalo en unos segundos.",
+                headers={"Retry-After": str(retry_after)},
+            ) from exc
         raise HTTPException(status_code=502, detail=f"yt-dlp no pudo obtener relacionadas: {detail}") from exc
     except Exception as exc:  # noqa: BLE001
         log.exception("Error inesperado obteniendo relacionadas %s:%s", src, track_id)
+        if cached and cached[1]:
+            return {"source": src, "id": track_id, "cached": True, "stale": True, "results": cached[1]}
         raise HTTPException(status_code=500, detail="Error interno del backend al buscar relacionadas.") from exc
 
     _related_cache[cache_key] = (now, results)
@@ -1716,12 +1808,26 @@ async def _handle_stream(source: str, ident: str, request: Request, prefer: str 
     pref = _normalize_prefer(prefer)
     try:
         entry, cache_state, wait_ms = await _get_resolved_with_meta(src, track_id, prefer=pref)
+        _clear_yt_backoff()
     except ResolveError as exc:
+        detail = str(exc)
+        rate_limited = _note_yt_error(detail)
         log.info("Pista no reproducible %s:%s: %s", src, track_id, exc)
-        raise HTTPException(status_code=502, detail=str(exc)) from exc
+        if rate_limited:
+            retry_after = max(30, _yt_retry_after_sec())
+            raise HTTPException(status_code=429, detail=detail, headers={"Retry-After": str(retry_after)}) from exc
+        raise HTTPException(status_code=502, detail=detail) from exc
     except yt_dlp.utils.DownloadError as exc:
         detail = _clean_error(exc)
+        rate_limited = _note_yt_error(detail)
         log.warning("No se pudo resolver %s:%s: %s", src, track_id, detail)
+        if rate_limited:
+            retry_after = max(30, _yt_retry_after_sec())
+            raise HTTPException(
+                status_code=429,
+                detail=f"YouTube limitó temporalmente esta red: {detail}",
+                headers={"Retry-After": str(retry_after)},
+            ) from exc
         raise HTTPException(status_code=502, detail=f"yt-dlp no pudo obtener el audio: {detail}") from exc
     except HTTPException:
         raise
@@ -1762,12 +1868,27 @@ async def api_prefetch(
     src, track_id = _validate_source_id(source, id)
     if src != "youtube":
         return {"ok": False, "skipped": True, "reason": "Solo se pre-resuelve YouTube en memoria."}
+    retry_after = _yt_retry_after_sec()
+    if retry_after > 0:
+        return {
+            "ok": False,
+            "skipped": True,
+            "rateLimited": True,
+            "retryAfterSec": retry_after,
+            "reason": "Prefetch pausado temporalmente por límite de YouTube.",
+        }
     pref = _normalize_prefer(prefer)
     try:
         entry, cache_state, wait_ms = await _get_resolved_with_meta(src, track_id, prefer=pref)
+        _clear_yt_backoff()
     except Exception as exc:  # noqa: BLE001
+        rate_limited = _note_yt_error(_clean_error(exc))
         log.debug("Prefetch omitido %s:%s: %s", src, track_id, exc)
-        return {"ok": False, "cached": False}
+        return {
+            "ok": False,
+            "cached": False,
+            **({"rateLimited": True, "retryAfterSec": _yt_retry_after_sec()} if rate_limited else {}),
+        }
     return {
         "ok": True,
         "cached": cache_state == "hit",
@@ -1972,6 +2093,83 @@ async def api_updater_install(request: Request) -> dict[str, Any]:
         daemon=True,
     ).start()
     return {"ok": True, "status": "downloading", "percent": 0}
+
+
+def _run_ytdlp_self_update() -> None:
+    try:
+        proc = subprocess.run(
+            [sys.executable, "-m", "pip", "install", "-U", "--quiet", "yt-dlp"],
+            capture_output=True,
+            text=True,
+            timeout=120,
+            check=False,
+        )
+        if proc.returncode != 0:
+            err_msg = (proc.stderr or proc.stdout or "pip devolvió error").strip()[:220]
+            with _ytdlp_update_lock:
+                _ytdlp_update_state.update(
+                    status="error",
+                    message=f"No se pudo actualizar yt-dlp: {err_msg}",
+                )
+            return
+        ver_proc = subprocess.run(
+            [sys.executable, "-c", "import yt_dlp; print(yt_dlp.version.__version__)"],
+            capture_output=True,
+            text=True,
+            timeout=15,
+            check=False,
+        )
+        new_ver = (ver_proc.stdout or "").strip() or getattr(yt_dlp.version, "__version__", "desconocida")
+        with _ytdlp_update_lock:
+            _ytdlp_update_state.update(
+                status="updated",
+                version=new_ver,
+                updatedAt=time.time(),
+                message=f"yt-dlp actualizado a {new_ver}. Reinicia el servidor local para aplicar cambios.",
+            )
+    except Exception as exc:  # noqa: BLE001
+        with _ytdlp_update_lock:
+            _ytdlp_update_state.update(
+                status="error",
+                message=f"No se pudo actualizar yt-dlp: {_clean_error(exc)}",
+            )
+
+
+@app.get("/api/ytdlp/status")
+async def api_ytdlp_status() -> dict[str, Any]:
+    with _ytdlp_update_lock:
+        payload = dict(_ytdlp_update_state)
+    with _yt_backoff_lock:
+        failures = _yt_extract_failures
+    return {
+        "ok": True,
+        "canSelfUpdate": not IS_FROZEN,
+        "extractFailures": failures,
+        "rateLimited": _yt_retry_after_sec() > 0,
+        "retryAfterSec": _yt_retry_after_sec(),
+        **payload,
+    }
+
+
+@app.post("/api/ytdlp/update")
+async def api_ytdlp_update() -> dict[str, Any]:
+    if IS_FROZEN:
+        return {
+            "ok": False,
+            "status": "unsupported",
+            "canSelfUpdate": False,
+            "message": "En la versión portable (.exe), actualiza Sonora completo desde Ajustes.",
+        }
+    with _ytdlp_update_lock:
+        if _ytdlp_update_state.get("status") == "updating":
+            return {"ok": True, "canSelfUpdate": True, **_ytdlp_update_state}
+        _ytdlp_update_state.update(status="updating", message="Actualizando motor yt-dlp…")
+    threading.Thread(
+        target=_run_ytdlp_self_update,
+        name="sonora-ytdlp-updater",
+        daemon=True,
+    ).start()
+    return {"ok": True, "status": "updating", "canSelfUpdate": True}
 
 
 # --------------------------------------------------------------------------- #

@@ -15,6 +15,8 @@ export const QUICK_CHIPS = [
   "¿Me escuchas? 🎧",
 ];
 
+export const QUICK_REACTIONS = ["🔥", "❤️", "😂", "👏", "🤯"];
+
 export const QUICK_EMOJIS = [
   "🔥", "🎵", "🎶", "🎧", "💃", "🕺", "❤️", "😂",
   "😍", "🙌", "👏", "💯", "🔊", "⚡", "🎉", "😎",

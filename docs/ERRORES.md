@@ -23,6 +23,7 @@ Cada error encontrado va aquí, con su solución. Reglas en [LEY-DOCUMENTACION.m
 | ERR-015 | Canciones importadas o descargadas muestran `0:00` de duración | 2026-12-22 | Resuelto | CASO-005 |
 | ERR-016 | Modo offline no se detecta en `.exe`/`.apk` y la cola falla al quedarse sin red | 2026-12-22 | Resuelto | CASO-005 |
 | ERR-017 | «Conflicto con un paquete» al actualizar APK desde GitHub Releases (firma distinta) | 2026-12-22 | Resuelto | — |
+| ERR-018 | Importar stickers/archivos no hace nada en Android y bandeja de emojis corta la barra de escribir | 2026-12-22 | Resuelto | CASO-006 |
 
 ---
 
@@ -213,3 +214,15 @@ Cada error encontrado va aquí, con su solución. Reglas en [LEY-DOCUMENTACION.m
 - **Solución:** se configuraron los 4 secretos cifrados en GitHub (`ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`) con la misma llave local y se restauró el `Sonora-v1.0.12.apk` firmado en el Release `v1.0.12`.
 - **Cómo comprobarlo:** descargar `Sonora-v1.0.12.apk` desde el auto-actualizador o Releases; todos los futuros releases firmados por PC o GitHub Actions compartirán la misma firma.
 - **Relacionados:** [RELEASES-Y-ACTUALIZACIONES.md](RELEASES-Y-ACTUALIZACIONES.md).
+
+
+## ERR-018 — Importar stickers/archivos no hace nada en Android y bandeja de emojis corta la barra de escribir
+
+- **Fecha:** 2026-12-22
+- **Estado:** Resuelto
+- **Dónde:** `android/app/src/main/java/app/sonora/android/MainActivity.kt` (`onShowFileChooser`), `index.html`, `js/overlays.js`, `css/components.css`
+- **Síntoma:** en Android, tocar *Importar* en *Mis stickers* (o cualquier `<input type="file">`) no abría ningún selector; además, abrir Emojis en móvil cortaba por la mitad la barra de escribir y el botón Enviar, y mostraba `Ctrl+V` en Android.
+- **Causa:** `WebChromeClient` en `MainActivity.kt` no implementaba `onShowFileChooser`, y `#syncChatTray` estaba colocado arriba de `#syncChatForm` dentro de un modal sin altura completa en móvil.
+- **Solución:** se implementó `onShowFileChooser` con selección múltiple y ruta inicial a `WhatsApp Stickers` (con caída limpia en Android 11+), se movió la bandeja debajo de la barra de escribir (saliendo desde abajo en móvil y popover flotante en PC), y se adaptó el texto para ocultar `Ctrl+V` en móvil.
+- **Cómo comprobarlo:** compilar APK, abrir Sonora Chat en Android, tocar *Importar* (debe abrir el selector nativo con selección múltiple) y abrir *Emojis* (la barra de escribir debe permanecer entera y visible).
+- **Relacionados:** [CASO-006](casos/CASO-006-sonora-chat-whatsapp-y-burbuja.md).

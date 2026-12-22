@@ -61,9 +61,11 @@ import {
   normalizeRoomCode,
   resyncNow,
   sendChatMessage,
+  sendTypingIndicator,
   setDeviceName,
   setDjOnly,
   setManualOffsetMs,
+  toggleChatReaction,
   transferHost,
   unlockGuestAudio,
   validateDeviceName,
@@ -72,6 +74,7 @@ import {
   BUILTIN_STICKERS,
   QUICK_CHIPS,
   QUICK_EMOJIS,
+  QUICK_REACTIONS,
   deleteCustomSticker,
   getNotificationPermission,
   importStickerFiles,
@@ -428,6 +431,40 @@ function bindDialogs() {
 
     if (target.closest("#syncChatStickerBtn")) {
       toggleChatTray("builtin");
+      return;
+    }
+
+    const reactBtn = target.closest("[data-chat-react]");
+    if (reactBtn) {
+      const msgId = reactBtn.dataset.msgId || "";
+      const emoji = reactBtn.dataset.chatReact || "";
+      if (msgId && emoji) {
+        haptic("tick");
+        toggleChatReaction(msgId, emoji);
+        document.querySelectorAll(".sc-msg.is-react-open").forEach((n) => n.classList.remove("is-react-open"));
+      }
+      return;
+    }
+
+    const msgBubble = target.closest(".sc-msg[data-msg-id] .sc-bubble");
+    if (msgBubble && !target.closest("button")) {
+      const msgEl = msgBubble.closest(".sc-msg[data-msg-id]");
+      if (msgEl) {
+        const wasOpen = msgEl.classList.contains("is-react-open");
+        document.querySelectorAll(".sc-msg.is-react-open").forEach((n) => n.classList.remove("is-react-open"));
+        if (!wasOpen) msgEl.classList.add("is-react-open");
+      }
+      return;
+    }
+
+    if (target.closest("#syncChatScrollDown")) {
+      scrollChatToBottom(true);
+      return;
+    }
+
+    if (target.closest("#syncChatFabPreview")) {
+      hideChatFabPreview();
+      openSyncDialog({ tab: "chat", dock: window.innerWidth > 768 });
       return;
     }
 
@@ -2297,6 +2334,10 @@ export function initOverlays() {
       }
     });
   }
+  if (dom.settingsDialog) {
+    // Escuchar eventos del chat (escribiendo, cerrar bandeja al enfocar, scroll y burbuja)
+    bindChatEnhancements();
+  }
   dom.settingsDialog?.addEventListener("close", () => {
     closeCookiesDropdown();
     const panel = el("qrSharePanel");
@@ -2517,8 +2558,19 @@ let activeSyncTab = "room";
 let activeChatTrayTab = "emoji";
 let chatStaticHydrated = false;
 let customStickersCache = [];
+let chatFabPreviewTimer = null;
+let chatEnhancementsBound = false;
+let chatScrollUnread = 0;
 
-export function openSyncDialog({ prefillCode = "", tab = "" } = {}) {
+function isTouchOrAndroid() {
+  return Boolean(
+    document.documentElement.dataset.androidApp === "1" ||
+      (typeof window !== "undefined" && window.SonoraAndroid) ||
+      (typeof window !== "undefined" && window.matchMedia?.("(pointer: coarse)")?.matches)
+  );
+}
+
+export function openSyncDialog({ prefillCode = "", tab = "", dock = false } = {}) {
   const dialog = el("syncDialog");
   const st = getSyncStatus();
   if (tab === "chat" && st.status === "open") {
@@ -2533,10 +2585,30 @@ export function openSyncDialog({ prefillCode = "", tab = "" } = {}) {
       input.value = formatRoomCode(prefillCode);
     }
   }
-  openDialog(dialog);
+  if (dialog) {
+    const useDock = Boolean(dock && window.innerWidth > 768 && st.status === "open");
+    dialog.classList.toggle("is-floating-dock", useDock);
+    if (useDock) {
+      if (dialog.open) {
+        try {
+          dialog.close();
+        } catch {
+          /* noop */
+        }
+      }
+      try {
+        dialog.show();
+      } catch {
+        openDialog(dialog);
+      }
+    } else {
+      openDialog(dialog);
+    }
+  }
+  syncChatFabState(st);
   if (activeSyncTab === "chat" && st.status === "open") {
     markChatRead();
-    scrollChatToBottom();
+    scrollChatToBottom(true);
   }
 }
 
@@ -2616,6 +2688,13 @@ function hydrateChatStaticUI() {
     ).join("");
   }
 
+  const hintEl = el("syncStickerHint");
+  if (hintEl) {
+    hintEl.innerHTML = isTouchOrAndroid()
+      ? "Elige tus stickers <code>.webp</code> de WhatsApp o imágenes de tu galería."
+      : "Importa tus <code>.webp</code> de WhatsApp o pega con <code>Ctrl+V</code>.";
+  }
+
   refreshCustomStickersUI();
   renderChatToolbarState();
 }
@@ -2625,7 +2704,11 @@ async function refreshCustomStickersUI() {
   const grid = el("syncCustomStickerGrid");
   if (!grid) return;
   if (!customStickersCache.length) {
-    grid.innerHTML = `<p class="sc-empty" style="grid-column:1/-1;padding:10px 4px">Aún no has importado stickers. Toca <strong>Importar</strong> y elige archivos <code>.webp</code> de WhatsApp o pega uno con <code>Ctrl+V</code>.</p>`;
+    const mobileCopy =
+      "Aún no has importado stickers. Toca <strong>Importar</strong> y elige archivos <code>.webp</code> o imágenes de tu galería.";
+    const pcCopy =
+      "Aún no has importado stickers. Toca <strong>Importar</strong> y elige archivos <code>.webp</code> de WhatsApp o pega uno con <code>Ctrl+V</code>.";
+    grid.innerHTML = `<p class="sc-empty" style="grid-column:1/-1;padding:10px 4px">${isTouchOrAndroid() ? mobileCopy : pcCopy}</p>`;
     return;
   }
   grid.innerHTML = customStickersCache
@@ -2672,13 +2755,21 @@ function toggleChatTray(tab) {
     closeChatTray();
     return;
   }
+  // En móvil, oculta el teclado nativo para que la bandeja ocupe su lugar limpiamente.
+  if (isTouchOrAndroid()) {
+    const input = el("syncChatInput");
+    if (input instanceof HTMLInputElement) input.blur();
+  }
   tray.hidden = false;
+  el("syncTabChat")?.classList.add("is-tray-open");
   setChatTrayTab(tab);
+  scrollChatToBottom(false);
 }
 
 function closeChatTray() {
   const tray = el("syncChatTray");
   if (tray) tray.hidden = true;
+  el("syncTabChat")?.classList.remove("is-tray-open");
   el("syncChatEmojiBtn")?.classList.remove("is-active");
   el("syncChatStickerBtn")?.classList.remove("is-active");
 }
@@ -2769,46 +2860,252 @@ function renderChatMessages(st) {
   const list = el("syncChatMessages");
   if (!list) return;
   const msgs = Array.isArray(st.chatMessages) ? st.chatMessages : [];
+
+  // Indicador «escribiendo…»
+  const typingEl = el("syncChatTyping");
+  if (typingEl) {
+    const typing = Array.isArray(st.typingPeers) ? st.typingPeers : [];
+    if (typing.length) {
+      const names = typing.map((p) => p.name).slice(0, 2).join(" y ");
+      typingEl.textContent =
+        typing.length === 1 ? `${names} está escribiendo…` : `${names} están escribiendo…`;
+      typingEl.hidden = false;
+    } else {
+      typingEl.hidden = true;
+    }
+  }
+
   if (!msgs.length) {
     list.innerHTML = `<p class="sc-empty">Aún no hay mensajes en <strong>Sonora Chat</strong>.<br>Saluda, manda un emoji o un sticker a los conectados.</p>`;
+    updateChatScrollDownBtn();
     return;
   }
-  const nearBottom = list.scrollHeight - list.scrollTop - list.clientHeight < 64;
+  const nearBottom = list.scrollHeight - list.scrollTop - list.clientHeight < 72;
   list.innerHTML = msgs
-    .map((m) => {
+    .map((m, idx) => {
       if (m.kind === "system") {
         return `<div class="sc-msg is-system"><span class="sc-msg-system">${escapeHtml(m.text)}</span></div>`;
       }
+      const prev = idx > 0 ? msgs[idx - 1] : null;
+      const isGrouped = Boolean(
+        prev &&
+          prev.kind !== "system" &&
+          prev.senderId === m.senderId &&
+          Math.abs((m.ts || 0) - (prev.ts || 0)) < 3 * 60 * 1000
+      );
       const isSelf = Boolean(st.myPeerId && m.senderId === st.myPeerId);
       const timeStr = formatChatHour(m.ts);
+      const timeHtml = `<span class="sc-bubble-time">${escapeHtml(timeStr)}</span>`;
       let bubble = "";
       if (m.kind === "sticker") {
         if (m.sticker.startsWith("builtin:")) {
-          bubble = `<div class="sc-bubble sc-bubble--sticker">${renderBuiltinStickerHtml(m.sticker)}</div>`;
+          bubble = `<div class="sc-bubble sc-bubble--sticker">${renderBuiltinStickerHtml(m.sticker)}${timeHtml}</div>`;
         } else {
-          bubble = `<div class="sc-bubble sc-bubble--sticker"><img class="sc-sticker-img" src="${escapeHtml(m.sticker)}" alt="Sticker de ${escapeHtml(m.senderName)}"></div>`;
+          bubble = `<div class="sc-bubble sc-bubble--sticker"><img class="sc-sticker-img" src="${escapeHtml(m.sticker)}" alt="Sticker de ${escapeHtml(m.senderName)}">${timeHtml}</div>`;
         }
       } else {
-        bubble = `<div class="sc-bubble">${escapeHtml(m.text)}</div>`;
+        bubble = `<div class="sc-bubble"><span class="sc-bubble-text">${escapeHtml(m.text)}</span>${timeHtml}</div>`;
       }
-      return `<div class="sc-msg${isSelf ? " is-self" : ""}">
-        <div class="sc-msg-meta">
-          <span class="sc-msg-name">${escapeHtml(isSelf ? "Tú" : m.senderName || "Equipo")}</span>
-          <span>${escapeHtml(timeStr)}</span>
-        </div>
-        ${bubble}
+
+      const reactions = m.reactions && typeof m.reactions === "object" ? Object.entries(m.reactions) : [];
+      const reactionsHtml = reactions.length
+        ? `<div class="sc-reactions">${reactions
+            .map(([em, peers]) => {
+              const count = Array.isArray(peers) ? peers.length : 0;
+              if (!count) return "";
+              const mine = st.myPeerId && peers.includes(st.myPeerId);
+              return `<button class="sc-react-pill${mine ? " is-mine" : ""}" type="button" data-msg-id="${escapeHtml(m.id)}" data-chat-react="${escapeHtml(em)}">${escapeHtml(em)}${count > 1 ? ` <span>${count}</span>` : ""}</button>`;
+            })
+            .join("")}</div>`
+        : "";
+
+      const pickerHtml = `<div class="sc-react-picker" role="group" aria-label="Reaccionar">${QUICK_REACTIONS.map(
+        (em) =>
+          `<button class="sc-react-opt" type="button" data-msg-id="${escapeHtml(m.id)}" data-chat-react="${em}" aria-label="Reaccionar ${em}">${em}</button>`
+      ).join("")}</div>`;
+
+      const nameHtml = isGrouped
+        ? ""
+        : `<div class="sc-msg-meta"><span class="sc-msg-name">${escapeHtml(isSelf ? "Tú" : m.senderName || "Equipo")}</span></div>`;
+
+      return `<div class="sc-msg${isSelf ? " is-self" : ""}${isGrouped ? " is-grouped" : ""}" data-msg-id="${escapeHtml(m.id)}">
+        ${nameHtml}
+        <div class="sc-bubble-wrap">${bubble}${pickerHtml}</div>
+        ${reactionsHtml}
       </div>`;
     })
     .join("");
-  if (nearBottom) scrollChatToBottom();
+  if (nearBottom) {
+    scrollChatToBottom(true);
+  } else {
+    updateChatScrollDownBtn();
+  }
 }
 
-function scrollChatToBottom() {
+function updateChatScrollDownBtn() {
+  const list = el("syncChatMessages");
+  const btn = el("syncChatScrollDown");
+  const badge = el("syncChatScrollBadge");
+  if (!list || !btn) return;
+  const distFromBottom = list.scrollHeight - list.scrollTop - list.clientHeight;
+  const show = distFromBottom > 90;
+  btn.hidden = !show;
+  if (!show) chatScrollUnread = 0;
+  if (badge) {
+    badge.textContent = chatScrollUnread > 9 ? "9+" : String(chatScrollUnread);
+    badge.hidden = chatScrollUnread <= 0;
+  }
+}
+
+function scrollChatToBottom(resetUnread = false) {
   const list = el("syncChatMessages");
   if (!list) return;
+  if (resetUnread) chatScrollUnread = 0;
   requestAnimationFrame(() => {
     list.scrollTop = list.scrollHeight;
+    updateChatScrollDownBtn();
   });
+}
+
+function showChatFabPreview(senderName, text) {
+  const preview = el("syncChatFabPreview");
+  const nameEl = el("syncChatFabPreviewName");
+  const textEl = el("syncChatFabPreviewText");
+  if (!preview || !nameEl || !textEl) return;
+  nameEl.textContent = senderName || "Sonora Chat";
+  textEl.textContent = text || "";
+  preview.hidden = false;
+  clearTimeout(chatFabPreviewTimer);
+  chatFabPreviewTimer = setTimeout(() => {
+    preview.hidden = true;
+  }, 4200);
+}
+
+function hideChatFabPreview() {
+  clearTimeout(chatFabPreviewTimer);
+  const preview = el("syncChatFabPreview");
+  if (preview) preview.hidden = true;
+}
+
+function syncChatFabState(st = getSyncStatus()) {
+  const wrap = el("syncChatFabWrap");
+  const badge = el("syncChatFabBadge");
+  if (!wrap) return;
+  const dialog = el("syncDialog");
+  const chatVisible = Boolean(dialog?.open && activeSyncTab === "chat");
+  const shouldShow = st.status === "open" && !chatVisible;
+  wrap.hidden = !shouldShow;
+  if (!shouldShow) {
+    hideChatFabPreview();
+    return;
+  }
+  const unread = Number(st.unreadChat) || 0;
+  if (badge) {
+    badge.textContent = unread > 9 ? "9+" : String(unread);
+    badge.hidden = unread <= 0;
+  }
+  wrap.classList.toggle("has-unread", unread > 0);
+}
+
+function bindChatEnhancements() {
+  if (chatEnhancementsBound) return;
+  chatEnhancementsBound = true;
+
+  const input = el("syncChatInput");
+  if (input instanceof HTMLInputElement) {
+    input.addEventListener("focus", () => {
+      closeChatTray();
+    });
+    input.addEventListener("input", () => {
+      if (input.value.trim().length > 0) sendTypingIndicator();
+    });
+  }
+
+  const msgList = el("syncChatMessages");
+  msgList?.addEventListener("scroll", () => updateChatScrollDownBtn(), { passive: true });
+
+  const syncDialog = el("syncDialog");
+  syncDialog?.addEventListener("close", () => {
+    syncDialog.classList.remove("is-floating-dock");
+    closeChatTray();
+    syncChatFabState();
+  });
+
+  // Burbuja flotante: clic abre mini-ventana en PC o chat completo en móvil; arrastrable con imán en móvil.
+  const fabWrap = el("syncChatFabWrap");
+  const fabBtn = el("syncChatFab");
+  if (fabWrap && fabBtn) {
+    let drag = null;
+    fabBtn.addEventListener("pointerdown", (event) => {
+      if (event.button && event.button !== 0) return;
+      const rect = fabWrap.getBoundingClientRect();
+      drag = {
+        pointerId: event.pointerId,
+        startX: event.clientX,
+        startY: event.clientY,
+        origX: rect.left,
+        origY: rect.top,
+        moved: false,
+      };
+      try {
+        fabBtn.setPointerCapture(event.pointerId);
+      } catch {
+        /* noop */
+      }
+    });
+
+    fabBtn.addEventListener("pointermove", (event) => {
+      if (!drag || event.pointerId !== drag.pointerId) return;
+      const dx = event.clientX - drag.startX;
+      const dy = event.clientY - drag.startY;
+      if (!drag.moved && Math.hypot(dx, dy) > 8) {
+        drag.moved = true;
+        fabWrap.classList.add("is-dragging");
+        hideChatFabPreview();
+      }
+      if (!drag.moved) return;
+      const vw = window.innerWidth;
+      const vh = window.innerHeight;
+      const nextY = clamp(drag.origY + dy, 68, vh - 148);
+      const nextX = clamp(drag.origX + dx, 8, vw - 60);
+      fabWrap.style.top = `${nextY}px`;
+      fabWrap.style.left = `${nextX}px`;
+      fabWrap.style.right = "auto";
+      fabWrap.style.bottom = "auto";
+    });
+
+    const endDrag = (event) => {
+      if (!drag || event.pointerId !== drag.pointerId) return;
+      const wasDragged = drag.moved;
+      drag = null;
+      fabWrap.classList.remove("is-dragging");
+      try {
+        fabBtn.releasePointerCapture(event.pointerId);
+      } catch {
+        /* noop */
+      }
+      if (wasDragged) {
+        // Imán al borde izquierdo o derecho
+        const rect = fabWrap.getBoundingClientRect();
+        const snapLeft = rect.left + rect.width / 2 < window.innerWidth / 2;
+        fabWrap.classList.toggle("is-left", snapLeft);
+        if (snapLeft) {
+          fabWrap.style.left = "10px";
+          fabWrap.style.right = "auto";
+        } else {
+          fabWrap.style.left = "auto";
+          fabWrap.style.right = "10px";
+        }
+        return;
+      }
+      haptic("tick");
+      hideChatFabPreview();
+      openSyncDialog({ tab: "chat", dock: window.innerWidth > 768 });
+    };
+
+    fabBtn.addEventListener("pointerup", endDrag);
+    fabBtn.addEventListener("pointercancel", endDrag);
+  }
 }
 
 function handleIncomingChatAlert(message, { isSelf = false, silent = false } = {}) {
@@ -2819,20 +3116,28 @@ function handleIncomingChatAlert(message, { isSelf = false, silent = false } = {
   if (viewingChat) {
     markChatRead();
     playChatAlertSound();
-    scrollChatToBottom();
+    const list = el("syncChatMessages");
+    const nearBottom = !list || list.scrollHeight - list.scrollTop - list.clientHeight < 72;
+    if (nearBottom) {
+      scrollChatToBottom(true);
+    } else {
+      chatScrollUnread += 1;
+      updateChatScrollDownBtn();
+    }
     return;
   }
 
   playChatAlertSound();
   vibrateChatAlert();
 
-  const preview =
-    message.kind === "sticker"
-      ? `${message.senderName}: envió un sticker`
-      : `${message.senderName}: ${message.text}`;
-  toast(preview, "chat", 4200, {
-    onClick: () => openSyncDialog({ tab: "chat" }),
-  });
+  const bodyText = message.kind === "sticker" ? "Envió un sticker" : message.text;
+  if (window.innerWidth > 768) {
+    showChatFabPreview(message.senderName, bodyText);
+  } else {
+    toast(`${message.senderName}: ${bodyText}`, "chat", 4200, {
+      onClick: () => openSyncDialog({ tab: "chat" }),
+    });
+  }
 
   if (document.hidden) {
     showSystemChatNotification(message, {
@@ -2894,6 +3199,7 @@ function renderSyncUI(st = getSyncStatus()) {
     lastQrRendered = "";
     activeSyncTab = "room";
     closeChatTray();
+    syncChatFabState(st);
     return;
   }
 
@@ -2901,6 +3207,7 @@ function renderSyncUI(st = getSyncStatus()) {
   hydrateChatStaticUI();
   renderChatToolbarState();
   renderChatMessages(st);
+  syncChatFabState(st);
 
   const chatBadge = el("syncChatTabBadge");
   if (chatBadge) {

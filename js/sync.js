@@ -232,9 +232,67 @@ const syncState = {
   autoplayBlocked: false,
   error: "",
   peers: [], // [{ id, name, role, rttMs }]
-  chatMessages: [], // [{ id, senderId, senderName, kind, text, sticker, ts }]
+  chatMessages: [], // [{ id, senderId, senderName, kind, text, sticker, ts, reactions }]
   unreadChat: 0,
+  typingPeers: [], // [{ id, name }]
 };
+
+const typingTimers = new Map();
+let lastTypingSentAt = 0;
+
+function markPeerTyping(peerId, name) {
+  if (!peerId || peerId === myPeerId) return;
+  const cleanName = String(name || "Alguien").slice(0, 24);
+  if (typingTimers.has(peerId)) clearTimeout(typingTimers.get(peerId));
+  const exists = syncState.typingPeers.some((p) => p.id === peerId);
+  if (!exists) {
+    syncState.typingPeers = [...syncState.typingPeers, { id: peerId, name: cleanName }];
+    notifySyncUI();
+  }
+  const timer = setTimeout(() => {
+    typingTimers.delete(peerId);
+    const next = syncState.typingPeers.filter((p) => p.id !== peerId);
+    if (next.length !== syncState.typingPeers.length) {
+      syncState.typingPeers = next;
+      notifySyncUI();
+    }
+  }, 3200);
+  typingTimers.set(peerId, timer);
+}
+
+function clearPeerTyping(peerId) {
+  if (!peerId) return;
+  if (typingTimers.has(peerId)) {
+    clearTimeout(typingTimers.get(peerId));
+    typingTimers.delete(peerId);
+  }
+  const next = syncState.typingPeers.filter((p) => p.id !== peerId);
+  if (next.length !== syncState.typingPeers.length) {
+    syncState.typingPeers = next;
+    notifySyncUI();
+  }
+}
+
+function applyChatReaction(msgId, emoji, peerId) {
+  if (!msgId || !emoji || !peerId) return false;
+  const target = syncState.chatMessages.find((m) => m.id === msgId);
+  if (!target || target.kind === "system") return false;
+  const cleanEmoji = String(emoji).slice(0, 8);
+  if (!target.reactions || typeof target.reactions !== "object") {
+    target.reactions = {};
+  }
+  const list = Array.isArray(target.reactions[cleanEmoji]) ? [...target.reactions[cleanEmoji]] : [];
+  const idx = list.indexOf(peerId);
+  if (idx >= 0) {
+    list.splice(idx, 1);
+  } else {
+    list.push(peerId);
+  }
+  if (list.length) target.reactions[cleanEmoji] = list;
+  else delete target.reactions[cleanEmoji];
+  notifySyncUI();
+  return true;
+}
 
 let ws = null;
 let wsHeartbeat = null;
@@ -841,8 +899,22 @@ function handleHostDataMessage(entry, raw) {
   if (msg.t === "chat" && msg.msg) {
     const clean = sanitizeIncomingChat(msg.msg, entry.id, entry.name);
     if (!clean || clean.kind === "system") return;
+    clearPeerTyping(entry.id);
     appendChatMessage(clean, { isSelf: false });
     broadcastRaw({ t: "chat", msg: clean });
+    return;
+  }
+
+  if (msg.t === "chat-react" && msg.msgId && msg.emoji) {
+    if (applyChatReaction(String(msg.msgId), String(msg.emoji), entry.id)) {
+      broadcastRaw({ t: "chat-react", msgId: String(msg.msgId), emoji: String(msg.emoji), senderId: entry.id });
+    }
+    return;
+  }
+
+  if (msg.t === "chat-typing") {
+    markPeerTyping(entry.id, entry.name);
+    broadcastRaw({ t: "chat-typing", senderId: entry.id, senderName: entry.name });
     return;
   }
 
@@ -993,8 +1065,21 @@ function handleGuestDataMessage(raw) {
   if (msg.t === "chat" && msg.msg) {
     const clean = sanitizeIncomingChat(msg.msg);
     if (!clean) return;
+    clearPeerTyping(clean.senderId);
     const isSelf = clean.senderId === myPeerId;
     appendChatMessage(clean, { isSelf });
+    return;
+  }
+
+  if (msg.t === "chat-react" && msg.msgId && msg.emoji && msg.senderId) {
+    if (msg.senderId !== myPeerId) {
+      applyChatReaction(String(msg.msgId), String(msg.emoji), String(msg.senderId));
+    }
+    return;
+  }
+
+  if (msg.t === "chat-typing" && msg.senderId) {
+    markPeerTyping(String(msg.senderId), String(msg.senderName || "Alguien"));
     return;
   }
 
@@ -1321,6 +1406,42 @@ export async function joinRoom(rawCode, { preserveChat = null, silent = false, r
 }
 
 /* --------------------- Sonora Chat, Expulsión y Relevo ---------------------- */
+
+export function sendTypingIndicator() {
+  if (syncState.status !== "open") return;
+  const now = Date.now();
+  if (now - lastTypingSentAt < 2000) return;
+  lastTypingSentAt = now;
+  const senderName = syncState.deviceName || defaultDeviceName();
+  const payload = { t: "chat-typing", senderId: myPeerId, senderName };
+  if (syncState.role === "host") {
+    broadcastRaw(payload);
+  } else if (hostConn?.dc?.readyState === "open") {
+    try {
+      hostConn.dc.send(JSON.stringify(payload));
+    } catch {
+      /* noop */
+    }
+  }
+}
+
+export function toggleChatReaction(msgId, emoji) {
+  if (syncState.status !== "open" || !msgId || !emoji) return false;
+  const cleanId = String(msgId);
+  const cleanEmoji = String(emoji).slice(0, 8);
+  if (!applyChatReaction(cleanId, cleanEmoji, myPeerId)) return false;
+  const payload = { t: "chat-react", msgId: cleanId, emoji: cleanEmoji, senderId: myPeerId };
+  if (syncState.role === "host") {
+    broadcastRaw(payload);
+  } else if (hostConn?.dc?.readyState === "open") {
+    try {
+      hostConn.dc.send(JSON.stringify(payload));
+    } catch {
+      /* noop */
+    }
+  }
+  return true;
+}
 
 export function sendChatMessage({ text = "", sticker = "" } = {}) {
   if (syncState.status !== "open") {
