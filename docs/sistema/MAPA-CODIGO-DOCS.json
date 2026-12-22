@@ -7,6 +7,8 @@
       "codigo": [
         "js/audio.js",
         "js/offline.js",
+        "js/sync.js",
+        "js/qr.js",
         "css/player.css"
       ]
     },

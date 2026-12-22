@@ -1,6 +1,6 @@
 # Memoria Viva — Cómo funciona Sonora hoy
 
-**Última actualización:** 2026-12-22 · **Versión actual:** `v1.0.6` · **Manual por pantallas:** [INICIO.md](sistema/INICIO.md) · **Publicaciones:** [RELEASES-Y-ACTUALIZACIONES.md](RELEASES-Y-ACTUALIZACIONES.md)
+**Última actualización:** 2026-12-22 · **Versión actual:** `v1.0.7` · **Manual por pantallas:** [INICIO.md](sistema/INICIO.md) · **Publicaciones:** [RELEASES-Y-ACTUALIZACIONES.md](RELEASES-Y-ACTUALIZACIONES.md)
 
 ## En resumen
 
@@ -15,6 +15,7 @@
 - **Fuente principal:** YouTube, reproducido sin anuncios a través del backend local en PC (`yt-dlp`) o del extractor integrado en Android (`NewPipe`).
 - **Controles y calidad:** cola de reproducción, modo aleatorio, repetición, radio infinita (canciones relacionadas), ecualizador de **10 bandas** con 10 perfiles (Plano, Estudio, Rock, Pop, Electrónica, Hip-Hop, Jazz, Voz, Graves +, Nocturno) y lectura de calidad de audio (`/api/audio-info`).
 - **Letras y sin conexión:** busca letras en [LRCLIB](https://lrclib.net) y permite guardar pistas para escuchar sin internet (`js/offline.js`).
+- **Sala Sonora (Escuchar juntos):** conecta hasta **4 dispositivos** a la vez (PC + móvil, 2 móviles o 2 PCs) por internet o misma Wi-Fi mediante código corto de 6 letras + código QR (`js/sync.js` y `js/qr.js`), con **Modo DJ** opcional, corrección suave sin saltos y ajuste manual **anti-eco** (`-250 ms` a `+250 ms`).
 - **Sesión de YouTube en PC (`ERR-001` resuelto):** con `server/cookies.txt` activo en local (ignorado por git y renovable desde **Ajustes → Sesión de YouTube**), las pistas resuelven al primer intento en OPUS sin bloqueos anti-bot. Si las cookies caducan, basta subir un `cookies.txt` nuevo desde Ajustes.
 
 ## 2. Inicio, Ambientes y Recomendador ([INTERFAZ-Y-RECOMENDADOR.md](sistema/modulos/INTERFAZ-Y-RECOMENDADOR.md))

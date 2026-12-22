@@ -1,6 +1,6 @@
 # Módulo: Reproductor, Audio y Modo Sin Conexión
 
-> Revisado 2026-12-22. Archivos principales: `js/audio.js`, `js/offline.js`, `css/player.css`.
+> Revisado 2026-12-22. Archivos principales: `js/audio.js`, `js/offline.js`, `js/sync.js`, `js/qr.js`, `css/player.css`.
 
 ## Qué hace para el usuario
 
@@ -8,6 +8,7 @@
 - Aplica el **ecualizador de 10 bandas** (`32 Hz` a `16 kHz`) con 10 perfiles listos para usar (Plano, Estudio, Rock, Pop, Electrónica, Hip-Hop, Jazz, Voz, Graves +, Nocturno).
 - Muestra letras sincronizadas o de texto buscando en LRCLIB.
 - Permite guardar canciones para escuchar **sin internet** (`js/offline.js`) y salta automáticamente a la siguiente canción si una pista falla al cargar.
+- Incluye **Sala Sonora (Escuchar juntos)** (`js/sync.js` + `js/qr.js`) para sincronizar hasta 4 dispositivos con código de 6 letras + QR, interruptor **Modo DJ** y barrita manual **anti-eco**.
 
 ## Puntos sensibles
 

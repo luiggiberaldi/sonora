@@ -64,7 +64,7 @@ CACHE_DIR = DATA_DIR / "cache"
 AUDIO_CACHE_DIR = CACHE_DIR / "audio"
 YTDLP_CACHE_DIR = CACHE_DIR / "ytdlp"
 
-APP_VERSION = "1.0.6"
+APP_VERSION = "1.0.7"
 SOURCES = ("youtube",)
 YT_ID_RE = re.compile(r"^[A-Za-z0-9_-]{6,20}$")
 ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
@@ -1870,6 +1870,108 @@ async def api_stream(
     prefer: str = Query("opus"),
 ) -> Response:
     return await _handle_stream(source, id, request, prefer=prefer)
+
+
+# --------------------------------------------------------------------------- #
+# Actualizador nativo para Windows (descarga con progreso y lanza instalador)
+# --------------------------------------------------------------------------- #
+
+_UPDATER_ALLOWED_PREFIX = "https://github.com/luiggiberaldi/sonora/releases/download/"
+_updater_lock = threading.Lock()
+_updater_state: dict[str, Any] = {
+    "status": "idle",  # idle | downloading | installing | error
+    "percent": 0,
+    "message": "",
+    "desktop": IS_FROZEN,
+    "canSelfUpdate": sys.platform == "win32",
+}
+
+
+def _set_updater_state(**kwargs: Any) -> None:
+    with _updater_lock:
+        _updater_state.update(kwargs)
+
+
+def _download_and_launch_windows_installer(url: str, version: str) -> None:
+    try:
+        updates_dir = DATA_DIR / "updates"
+        updates_dir.mkdir(parents=True, exist_ok=True)
+        safe_ver = re.sub(r"[^A-Za-z0-9._-]", "", version or "latest") or "latest"
+        target = updates_dir / f"Sonora-Setup-{safe_ver}.exe"
+        tmp_target = updates_dir / f"Sonora-Setup-{safe_ver}.exe.part"
+        with contextlib.suppress(OSError):
+            tmp_target.unlink()
+
+        with httpx.Client(follow_redirects=True, timeout=httpx.Timeout(20.0, read=60.0)) as client:
+            with client.stream("GET", url, headers={"User-Agent": DEFAULT_UA}) as resp:
+                if resp.status_code >= 400:
+                    raise RuntimeError(f"El servidor respondió {resp.status_code}.")
+                total = int(resp.headers.get("content-length") or 0)
+                downloaded = 0
+                last_pct = -1
+                with open(tmp_target, "wb") as fh:
+                    for chunk in resp.iter_bytes(65536):
+                        if not chunk:
+                            continue
+                        fh.write(chunk)
+                        downloaded += len(chunk)
+                        if total > 0:
+                            pct = max(0, min(100, int((downloaded * 100) / total)))
+                            if pct != last_pct:
+                                last_pct = pct
+                                _set_updater_state(status="downloading", percent=pct, message="")
+
+        if not tmp_target.exists() or tmp_target.stat().st_size < 1_000_000:
+            with contextlib.suppress(OSError):
+                tmp_target.unlink()
+            raise RuntimeError("El instalador descargado está incompleto.")
+
+        with contextlib.suppress(OSError):
+            if target.exists():
+                target.unlink()
+        tmp_target.replace(target)
+
+        _set_updater_state(status="installing", percent=100, message="Abriendo el instalador de Sonora…")
+        if hasattr(os, "startfile"):
+            os.startfile(str(target))  # type: ignore[attr-defined]
+        else:
+            raise RuntimeError("Este sistema no soporta abrir instaladores .exe automáticamente.")
+    except Exception as exc:  # noqa: BLE001
+        log.warning("Actualización Windows fallida: %s", exc)
+        _set_updater_state(status="error", percent=0, message=f"No se pudo instalar la actualización: {exc}")
+
+
+@app.get("/api/updater/status")
+async def api_updater_status() -> dict[str, Any]:
+    with _updater_lock:
+        return {"ok": True, **_updater_state}
+
+
+@app.post("/api/updater/install")
+async def api_updater_install(request: Request) -> dict[str, Any]:
+    if sys.platform != "win32":
+        raise HTTPException(status_code=400, detail="La instalación directa solo está disponible en Windows.")
+    try:
+        payload = await request.json()
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail="Petición no válida.") from exc
+    url = str((payload or {}).get("url") or "").strip()
+    version = str((payload or {}).get("version") or "").strip()
+    if not url.startswith(_UPDATER_ALLOWED_PREFIX) or not url.lower().endswith(".exe"):
+        raise HTTPException(status_code=400, detail="Dirección de instalador no autorizada.")
+
+    with _updater_lock:
+        if _updater_state.get("status") == "downloading":
+            return {"ok": True, **_updater_state}
+        _updater_state.update(status="downloading", percent=0, message="")
+
+    threading.Thread(
+        target=_download_and_launch_windows_installer,
+        args=(url, version),
+        name="sonora-win-updater",
+        daemon=True,
+    ).start()
+    return {"ok": True, "status": "downloading", "percent": 0}
 
 
 # --------------------------------------------------------------------------- #

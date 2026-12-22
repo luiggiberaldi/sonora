@@ -203,3 +203,16 @@
 **Cambios:** [auditoría](docs/auditorias/AUDITORIA-VELOCIDAD-AUDIO-2026-12-22.md), [propuesta P-005](docs/propuestas/2026-12-22-velocidad-y-calidad-audio.md), índice y pendientes. Sin implementación.
 **Casos y errores:** [CASO-003](docs/casos/CASO-003-velocidad-audio.md) y seguimiento de ERR-001.
 **Verificación:** revisión de documentación, enlaces, cálculos y doce medidas. El efecto de la propuesta sigue sin verificar.
+
+
+## 2026-12-22 — Sala Sonora (Escuchar juntos) y compilación `v1.0.7` (APK + instalador Windows)
+
+**Contexto:** el dueño pidió conectar dos o más dispositivos (PC + móvil, 2 móviles o 2 PCs) para escuchar canciones en sincronización, con opción por internet (código + QR), hasta 4 equipos, interruptor Modo DJ, ajuste anti-eco y empaquetado de APK e instalador EXE con la versión real alineada.
+**Cambios:**
+- Creados [js/sync.js](js/sync.js) (motor P2P WebRTC con señalización directa, reloj NTP por mínimo RTT, arranque coordinado, corrección suave sin alterar el tono y ajuste anti-eco `-250 ms`..`+250 ms`) y [js/qr.js](js/qr.js) (generador QR SVG sin dependencias externas).
+- Integrado en [js/audio.js](js/audio.js), [js/overlays.js](js/overlays.js), [js/app.js](js/app.js), [js/icons.js](js/icons.js), [index.html](index.html), [css/components.css](css/components.css), [css/player.css](css/player.css), [sw.js](sw.js) y copia web embebida `android/app/src/main/assets/www/`.
+- Versión subida y alineada a **`1.0.7`** (`versionCode = 8`) en `package.json`, `js/config.js`, `server/app.py`, `android/app/build.gradle.kts`, [instalador-windows.iss](instalador-windows.iss), [AGENT.md](AGENT.md) y [docs/ESTADO-ACTUAL.md](docs/ESTADO-ACTUAL.md).
+- Registrado [CASO-004](docs/casos/CASO-004-sala-sonora-sincronizada.md) y actualizados [docs/casos/INDICE.md](docs/casos/INDICE.md), [docs/sistema/modulos/REPRODUCTOR-Y-AUDIO.md](docs/sistema/modulos/REPRODUCTOR-Y-AUDIO.md) y [docs/sistema/MAPA-CODIGO-DOCS.json](docs/sistema/MAPA-CODIGO-DOCS.json).
+- Mejorada la ventana **Actualizar Sonora** en [js/updater.js](js/updater.js) y [css/components.css](css/components.css): convierte las notas en viñetas claras en español sencillo, oculta URLs del repositorio, *Full Changelog* y códigos internos (`ERR-NNN`), añade el aviso de datos protegidos y descarga directamente el instalador en Windows/Android sin abrir el repositorio.
+**Casos y errores:** [CASO-004](docs/casos/CASO-004-sala-sonora-sincronizada.md).
+**Verificación:** `node --check` en todos los JS, `npm test` (13/13 en verde), `python tools/bump_version.py --check`, `npm run docs:check`, compilación de `dist/Sonora-v1.0.7.apk` y `dist/Sonora-Setup-1.0.7.exe`, y publicación del Release `v1.0.7`. *No verificado:* prueba física en vivo entre dos dispositivos reales.

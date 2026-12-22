@@ -1,7 +1,7 @@
 /* Sonora — service worker: cachea el shell de la app para uso offline.
    Las APIs (LRCLIB), el backend local (/api/), el audio y las
    fuentes externas van directos a la red: nunca se cachean. */
-const VERSION = "sonora-v1.0.3-r13";
+const VERSION = "sonora-v1.0.7-r14";
 const OFFLINE_AUDIO_CACHE = "sonora-offline-audio-v1";
 const APP_SHELL = [
   "./",
@@ -20,6 +20,8 @@ const APP_SHELL = [
   "./js/api.js",
   "./js/recommender.js",
   "./js/offline.js",
+  "./js/qr.js",
+  "./js/sync.js",
   "./js/updater.js",
   "./js/ui.js",
   "./js/audio.js",

@@ -18,3 +18,4 @@ Un caso es un trabajo grande (varios archivos, visible para el usuario, o que to
 | [CASO-001](CASO-001-sistema-documentacion.md) | Adopción del sistema de documentación de Precios al Día LAN | 2026-12-22 | Verificado | `AGENT.md`, Memoria Viva, ley, bitácora, errores, casos, pendientes, manual de módulos y guardia `docs:check`. |
 | [CASO-002](CASO-002-auditoria-sonora.md) | Auditoría de Sonora | 2026-12-22 | Verificado | Informe archivado y propuesta pendiente de decisión en P-004. |
 | [CASO-003](CASO-003-velocidad-audio.md) | Velocidad y calidad de audio | 2026-12-22 | Verificado | Mediciones archivadas y propuesta P-005 por decidir. |
+| [CASO-004](CASO-004-sala-sonora-sincronizada.md) | Sala Sonora (Escuchar juntos) y Release `v1.0.7` | 2026-12-22 | Verificado | Sincronización de hasta 4 dispositivos (PC/móvil) con código + QR, Modo DJ, anti-eco, APK e instalador EXE `v1.0.7`. |

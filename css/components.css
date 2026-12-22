@@ -2927,17 +2927,59 @@ dialog::backdrop {
   padding-top: 4px;
 }
 
+#updateDialogVersion {
+  text-transform: none;
+  letter-spacing: 0.01em;
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: var(--accent);
+  background: rgba(var(--accent-rgb), 0.1);
+  border-color: rgba(var(--accent-rgb), 0.28);
+}
+
 .update-notes {
-  max-height: 180px;
+  max-height: 220px;
   overflow-y: auto;
-  padding: 12px 14px;
-  border-radius: var(--radius-sm);
+  padding: 14px 16px;
+  border-radius: 14px;
   background: var(--surface-2);
   border: 1px solid var(--line);
   color: var(--text-2);
-  font-size: 0.86rem;
+  font-size: 0.88rem;
   line-height: 1.5;
-  white-space: pre-wrap;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.update-notes-title {
+  margin: 0;
+  font-size: 0.78rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--text-3);
+}
+
+.update-notes-list {
+  margin: 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  color: var(--text);
+}
+
+.update-notes-list li {
+  line-height: 1.45;
+}
+
+.update-notes-safe {
+  margin: 2px 0 0;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+  font-size: 0.8rem;
+  color: var(--text-3);
 }
 
 .update-progress {
@@ -3785,5 +3827,308 @@ dialog::backdrop {
   .settings-actions .btn,
   .settings-section .btn-danger {
     min-height: 44px;
+  }
+}
+
+/* ---------------------------- Sala Sonora (Escuchar juntos) ---------------------------- */
+
+.sync-card {
+  width: min(560px, 100%);
+}
+
+.sync-body {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding-top: 4px;
+}
+
+.sync-name-row {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.sync-label {
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--text-2);
+}
+
+.sync-input {
+  width: 100%;
+  min-height: 42px;
+  padding: 0 12px;
+  border-radius: 12px;
+  border: 1px solid var(--line-strong);
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--text);
+  font: inherit;
+  font-size: 0.92rem;
+}
+
+.sync-input:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
+.sync-code-input {
+  text-transform: uppercase;
+  letter-spacing: 0.14em;
+  font-weight: 700;
+}
+
+.sync-error {
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--danger-soft);
+  color: #ff9aa2;
+  font-size: 0.84rem;
+}
+
+.sync-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.sync-choice-card,
+.sync-join-card,
+.sync-dj-box,
+.sync-offset-box {
+  padding: 14px;
+  border-radius: 16px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid var(--line);
+}
+
+.sync-choice-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+
+.sync-choice-text {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  flex: 1 1 200px;
+}
+
+.sync-choice-text strong {
+  font-size: 0.94rem;
+  color: var(--text);
+}
+
+.sync-choice-text small {
+  font-size: 0.8rem;
+  color: var(--text-3);
+  line-height: 1.4;
+}
+
+.sync-join-row {
+  display: flex;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.sync-connecting {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  padding: 26px 12px;
+  text-align: center;
+  color: var(--text-2);
+}
+
+.sync-room-hero {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+  padding: 14px;
+  border-radius: 16px;
+  background: rgba(var(--accent-rgb), 0.06);
+  border: 1px solid rgba(var(--accent-rgb), 0.25);
+}
+
+.sync-room-info {
+  flex: 1 1 210px;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.sync-code-display {
+  font-family: var(--font-display, var(--font-body));
+  font-size: 1.9rem;
+  font-weight: 800;
+  letter-spacing: 0.14em;
+  color: var(--accent);
+  line-height: 1.1;
+}
+
+.sync-code-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.sync-meta-line {
+  font-size: 0.8rem;
+  color: var(--text-2);
+}
+
+.sync-qr-box {
+  flex: none;
+  padding: 8px;
+  border-radius: 12px;
+  background: #ffffff;
+  line-height: 0;
+}
+
+.sync-qr-box svg {
+  width: 120px;
+  height: 120px;
+  display: block;
+}
+
+.sync-autoplay-banner {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: 14px;
+  background: rgba(var(--accent-rgb), 0.12);
+  border: 1px solid rgba(var(--accent-rgb), 0.35);
+  font-size: 0.84rem;
+  color: var(--text);
+}
+
+.sync-dj-notice {
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid var(--line);
+  font-size: 0.82rem;
+  color: var(--text-2);
+}
+
+.sync-offset-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+
+.sync-offset-head strong {
+  display: block;
+  font-size: 0.88rem;
+  color: var(--text);
+}
+
+.sync-offset-head small {
+  display: block;
+  font-size: 0.78rem;
+  color: var(--text-3);
+  margin-top: 2px;
+}
+
+.sync-offset-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.sync-offset-controls .seek {
+  flex: 1;
+  min-width: 80px;
+}
+
+.sync-peers-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.sync-subhead {
+  font-size: 0.8rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--text-3);
+}
+
+.sync-peers-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.sync-peer-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 12px;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.035);
+  border: 1px solid var(--line);
+  font-size: 0.86rem;
+}
+
+.sync-peer-main {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.sync-peer-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--accent);
+  flex: none;
+}
+
+.sync-peer-role {
+  font-size: 0.72rem;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--text-2);
+}
+
+.sync-peer-meta {
+  font-size: 0.78rem;
+  color: var(--text-3);
+  font-variant-numeric: tabular-nums;
+}
+
+.sync-footer-actions {
+  display: flex;
+  justify-content: flex-end;
+  padding-top: 4px;
+}
+
+@media (max-width: 600px) {
+  .sync-room-hero {
+    justify-content: center;
+  }
+  .sync-offset-controls {
+    flex-wrap: wrap;
   }
 }

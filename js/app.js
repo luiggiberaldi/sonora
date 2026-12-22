@@ -50,6 +50,7 @@ import {
 import { toast } from "./ui.js";
 import { checkBackend, fetchBackupShare, getBackendBase, prefetchLocalTrack } from "./api.js";
 import { initUpdater } from "./updater.js";
+import { initSync } from "./sync.js";
 import { emit, on } from "./bus.js";
 
 /* ------------------------------ Resolucion de pistas ---------------------------- */
@@ -631,6 +632,7 @@ function boot() {
   checkBackend();
   syncTastePersistence();
   checkIncomingBackupToken();
+  initSync();
   initUpdater();
 
   // Manejador de botón/gesto Atrás en Android: cierra paneles, listas o vuelve a Principal antes de salir.

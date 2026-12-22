@@ -48,6 +48,19 @@ import {
 } from "./api.js";
 import { SOURCE_LABEL, emptyState, sourcePill, toast, trackList } from "./ui.js";
 import { emit, on } from "./bus.js";
+import {
+  createRoom,
+  formatRoomCode,
+  getSyncStatus,
+  joinRoom,
+  leaveRoom,
+  resyncNow,
+  setDeviceName,
+  setDjOnly,
+  setManualOffsetMs,
+  unlockGuestAudio,
+} from "./sync.js";
+import { renderQrSvg } from "./qr.js";
 
 const dom = {};
 let seekInputs = [];
@@ -114,6 +127,13 @@ function bindDialogs() {
     if (openSettingsBtn) {
       event.preventDefault();
       openSettingsDialog();
+      return;
+    }
+
+    const openSyncBtn = target.closest("[data-open-sync]");
+    if (openSyncBtn) {
+      event.preventDefault();
+      openSyncDialog();
       return;
     }
 
@@ -285,6 +305,51 @@ function bindDialogs() {
 
     if (target.closest("#resetTasteBtn")) {
       handleResetTaste();
+      return;
+    }
+
+    if (target.closest("#syncCreateBtn")) {
+      createRoom();
+      return;
+    }
+
+    if (target.closest("#syncCancelBtn") || target.closest("#syncLeaveBtn")) {
+      leaveRoom();
+      return;
+    }
+
+    if (target.closest("#syncResyncBtn")) {
+      resyncNow();
+      return;
+    }
+
+    if (target.closest("#syncUnlockAudioBtn")) {
+      unlockGuestAudio();
+      return;
+    }
+
+    if (target.closest("#syncCopyCodeBtn")) {
+      const st = getSyncStatus();
+      const text = st.formattedCode || st.code;
+      if (text) {
+        navigator.clipboard?.writeText(text).then(
+          () => toast(`Código ${text} copiado`, "success", 2000),
+          () => toast(`Tu código es ${text}`, "info", 2600)
+        );
+      }
+      return;
+    }
+
+    const stepBtn = target.closest("[data-sync-offset-step]");
+    if (stepBtn) {
+      const delta = Number(stepBtn.dataset.syncOffsetStep) || 0;
+      const st = getSyncStatus();
+      setManualOffsetMs((st.manualOffsetMs || 0) + delta);
+      return;
+    }
+
+    if (target.closest("#syncOffsetResetBtn")) {
+      setManualOffsetMs(0);
     }
   });
 
@@ -297,6 +362,12 @@ function bindDialogs() {
     } else if (form.id === "addNewForm") {
       event.preventDefault();
       handleCreateAndAdd();
+    } else if (form.id === "syncJoinForm") {
+      event.preventDefault();
+      const input = el("syncJoinInput");
+      if (input instanceof HTMLInputElement) {
+        joinRoom(input.value);
+      }
     }
   });
 
@@ -316,12 +387,22 @@ function bindDialogs() {
     } else if (target instanceof HTMLInputElement && target.id === "settingCrossfade") {
       const sec = Math.round(clamp(Number(target.value) || 0, 0, 8));
       saveSettings({ crossfadeSec: sec });
+    } else if (target instanceof HTMLInputElement && target.id === "syncOffsetRange") {
+      setManualOffsetMs(Number(target.value) || 0);
     }
   });
 
   document.addEventListener("change", (event) => {
     const target = event.target;
     if (!(target instanceof HTMLInputElement)) return;
+    if (target.id === "syncDjToggle") {
+      setDjOnly(target.checked);
+      return;
+    }
+    if (target.id === "syncDeviceNameInput") {
+      setDeviceName(target.value);
+      return;
+    }
     if (target.id === "settingInfinite" || target.id === "queueInfiniteToggle") {
       saveSettings({ infiniteAutoplay: target.checked });
     } else if (target.id === "settingEqEnabled") {
@@ -1988,5 +2069,153 @@ export function initOverlays() {
   on("backendchange", () => {
     syncBackendUI();
   });
+
+  on("syncchange", (st) => {
+    renderSyncUI(st);
+  });
+
+  on("sync:open-prefill", ({ code } = {}) => {
+    openSyncDialog({ prefillCode: code });
+  });
+
+  renderSyncUI(getSyncStatus());
+}
+
+export function openSyncDialog({ prefillCode = "" } = {}) {
+  const dialog = el("syncDialog");
+  renderSyncUI(getSyncStatus());
+  if (prefillCode) {
+    const input = el("syncJoinInput");
+    if (input instanceof HTMLInputElement) {
+      input.value = formatRoomCode(prefillCode);
+    }
+  }
+  openDialog(dialog);
+}
+
+let lastQrRendered = "";
+
+function renderSyncUI(st = getSyncStatus()) {
+  const isOpen = st.status === "open";
+  const isConnecting = st.status === "connecting";
+
+  // Badges e indicadores en barra inferior, cabecera móvil y pantalla completa
+  document.querySelectorAll("[data-open-sync]").forEach((btn) => {
+    btn.classList.toggle("is-active", isOpen);
+    btn.setAttribute("aria-pressed", String(isOpen));
+  });
+  document.querySelectorAll("[data-sync-badge]").forEach((badge) => {
+    if (isOpen) {
+      badge.textContent = String(st.peerCount || 1);
+      badge.hidden = false;
+    } else {
+      badge.hidden = true;
+    }
+  });
+
+  const nameInput = el("syncDeviceNameInput");
+  if (nameInput instanceof HTMLInputElement && document.activeElement !== nameInput) {
+    nameInput.value = st.deviceName || "";
+  }
+
+  const errEl = el("syncErrorText");
+  if (errEl) {
+    errEl.textContent = st.error || "";
+    errEl.hidden = !st.error;
+  }
+
+  const idlePanel = el("syncIdlePanel");
+  const connectingPanel = el("syncConnectingPanel");
+  const activePanel = el("syncActivePanel");
+  if (idlePanel) idlePanel.hidden = isOpen || isConnecting;
+  if (connectingPanel) connectingPanel.hidden = !isConnecting;
+  if (activePanel) activePanel.hidden = !isOpen;
+
+  const connectingText = el("syncConnectingText");
+  if (connectingText && isConnecting) {
+    connectingText.textContent =
+      st.role === "host"
+        ? "Creando tu Sala Sonora…"
+        : `Conectando con la sala ${st.formattedCode || ""}…`;
+  }
+
+  if (!isOpen) {
+    lastQrRendered = "";
+    return;
+  }
+
+  const roleBadge = el("syncRoleBadge");
+  if (roleBadge) {
+    roleBadge.textContent = st.role === "host" ? "Anfitrión" : "Conectado";
+  }
+
+  const codeDisplay = el("syncCodeDisplay");
+  if (codeDisplay) {
+    codeDisplay.textContent = st.formattedCode || st.code;
+  }
+
+  const qrBox = el("syncQrBox");
+  if (qrBox && st.shareText && st.shareText !== lastQrRendered) {
+    lastQrRendered = st.shareText;
+    qrBox.innerHTML = renderQrSvg(st.shareText);
+  }
+
+  const statsEl = el("syncStatsText");
+  if (statsEl) {
+    const countLabel = st.peerCount === 1 ? "1 equipo" : `${st.peerCount} equipos`;
+    const rttPart = st.role === "guest" && st.rttMs != null ? ` · Latencia ${st.rttMs} ms` : "";
+    statsEl.textContent = `${countLabel} de ${st.maxDevices} conectados${rttPart}`;
+  }
+
+  const autoplayBanner = el("syncAutoplayBanner");
+  if (autoplayBanner) {
+    autoplayBanner.hidden = !st.autoplayBlocked;
+  }
+
+  const djBox = el("syncDjBox");
+  const djToggle = el("syncDjToggle");
+  if (djBox) djBox.hidden = st.role !== "host";
+  if (djToggle instanceof HTMLInputElement) djToggle.checked = Boolean(st.djOnly);
+
+  const djNotice = el("syncDjNotice");
+  if (djNotice) djNotice.hidden = !(st.role === "guest" && st.djOnly);
+
+  const offsetBox = el("syncOffsetBox");
+  const offsetRange = el("syncOffsetRange");
+  const offsetVal = el("syncOffsetValue");
+  if (offsetBox) offsetBox.hidden = st.role !== "guest";
+  if (offsetRange instanceof HTMLInputElement) offsetRange.value = String(st.manualOffsetMs || 0);
+  if (offsetVal) {
+    const ms = Number(st.manualOffsetMs) || 0;
+    offsetVal.textContent = `${ms > 0 ? "+" : ""}${ms} ms`;
+  }
+
+  const peersList = el("syncPeersList");
+  if (peersList) {
+    const rows = [
+      {
+        name: `${st.deviceName || "Este equipo"} (Tú)`,
+        role: st.role === "host" ? "Anfitrión" : "Invitado",
+        meta: st.role === "guest" && st.rttMs != null ? `${st.rttMs} ms` : "Local",
+      },
+      ...(st.peers || []).map((p) => ({
+        name: p.name || "Equipo",
+        role: p.role === "host" ? "Anfitrión" : "Invitado",
+        meta: p.rttMs != null && p.rttMs > 0 ? `${p.rttMs} ms` : "En línea",
+      })),
+    ];
+    peersList.innerHTML = rows
+      .map(
+        (r) => `<li class="sync-peer-item">
+          <div class="sync-peer-main">
+            <span class="sync-peer-dot" aria-hidden="true"></span>
+            <strong>${escapeHtml(r.name)}</strong>
+            <span class="sync-peer-role">${escapeHtml(r.role)}</span>
+          </div>
+          <span class="sync-peer-meta">${escapeHtml(r.meta)}</span>
+        </li>`
+      )
+      .join("");
+  }
 }
 

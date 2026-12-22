@@ -165,5 +165,22 @@ check(
   JSON.stringify({ vPkg, vCfg, vSrv, vAnd })
 );
 
+const qr = await import(pathToFileURL(path.join(ROOT, "js/qr.js")).href);
+const qrSvg = qr.renderQrSvg("sonora://room/K7M4P9");
+check("16 Generador QR SVG produce matriz válida", qrSvg.startsWith("<svg ") && qrSvg.includes("<path d=\"M"));
+
+const updater = await import(pathToFileURL(path.join(ROOT, "js/updater.js")).href);
+const cleanedNotes = updater.formatReleaseNotes(
+  "Corrige el problema al pulsar Play (ERR-014).\n\n**Full Changelog**: https://github.com/luiggiberaldi/sonora/compare/v1.0.5...v1.0.6"
+);
+check(
+  "17 Notas de actualización ocultan URL del repositorio y códigos internos",
+  cleanedNotes.length === 1 &&
+    !cleanedNotes.join(" ").includes("github.com") &&
+    !cleanedNotes.join(" ").includes("Full Changelog") &&
+    !cleanedNotes.join(" ").includes("ERR-014"),
+  JSON.stringify(cleanedNotes)
+);
+
 console.log(`\nResultado: ${passed}/${passed + failed} pruebas en verde.`);
 if (failed > 0) process.exit(1);

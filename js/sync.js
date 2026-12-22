@@ -1,0 +1,1232 @@
+// Sonora — Sala Sonora (Escuchar juntos): sincronización en tiempo real entre
+// PC + móvil, 2 móviles o 2 PCs (hasta 4 dispositivos), con código corto de 6 letras,
+// QR, Modo DJ opcional, corrección suave sin saltos y ajuste manual anti-eco.
+
+import { emit } from "./bus.js";
+import { state } from "./store.js";
+import { getBackendBase } from "./api.js";
+import { clamp } from "./utils.js";
+import {
+  addToQueue,
+  applySyncPlayback,
+  currentTrack,
+  getAudioElement,
+  loadIndex,
+  next as nextTrack,
+  playList,
+  playNext,
+  playTrackAsMix,
+  prev as prevTrack,
+  removeFromQueue,
+  seekTo,
+  setSyncController,
+  togglePlay,
+} from "./audio.js";
+import { toast } from "./ui.js";
+
+export const MAX_ROOM_DEVICES = 4;
+const SIGNAL_HOST = "0.peerjs.com";
+const SIGNAL_PATH = "/peerjs";
+const SIGNAL_KEY = "peerjs";
+const ROOM_PREFIX = "sonora-r-";
+const CODE_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"; // Sin 0/O ni 1/I/L
+const OFFSET_STORAGE_KEY = "sonora:v1:sync_offset_ms";
+const DEVICE_NAME_KEY = "sonora:v1:sync_device_name";
+const ICE_SERVERS = [
+  { urls: "stun:stun.l.google.com:19302" },
+  { urls: "stun:stun1.l.google.com:19302" },
+];
+
+const DEADBAND_MS = 35;
+const HARD_SEEK_MS = 460;
+const COORD_LEAD_MS = 750;
+
+/* ----------------------------- Utilidades puras ----------------------------- */
+
+export function normalizeRoomCode(raw) {
+  const text = String(raw || "").trim();
+  if (!text) return "";
+  // Acepta URL con ?room=XXXXXX, sonora://room/XXXXXX, o código directo XXX-XXX
+  const urlMatch = text.match(/[?&]room=([a-zA-Z0-9-]{4,12})/i) || text.match(/room\/([a-zA-Z0-9-]{4,12})/i);
+  const candidate = urlMatch ? urlMatch[1] : text;
+  const clean = candidate.toUpperCase().replace(/[^A-Z0-9]/g, "");
+  return clean.slice(0, 6);
+}
+
+export function formatRoomCode(code) {
+  const clean = normalizeRoomCode(code);
+  if (clean.length <= 3) return clean;
+  return `${clean.slice(0, 3)}-${clean.slice(3)}`;
+}
+
+export function generateRoomCode() {
+  let out = "";
+  const buf = new Uint8Array(6);
+  if (typeof crypto !== "undefined" && crypto.getRandomValues) {
+    crypto.getRandomValues(buf);
+    for (let i = 0; i < 6; i += 1) out += CODE_ALPHABET[buf[i] % CODE_ALPHABET.length];
+  } else {
+    for (let i = 0; i < 6; i += 1) out += CODE_ALPHABET[Math.floor(Math.random() * CODE_ALPHABET.length)];
+  }
+  return out;
+}
+
+export function estimateClockOffset(samples) {
+  if (!Array.isArray(samples) || !samples.length) return { offsetMs: 0, rttMs: null };
+  // Filtro NTP/Cristian: la muestra con menor ida y vuelta (RTT) tiene menos ruido de red.
+  let best = samples[0];
+  for (const s of samples) {
+    if (s.rttMs < best.rttMs) best = s;
+  }
+  return { offsetMs: best.offsetMs, rttMs: Math.round(best.rttMs) };
+}
+
+export function computeSyncDrift({ expectedSec, currentSec, manualOffsetMs = 0 }) {
+  const targetSec = Math.max(0, Number(expectedSec || 0) + Number(manualOffsetMs || 0) / 1000);
+  const driftMs = (targetSec - Number(currentSec || 0)) * 1000;
+  const absDrift = Math.abs(driftMs);
+  if (absDrift <= DEADBAND_MS) {
+    return { action: "hold", targetSec, driftMs, playbackRate: 1.0 };
+  }
+  if (absDrift > HARD_SEEK_MS) {
+    return { action: "seek", targetSec, driftMs, playbackRate: 1.0 };
+  }
+  // Ajuste suave proporcional (0.95x a 1.05x) sin alterar el tono de la voz.
+  const rateDelta = clamp(driftMs / 3500, -0.05, 0.05);
+  const playbackRate = Number((1 + rateDelta).toFixed(3));
+  return { action: "nudge", targetSec, driftMs, playbackRate };
+}
+
+function defaultDeviceName() {
+  if (typeof navigator === "undefined") return "Dispositivo";
+  const ua = navigator.userAgent || "";
+  if (typeof window !== "undefined" && window.SonoraAndroid) return "Móvil Android";
+  if (/Android/i.test(ua)) return "Android";
+  if (/iPhone|iPad/i.test(ua)) return "iPhone";
+  if (/Windows/i.test(ua)) return "PC Windows";
+  if (/Mac/i.test(ua)) return "Mac";
+  if (/Linux/i.test(ua)) return "PC Linux";
+  return "Navegador";
+}
+
+function readStoredOffset() {
+  try {
+    const raw = Number(localStorage.getItem(OFFSET_STORAGE_KEY));
+    return Number.isFinite(raw) ? clamp(Math.round(raw / 10) * 10, -250, 250) : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function readStoredDeviceName() {
+  try {
+    const raw = String(localStorage.getItem(DEVICE_NAME_KEY) || "").trim();
+    return raw ? raw.slice(0, 24) : defaultDeviceName();
+  } catch {
+    return defaultDeviceName();
+  }
+}
+
+function randomToken(len = 10) {
+  const chars = "abcdefghijklmnopqrstuvwxyz0123456789";
+  let out = "";
+  for (let i = 0; i < len; i += 1) out += chars[Math.floor(Math.random() * chars.length)];
+  return out;
+}
+
+function slimTrack(track) {
+  if (!track || !track.id) return null;
+  return {
+    uid: String(track.uid || `youtube:${track.id}`),
+    source: "youtube",
+    id: String(track.id),
+    title: String(track.title || "Sin título").slice(0, 140),
+    artist: String(track.artist || "YouTube").slice(0, 100),
+    artwork: String(track.artwork || ""),
+    artworkLarge: String(track.artworkLarge || track.artwork || ""),
+    duration: Math.max(0, Math.round(Number(track.duration) || 0)),
+    genre: String(track.genre || ""),
+    pageUrl: String(track.pageUrl || ""),
+  };
+}
+
+function hydrateLocalTrack(raw) {
+  if (!raw || !raw.id) return null;
+  const id = String(raw.id);
+  const base = getBackendBase();
+  return {
+    uid: `youtube:${id}`,
+    source: "youtube",
+    id,
+    title: String(raw.title || "Sin título"),
+    artist: String(raw.artist || "YouTube"),
+    artistHandle: "",
+    album: "",
+    artwork: String(raw.artwork || ""),
+    artworkLarge: String(raw.artworkLarge || raw.artwork || ""),
+    duration: Math.max(0, Math.round(Number(raw.duration) || 0)),
+    genre: String(raw.genre || ""),
+    mood: "",
+    playCount: 0,
+    streamUrl: `${base}/api/stream?source=youtube&id=${encodeURIComponent(id)}`,
+    pageUrl: String(raw.pageUrl || ""),
+    downloadUrl: "",
+    licenseUrl: "",
+  };
+}
+
+/* ----------------------------- Estado de la sala ---------------------------- */
+
+const syncState = {
+  status: "idle", // idle | connecting | open | error
+  role: "none", // none | host | guest
+  code: "",
+  deviceName: readStoredDeviceName(),
+  djOnly: false,
+  manualOffsetMs: readStoredOffset(),
+  rttMs: null,
+  clockOffsetMs: 0,
+  lastDriftMs: 0,
+  autoplayBlocked: false,
+  error: "",
+  peers: [], // [{ id, name, role, rttMs }]
+};
+
+let ws = null;
+let wsHeartbeat = null;
+let myPeerId = "";
+let myToken = "";
+let roomRev = 0;
+let suppressLocalBroadcast = false;
+
+// Conexiones WebRTC activas: peerId -> { pc, dc, name, rttMs, connectionId }
+const connections = new Map();
+let hostConn = null; // En modo invitado: { pc, dc, connectionId }
+
+// Reloj y corrección en modo invitado
+const clockSamples = [];
+let pingTimer = null;
+let driftTimer = null;
+let hostHeartbeatTimer = null;
+let startWaitTimer = null;
+let connectTimeout = null;
+let latestRoomSnapshot = null;
+
+function notifySyncUI() {
+  emit("syncchange", getSyncStatus());
+}
+
+export function getSyncStatus() {
+  return {
+    ...syncState,
+    formattedCode: formatRoomCode(syncState.code),
+    active: syncState.status === "open" || syncState.status === "connecting",
+    peerCount: syncState.status === "open" ? 1 + syncState.peers.length : 0,
+    maxDevices: MAX_ROOM_DEVICES,
+    shareText: buildShareText(),
+  };
+}
+
+function buildShareText() {
+  if (!syncState.code) return "";
+  try {
+    const loc = window.location;
+    if (loc && /^https?:$/i.test(loc.protocol) && loc.hostname !== "127.0.0.1" && loc.hostname !== "localhost") {
+      return `${loc.origin}${loc.pathname}?room=${syncState.code}`;
+    }
+  } catch {
+    /* noop */
+  }
+  return `sonora://room/${syncState.code}`;
+}
+
+export function setDeviceName(name) {
+  const clean = String(name || "").trim().slice(0, 24) || defaultDeviceName();
+  syncState.deviceName = clean;
+  try {
+    localStorage.setItem(DEVICE_NAME_KEY, clean);
+  } catch {
+    /* noop */
+  }
+  if (syncState.status === "open") {
+    if (syncState.role === "host") {
+      broadcastPeerList();
+    } else if (syncState.role === "guest") {
+      sendToHost({ t: "hello", name: clean });
+    }
+  }
+  notifySyncUI();
+}
+
+export function setManualOffsetMs(ms) {
+  const clamped = clamp(Math.round((Number(ms) || 0) / 10) * 10, -250, 250);
+  syncState.manualOffsetMs = clamped;
+  try {
+    localStorage.setItem(OFFSET_STORAGE_KEY, String(clamped));
+  } catch {
+    /* noop */
+  }
+  if (syncState.role === "guest" && syncState.status === "open") {
+    applyDriftCorrection({ forceSeek: true });
+  }
+  notifySyncUI();
+}
+
+export function setDjOnly(flag) {
+  if (syncState.role !== "host" || syncState.status !== "open") return;
+  syncState.djOnly = Boolean(flag);
+  broadcastState("dj-toggle");
+  notifySyncUI();
+  toast(
+    syncState.djOnly ? "Modo DJ activado: solo tú controlas la sala" : "Todos los conectados pueden controlar la música",
+    "info",
+    2600
+  );
+}
+
+/* ----------------------------- Señalización PeerJS -------------------------- */
+
+function openSignaling(peerId) {
+  return new Promise((resolve, reject) => {
+    myPeerId = peerId;
+    myToken = randomToken(12);
+    const url = `wss://${SIGNAL_HOST}${SIGNAL_PATH}?key=${SIGNAL_KEY}&id=${encodeURIComponent(peerId)}&token=${encodeURIComponent(myToken)}`;
+    let settled = false;
+    let socket;
+    try {
+      socket = new WebSocket(url);
+    } catch (err) {
+      reject(new Error("Tu navegador no permite abrir la conexión de sala."));
+      return;
+    }
+    ws = socket;
+
+    const timer = setTimeout(() => {
+      if (!settled) {
+        settled = true;
+        try {
+          socket.close();
+        } catch {
+          /* noop */
+        }
+        reject(new Error("No se pudo contactar al servicio de enlace. Revisa tu conexión a internet."));
+      }
+    }, 10000);
+
+    socket.addEventListener("message", (event) => {
+      let msg = null;
+      try {
+        msg = JSON.parse(event.data);
+      } catch {
+        return;
+      }
+      if (!msg || typeof msg !== "object") return;
+
+      if (msg.type === "OPEN") {
+        if (!settled) {
+          settled = true;
+          clearTimeout(timer);
+          startWsHeartbeat();
+          resolve(socket);
+        }
+        return;
+      }
+
+      if (msg.type === "ID-TAKEN") {
+        if (!settled) {
+          settled = true;
+          clearTimeout(timer);
+          reject(new Error("ID_TAKEN"));
+        }
+        return;
+      }
+
+      if (msg.type === "ERROR") {
+        const text = msg?.payload?.msg || "Error en el enlace de sala.";
+        if (!settled) {
+          settled = true;
+          clearTimeout(timer);
+          reject(new Error(text));
+        }
+        return;
+      }
+
+      if (msg.type === "PEER-UNAVAILABLE" || msg.type === "EXPIRE") {
+        if (syncState.role === "guest" && syncState.status === "connecting") {
+          failRoom("No encontramos ninguna sala activa con ese código. Comprueba las 6 letras.");
+        }
+        return;
+      }
+
+      handleSignalingMessage(msg);
+    });
+
+    socket.addEventListener("error", () => {
+      if (!settled) {
+        settled = true;
+        clearTimeout(timer);
+        reject(new Error("No se pudo conectar al enlace de salas. Comprueba tu internet."));
+      }
+    });
+
+    socket.addEventListener("close", () => {
+      stopWsHeartbeat();
+      if (!settled) {
+        settled = true;
+        clearTimeout(timer);
+        reject(new Error("Se cerró la conexión antes de abrir la sala."));
+      }
+    });
+  });
+}
+
+function sendSignal(obj) {
+  if (ws && ws.readyState === WebSocket.OPEN) {
+    try {
+      ws.send(JSON.stringify(obj));
+    } catch {
+      /* noop */
+    }
+  }
+}
+
+function startWsHeartbeat() {
+  stopWsHeartbeat();
+  wsHeartbeat = setInterval(() => {
+    sendSignal({ type: "HEARTBEAT" });
+  }, 20000);
+}
+
+function stopWsHeartbeat() {
+  if (wsHeartbeat) {
+    clearInterval(wsHeartbeat);
+    wsHeartbeat = null;
+  }
+}
+
+/* ----------------------------- WebRTC Host / Guest -------------------------- */
+
+async function handleSignalingMessage(msg) {
+  const { type, src, payload } = msg;
+  if (!src || !payload) return;
+
+  if (syncState.role === "host") {
+    if (type === "OFFER") {
+      await acceptGuestOffer(src, payload);
+    } else if (type === "CANDIDATE") {
+      const entry = connections.get(src);
+      if (entry && payload.candidate) {
+        try {
+          await entry.pc.addIceCandidate(new RTCIceCandidate(payload.candidate));
+        } catch {
+          /* noop */
+        }
+      }
+    }
+    return;
+  }
+
+  if (syncState.role === "guest" && hostConn) {
+    if (type === "ANSWER" && payload.sdp) {
+      try {
+        await hostConn.pc.setRemoteDescription(new RTCSessionDescription(payload.sdp));
+      } catch (err) {
+        failRoom("No se pudo completar el enlace con la sala.");
+      }
+    } else if (type === "CANDIDATE" && payload.candidate) {
+      try {
+        await hostConn.pc.addIceCandidate(new RTCIceCandidate(payload.candidate));
+      } catch {
+        /* noop */
+      }
+    }
+  }
+}
+
+async function acceptGuestOffer(remoteId, payload) {
+  // Limpia conexión previa si el mismo peer reintenta
+  closePeerEntry(remoteId);
+
+  const pc = new RTCPeerConnection({ iceServers: ICE_SERVERS });
+  const connectionId = payload.connectionId || `dc_${randomToken(8)}`;
+  const isFull = connections.size >= MAX_ROOM_DEVICES - 1;
+
+  const entry = {
+    id: remoteId,
+    pc,
+    dc: null,
+    name: "Invitado",
+    rttMs: null,
+    connectionId,
+    rejectedFull: isFull,
+  };
+  if (!isFull) {
+    connections.set(remoteId, entry);
+  }
+
+  pc.onicecandidate = (ev) => {
+    if (ev.candidate) {
+      sendSignal({
+        type: "CANDIDATE",
+        dst: remoteId,
+        payload: { candidate: ev.candidate, type: "data", connectionId },
+      });
+    }
+  };
+
+  pc.ondatachannel = (ev) => {
+    const dc = ev.channel;
+    entry.dc = dc;
+    dc.onopen = () => {
+      if (entry.rejectedFull) {
+        try {
+          dc.send(JSON.stringify({ t: "room-full", max: MAX_ROOM_DEVICES }));
+        } catch {
+          /* noop */
+        }
+        setTimeout(() => {
+          try {
+            dc.close();
+            pc.close();
+          } catch {
+            /* noop */
+          }
+        }, 250);
+        return;
+      }
+      refreshHostPeersList();
+      broadcastPeerList();
+      sendSnapshotTo(entry, buildRoomSnapshot("welcome"));
+      notifySyncUI();
+    };
+    dc.onmessage = (msgEv) => {
+      if (entry.rejectedFull) return;
+      handleHostDataMessage(entry, msgEv.data);
+    };
+    dc.onclose = () => {
+      if (!entry.rejectedFull) handleGuestLeft(remoteId);
+    };
+  };
+
+  pc.onconnectionstatechange = () => {
+    if (["disconnected", "failed", "closed"].includes(pc.connectionState)) {
+      if (!entry.rejectedFull) handleGuestLeft(remoteId);
+    }
+  };
+
+  try {
+    await pc.setRemoteDescription(new RTCSessionDescription(payload.sdp));
+    const answer = await pc.createAnswer();
+    await pc.setLocalDescription(answer);
+    sendSignal({
+      type: "ANSWER",
+      dst: remoteId,
+      payload: { sdp: pc.localDescription, type: "data", connectionId },
+    });
+  } catch {
+    closePeerEntry(remoteId);
+  }
+}
+
+function handleGuestLeft(remoteId) {
+  const existed = connections.has(remoteId);
+  const name = connections.get(remoteId)?.name;
+  closePeerEntry(remoteId);
+  if (existed) {
+    refreshHostPeersList();
+    broadcastPeerList();
+    notifySyncUI();
+    if (name) toast(`${name} salió de la sala`, "info", 2200);
+  }
+}
+
+function closePeerEntry(remoteId) {
+  const entry = connections.get(remoteId);
+  if (!entry) return;
+  connections.delete(remoteId);
+  try {
+    entry.dc?.close();
+  } catch {
+    /* noop */
+  }
+  try {
+    entry.pc?.close();
+  } catch {
+    /* noop */
+  }
+}
+
+function refreshHostPeersList() {
+  syncState.peers = [...connections.values()]
+    .filter((e) => e.dc && e.dc.readyState === "open")
+    .map((e) => ({
+      id: e.id,
+      name: e.name || "Invitado",
+      role: "guest",
+      rttMs: e.rttMs,
+    }));
+}
+
+function broadcastPeerList() {
+  refreshHostPeersList();
+  const list = [
+    { id: myPeerId, name: syncState.deviceName, role: "host", rttMs: 0 },
+    ...syncState.peers,
+  ];
+  broadcastRaw({ t: "peers", peers: list, djOnly: syncState.djOnly });
+}
+
+function broadcastRaw(obj) {
+  const serialized = JSON.stringify(obj);
+  for (const entry of connections.values()) {
+    if (entry.dc && entry.dc.readyState === "open") {
+      try {
+        entry.dc.send(serialized);
+      } catch {
+        /* noop */
+      }
+    }
+  }
+}
+
+function sendSnapshotTo(entry, snapshot) {
+  if (!entry?.dc || entry.dc.readyState !== "open") return;
+  try {
+    entry.dc.send(JSON.stringify({ t: "state", snapshot }));
+  } catch {
+    /* noop */
+  }
+}
+
+function buildRoomSnapshot(reason = "sync", { leadMs = 0 } = {}) {
+  const deck = getAudioElement();
+  const track = currentTrack();
+  const p = state.player;
+  const now = Date.now();
+  const queueSlice = (p.queue || []).slice(Math.max(0, p.index), Math.max(0, p.index) + 25).map(slimTrack).filter(Boolean);
+  const pos = Number.isFinite(deck?.currentTime) ? deck.currentTime : p.currentTime || 0;
+  const playing = Boolean(!deck?.paused && track);
+
+  return {
+    rev: ++roomRev,
+    reason,
+    djOnly: syncState.djOnly,
+    track: slimTrack(track),
+    queue: queueSlice,
+    index: 0,
+    playing,
+    anchorPos: Number(pos.toFixed(3)),
+    anchorHostMs: now + leadMs,
+    startAtHostMs: leadMs > 0 ? now + leadMs : 0,
+  };
+}
+
+function broadcastState(reason = "sync", { leadMs = 0 } = {}) {
+  if (syncState.role !== "host" || syncState.status !== "open") return;
+  const snapshot = buildRoomSnapshot(reason, { leadMs });
+  broadcastRaw({ t: "state", snapshot });
+}
+
+function handleHostDataMessage(entry, raw) {
+  let msg = null;
+  try {
+    msg = JSON.parse(raw);
+  } catch {
+    return;
+  }
+  if (!msg || typeof msg !== "object") return;
+
+  if (msg.t === "ping") {
+    if (entry.dc && entry.dc.readyState === "open") {
+      try {
+        entry.dc.send(JSON.stringify({ t: "pong", c0: msg.c0, h: Date.now() }));
+      } catch {
+        /* noop */
+      }
+    }
+    return;
+  }
+
+  if (msg.t === "hello") {
+    const prevName = entry.name;
+    entry.name = String(msg.name || "Invitado").trim().slice(0, 24) || "Invitado";
+    if (typeof msg.rttMs === "number") entry.rttMs = Math.round(msg.rttMs);
+    broadcastPeerList();
+    notifySyncUI();
+    if (prevName === "Invitado") {
+      toast(`${entry.name} se unió a la sala`, "success", 2400);
+    }
+    return;
+  }
+
+  if (msg.t === "rtt" && typeof msg.rttMs === "number") {
+    entry.rttMs = Math.round(msg.rttMs);
+    refreshHostPeersList();
+    notifySyncUI();
+    return;
+  }
+
+  if (msg.t === "request-sync") {
+    sendSnapshotTo(entry, buildRoomSnapshot("resync"));
+    return;
+  }
+
+  if (msg.t === "cmd") {
+    if (syncState.djOnly) {
+      try {
+        entry.dc?.send(JSON.stringify({ t: "dj-blocked" }));
+      } catch {
+        /* noop */
+      }
+      return;
+    }
+    executeRemoteCommandOnHost(msg, entry.name);
+  }
+}
+
+function executeRemoteCommandOnHost(msg, fromName) {
+  const action = msg.action;
+  if (action === "toggle") {
+    togglePlay();
+  } else if (action === "seek" && Number.isFinite(Number(msg.seconds))) {
+    seekTo(Number(msg.seconds));
+  } else if (action === "next") {
+    nextTrack({ auto: false });
+  } else if (action === "prev") {
+    prevTrack();
+  } else if (action === "play-track" && msg.track?.id) {
+    const hydrated = hydrateLocalTrack(msg.track);
+    if (hydrated) {
+      playTrackAsMix(hydrated);
+      toast(`${fromName} puso «${hydrated.title}»`, "info", 2400);
+    }
+  } else if (action === "play-list" && Array.isArray(msg.list) && msg.list.length) {
+    const list = msg.list.map(hydrateLocalTrack).filter(Boolean);
+    if (list.length) {
+      const idx = clamp(Math.trunc(Number(msg.index) || 0), 0, list.length - 1);
+      playList(list, idx);
+      toast(`${fromName} cambió la música`, "info", 2200);
+    }
+  } else if (action === "play-next" && msg.track?.id) {
+    const hydrated = hydrateLocalTrack(msg.track);
+    if (hydrated) {
+      playNext(hydrated);
+      toast(`${fromName} puso a continuación «${hydrated.title}»`, "info", 2200);
+    }
+  } else if (action === "add-to-queue" && msg.track?.id) {
+    const hydrated = hydrateLocalTrack(msg.track);
+    if (hydrated) {
+      addToQueue(hydrated);
+      toast(`${fromName} añadió «${hydrated.title}» a la cola`, "info", 2200);
+    }
+  } else if (action === "remove-queue" && Number.isInteger(msg.index)) {
+    removeFromQueue(msg.index);
+  } else if (action === "load-index" && Number.isInteger(msg.index)) {
+    loadIndex(msg.index, { autoplay: true });
+  }
+}
+
+/* ----------------------------- Modo Invitado -------------------------------- */
+
+function sendToHost(obj) {
+  if (hostConn?.dc && hostConn.dc.readyState === "open") {
+    try {
+      hostConn.dc.send(JSON.stringify(obj));
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
+function hostNow() {
+  return Date.now() + syncState.clockOffsetMs;
+}
+
+function sendClockPing() {
+  sendToHost({ t: "ping", c0: Date.now() });
+}
+
+function startGuestTimers() {
+  stopGuestTimers();
+  // 3 pings rápidos al entrar para calibrar el reloj al instante
+  sendClockPing();
+  setTimeout(sendClockPing, 350);
+  setTimeout(sendClockPing, 800);
+
+  pingTimer = setInterval(sendClockPing, 4000);
+  driftTimer = setInterval(() => applyDriftCorrection({ forceSeek: false }), 650);
+}
+
+function stopGuestTimers() {
+  if (pingTimer) {
+    clearInterval(pingTimer);
+    pingTimer = null;
+  }
+  if (driftTimer) {
+    clearInterval(driftTimer);
+    driftTimer = null;
+  }
+  if (startWaitTimer) {
+    clearTimeout(startWaitTimer);
+    startWaitTimer = null;
+  }
+}
+
+function handleGuestDataMessage(raw) {
+  let msg = null;
+  try {
+    msg = JSON.parse(raw);
+  } catch {
+    return;
+  }
+  if (!msg || typeof msg !== "object") return;
+
+  if (msg.t === "room-full") {
+    failRoom(`La sala ya está llena (máximo ${MAX_ROOM_DEVICES} dispositivos).`);
+    return;
+  }
+
+  if (msg.t === "dj-blocked") {
+    toast("Modo DJ activo: solo el anfitrión controla la sala", "info", 2600);
+    return;
+  }
+
+  if (msg.t === "pong" && typeof msg.c0 === "number" && typeof msg.h === "number") {
+    const c1 = Date.now();
+    const rttMs = Math.max(1, c1 - msg.c0);
+    const offsetMs = msg.h - (msg.c0 + rttMs / 2);
+    clockSamples.push({ rttMs, offsetMs });
+    if (clockSamples.length > 6) clockSamples.shift();
+    const est = estimateClockOffset(clockSamples);
+    syncState.clockOffsetMs = est.offsetMs;
+    syncState.rttMs = est.rttMs;
+    sendToHost({ t: "rtt", rttMs: est.rttMs });
+    notifySyncUI();
+    return;
+  }
+
+  if (msg.t === "peers" && Array.isArray(msg.peers)) {
+    syncState.djOnly = Boolean(msg.djOnly);
+    syncState.peers = msg.peers.filter((p) => p.id !== myPeerId);
+    notifySyncUI();
+    return;
+  }
+
+  if (msg.t === "state" && msg.snapshot) {
+    applyHostSnapshot(msg.snapshot);
+  }
+}
+
+function applyHostSnapshot(snapshot) {
+  latestRoomSnapshot = snapshot;
+  syncState.djOnly = Boolean(snapshot.djOnly);
+  if (startWaitTimer) {
+    clearTimeout(startWaitTimer);
+    startWaitTimer = null;
+  }
+
+  const targetTrack = hydrateLocalTrack(snapshot.track);
+  const queue = Array.isArray(snapshot.queue) ? snapshot.queue.map(hydrateLocalTrack).filter(Boolean) : [];
+  if (targetTrack && !queue.some((t) => t.uid === targetTrack.uid)) {
+    queue.unshift(targetTrack);
+  }
+
+  if (!targetTrack) {
+    suppressLocalBroadcast = true;
+    applySyncPlayback({ track: null, queue: [], index: -1, playing: false, positionSec: 0, playbackRate: 1.0 });
+    suppressLocalBroadcast = false;
+    notifySyncUI();
+    return;
+  }
+
+  const nowHost = hostNow();
+  const waitMs = snapshot.startAtHostMs && snapshot.playing ? snapshot.startAtHostMs - nowHost : 0;
+
+  if (waitMs > 40 && waitMs < 2500) {
+    // Arranque coordinado: precarga en silencio en la posición inicial y suelta el play exacto al compás.
+    suppressLocalBroadcast = true;
+    applySyncPlayback({
+      track: targetTrack,
+      queue,
+      index: 0,
+      playing: false,
+      positionSec: Math.max(0, snapshot.anchorPos + syncState.manualOffsetMs / 1000),
+      playbackRate: 1.0,
+    });
+    suppressLocalBroadcast = false;
+    startWaitTimer = setTimeout(() => {
+      startWaitTimer = null;
+      if (syncState.role === "guest" && latestRoomSnapshot === snapshot) {
+        triggerGuestPlayAtExpected(snapshot);
+      }
+    }, waitMs);
+  } else {
+    triggerGuestPlayAtExpected(snapshot, { targetTrack, queue });
+  }
+  notifySyncUI();
+}
+
+function computeExpectedPosition(snapshot) {
+  if (!snapshot) return 0;
+  if (!snapshot.playing) return Math.max(0, Number(snapshot.anchorPos) || 0);
+  const elapsedSec = (hostNow() - Number(snapshot.anchorHostMs || hostNow())) / 1000;
+  return Math.max(0, Number(snapshot.anchorPos || 0) + elapsedSec);
+}
+
+function triggerGuestPlayAtExpected(snapshot, prebuilt = null) {
+  const targetTrack = prebuilt?.targetTrack || hydrateLocalTrack(snapshot.track);
+  const queue = prebuilt?.queue || (Array.isArray(snapshot.queue) ? snapshot.queue.map(hydrateLocalTrack).filter(Boolean) : [targetTrack]);
+  const expected = computeExpectedPosition(snapshot);
+  const targetPos = Math.max(0, expected + syncState.manualOffsetMs / 1000);
+
+  suppressLocalBroadcast = true;
+  const playPromise = applySyncPlayback({
+    track: targetTrack,
+    queue,
+    index: 0,
+    playing: Boolean(snapshot.playing),
+    positionSec: targetPos,
+    playbackRate: 1.0,
+  });
+  suppressLocalBroadcast = false;
+
+  if (playPromise && typeof playPromise.then === "function") {
+    playPromise
+      .then((res) => {
+        syncState.autoplayBlocked = Boolean(res?.blocked);
+        notifySyncUI();
+      })
+      .catch(() => {});
+  }
+}
+
+function applyDriftCorrection({ forceSeek = false } = {}) {
+  if (syncState.role !== "guest" || syncState.status !== "open" || !latestRoomSnapshot) return;
+  if (!latestRoomSnapshot.playing || !latestRoomSnapshot.track) return;
+  const deck = getAudioElement();
+  if (!deck || deck.paused || deck.readyState < 2) return;
+
+  const expectedSec = computeExpectedPosition(latestRoomSnapshot);
+  const res = computeSyncDrift({
+    expectedSec,
+    currentSec: deck.currentTime || 0,
+    manualOffsetMs: syncState.manualOffsetMs,
+  });
+  syncState.lastDriftMs = Math.round(res.driftMs);
+
+  if (forceSeek || res.action === "seek") {
+    try {
+      deck.playbackRate = 1.0;
+      deck.currentTime = res.targetSec;
+    } catch {
+      /* noop */
+    }
+  } else if (res.action === "nudge") {
+    try {
+      if ("preservesPitch" in deck) deck.preservesPitch = true;
+      deck.playbackRate = res.playbackRate;
+    } catch {
+      /* noop */
+    }
+  } else {
+    try {
+      if (deck.playbackRate !== 1.0) deck.playbackRate = 1.0;
+    } catch {
+      /* noop */
+    }
+  }
+}
+
+/* ----------------------------- API pública de sala -------------------------- */
+
+export async function createRoom() {
+  leaveRoom({ silent: true });
+  syncState.status = "connecting";
+  syncState.role = "host";
+  syncState.djOnly = false;
+  syncState.error = "";
+  syncState.peers = [];
+  syncState.autoplayBlocked = false;
+  notifySyncUI();
+
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    const code = generateRoomCode();
+    const peerId = `${ROOM_PREFIX}${code.toLowerCase()}`;
+    try {
+      await openSignaling(peerId);
+      syncState.code = code;
+      syncState.status = "open";
+      syncState.error = "";
+      bindAudioSyncController();
+      startHostHeartbeat();
+      notifySyncUI();
+      toast(`Sala creada: ${formatRoomCode(code)}`, "success", 3200);
+      return { ok: true, code };
+    } catch (err) {
+      if (err?.message === "ID_TAKEN" && attempt < 2) continue;
+      failRoom(err?.message || "No se pudo crear la sala.");
+      return { ok: false, error: syncState.error };
+    }
+  }
+  failRoom("No se pudo reservar un código de sala libre.");
+  return { ok: false, error: syncState.error };
+}
+
+export async function joinRoom(rawCode) {
+  const code = normalizeRoomCode(rawCode);
+  if (code.length !== 6) {
+    toast("Escribe el código completo de 6 letras/números.", "error", 2800);
+    return { ok: false, error: "Código incompleto" };
+  }
+
+  leaveRoom({ silent: true });
+  syncState.status = "connecting";
+  syncState.role = "guest";
+  syncState.code = code;
+  syncState.error = "";
+  syncState.peers = [];
+  syncState.autoplayBlocked = false;
+  clockSamples.length = 0;
+  notifySyncUI();
+
+  const guestPeerId = `sonora-g-${randomToken(8)}`;
+  const hostPeerId = `${ROOM_PREFIX}${code.toLowerCase()}`;
+
+  try {
+    await openSignaling(guestPeerId);
+  } catch (err) {
+    failRoom(err?.message || "No se pudo conectar al enlace de salas.");
+    return { ok: false, error: syncState.error };
+  }
+
+  const pc = new RTCPeerConnection({ iceServers: ICE_SERVERS });
+  const connectionId = `dc_${randomToken(8)}`;
+  const dc = pc.createDataChannel("sonora-sync", { ordered: true });
+  hostConn = { pc, dc, connectionId };
+
+  connectTimeout = setTimeout(() => {
+    if (syncState.status === "connecting") {
+      failRoom("La sala no respondió. Verifica que el código esté activo en el otro dispositivo.");
+    }
+  }, 12000);
+
+  pc.onicecandidate = (ev) => {
+    if (ev.candidate) {
+      sendSignal({
+        type: "CANDIDATE",
+        dst: hostPeerId,
+        payload: { candidate: ev.candidate, type: "data", connectionId },
+      });
+    }
+  };
+
+  dc.onopen = () => {
+    clearTimeout(connectTimeout);
+    connectTimeout = null;
+    syncState.status = "open";
+    syncState.error = "";
+    bindAudioSyncController();
+    sendToHost({ t: "hello", name: syncState.deviceName });
+    startGuestTimers();
+    notifySyncUI();
+    toast(`Conectado a la sala ${formatRoomCode(code)}`, "success", 2800);
+  };
+
+  dc.onmessage = (ev) => handleGuestDataMessage(ev.data);
+
+  dc.onclose = () => {
+    if (syncState.status === "open") {
+      toast("La sala se cerró o se perdió la conexión.", "info", 3200);
+      leaveRoom({ silent: true });
+    }
+  };
+
+  pc.onconnectionstatechange = () => {
+    if (["failed", "closed"].includes(pc.connectionState) && syncState.status !== "idle") {
+      failRoom("Se perdió la conexión con el anfitrión de la sala.");
+    }
+  };
+
+  try {
+    const offer = await pc.createOffer();
+    await pc.setLocalDescription(offer);
+    sendSignal({
+      type: "OFFER",
+      dst: hostPeerId,
+      payload: {
+        sdp: pc.localDescription,
+        type: "data",
+        connectionId,
+        label: "sonora-sync",
+        serialization: "json",
+        reliable: true,
+      },
+    });
+    return { ok: true, code };
+  } catch {
+    failRoom("No se pudo iniciar la conexión con la sala.");
+    return { ok: false, error: syncState.error };
+  }
+}
+
+export function resyncNow() {
+  if (syncState.status !== "open") return;
+  if (syncState.role === "guest") {
+    syncState.autoplayBlocked = false;
+    sendClockPing();
+    sendToHost({ t: "request-sync" });
+    if (latestRoomSnapshot) {
+      triggerGuestPlayAtExpected(latestRoomSnapshot);
+    }
+    toast("Emparejando sonido con la sala…", "info", 1800);
+  } else if (syncState.role === "host") {
+    broadcastState("manual-resync");
+    toast("Sincronización enviada a todos los equipos", "info", 2000);
+  }
+}
+
+export function unlockGuestAudio() {
+  syncState.autoplayBlocked = false;
+  if (latestRoomSnapshot) {
+    triggerGuestPlayAtExpected(latestRoomSnapshot);
+  } else {
+    resyncNow();
+  }
+  notifySyncUI();
+}
+
+export function leaveRoom({ silent = false } = {}) {
+  const wasActive = syncState.status === "open" || syncState.status === "connecting";
+  clearTimeout(connectTimeout);
+  connectTimeout = null;
+  stopGuestTimers();
+  stopHostHeartbeat();
+  stopWsHeartbeat();
+  setSyncController(null);
+
+  for (const id of [...connections.keys()]) closePeerEntry(id);
+  if (hostConn) {
+    try {
+      hostConn.dc?.close();
+    } catch {
+      /* noop */
+    }
+    try {
+      hostConn.pc?.close();
+    } catch {
+      /* noop */
+    }
+    hostConn = null;
+  }
+  if (ws) {
+    try {
+      ws.close();
+    } catch {
+      /* noop */
+    }
+    ws = null;
+  }
+
+  // Restaurar velocidad normal al salir
+  const deck = getAudioElement();
+  if (deck && deck.playbackRate !== 1.0) {
+    try {
+      deck.playbackRate = 1.0;
+    } catch {
+      /* noop */
+    }
+  }
+
+  latestRoomSnapshot = null;
+  clockSamples.length = 0;
+  syncState.status = "idle";
+  syncState.role = "none";
+  syncState.code = "";
+  syncState.djOnly = false;
+  syncState.rttMs = null;
+  syncState.clockOffsetMs = 0;
+  syncState.lastDriftMs = 0;
+  syncState.autoplayBlocked = false;
+  syncState.error = "";
+  syncState.peers = [];
+  notifySyncUI();
+
+  if (wasActive && !silent) {
+    toast("Saliste de la sala", "info", 2200);
+  }
+}
+
+function failRoom(message) {
+  leaveRoom({ silent: true });
+  syncState.status = "error";
+  syncState.error = message;
+  notifySyncUI();
+  toast(message, "error", 4000);
+}
+
+function startHostHeartbeat() {
+  stopHostHeartbeat();
+  hostHeartbeatTimer = setInterval(() => {
+    if (syncState.role === "host" && syncState.status === "open" && connections.size > 0) {
+      broadcastState("heartbeat");
+    }
+  }, 3000);
+}
+
+function stopHostHeartbeat() {
+  if (hostHeartbeatTimer) {
+    clearInterval(hostHeartbeatTimer);
+    hostHeartbeatTimer = null;
+  }
+}
+
+/* ----------------------------- Puente con audio.js -------------------------- */
+
+function bindAudioSyncController() {
+  setSyncController({
+    interceptAction(action, payload = {}) {
+      if (syncState.status !== "open") return false;
+      if (syncState.role === "host") return false; // El anfitrión ejecuta localmente y difunde
+      if (syncState.role === "guest") {
+        if (syncState.djOnly) {
+          toast("Modo DJ activo: solo el anfitrión controla la sala", "info", 2400);
+          return true;
+        }
+        const msg = { t: "cmd", action };
+        if (payload.seconds != null) msg.seconds = payload.seconds;
+        if (payload.index != null) msg.index = payload.index;
+        if (payload.track) msg.track = slimTrack(payload.track);
+        if (Array.isArray(payload.list)) msg.list = payload.list.slice(0, 25).map(slimTrack).filter(Boolean);
+        sendToHost(msg);
+        return true;
+      }
+      return false;
+    },
+    onLocalStateChanged(reason) {
+      if (suppressLocalBroadcast) return;
+      if (syncState.status !== "open" || syncState.role !== "host") return;
+      if (connections.size === 0) return;
+      const useLead = reason === "track-load" && state.player.playing;
+      broadcastState(reason, { leadMs: useLead ? COORD_LEAD_MS : 0 });
+    },
+  });
+}
+
+export function initSync() {
+  // Revisa si llegaron desde un enlace/QR con ?room=XXXXXX
+  try {
+    const params = new URLSearchParams(window.location.search);
+    const roomParam = normalizeRoomCode(params.get("room") || "");
+    if (roomParam.length === 6) {
+      params.delete("room");
+      const cleanSearch = params.toString();
+      const cleanUrl = `${location.pathname}${cleanSearch ? "?" + cleanSearch : ""}${location.hash}`;
+      history.replaceState(null, "", cleanUrl);
+      emit("sync:open-prefill", { code: roomParam });
+    }
+  } catch {
+    /* noop */
+  }
+}

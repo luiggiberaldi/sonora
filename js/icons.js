@@ -47,6 +47,8 @@ const PATHS = {
   cloud: { body: `<path d="M7.2 18.5h9.6a3.7 3.7 0 0 0 .7-7.33A5.4 5.4 0 0 0 7.1 9.9a4.3 4.3 0 0 0 .1 8.6Z"/>` },
   more: { body: `<circle cx="12" cy="5.5" r="1.4" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.4" fill="currentColor" stroke="none"/><circle cx="12" cy="18.5" r="1.4" fill="currentColor" stroke="none"/>` },
   playNext: { body: `<path d="M4 6h11"/><path d="M4 11h11"/><path d="M4 16h7"/><path d="M16 14.5v5l4-2.5-4-2.5Z" fill="currentColor" stroke="none"/>` },
+  users: { body: `<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/>` },
+  copy: { body: `<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>` },
 };
 
 export function icon(name, className = "") {

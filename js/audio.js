@@ -39,6 +39,24 @@ let masterVolumeNode = null;
 
 let errorStreak = 0;
 
+/* ----------------------------- Puente Sala Sonora (sync) ----------------------- */
+
+let syncController = null;
+
+export function setSyncController(controller) {
+  syncController = controller || null;
+}
+
+function interceptSync(action, payload) {
+  return Boolean(syncController?.interceptAction && syncController.interceptAction(action, payload));
+}
+
+function notifySyncHost(reason) {
+  if (syncController?.onLocalStateChanged) {
+    syncController.onLocalStateChanged(reason);
+  }
+}
+
 /* ------------------------- Diagnóstico local ligero (P-005 #12) ----------------- */
 
 const PERF_STORAGE_KEY = "sonora:v1:perf_diag";
@@ -782,6 +800,7 @@ function performDeckSwapTransition(nextIndex, fadeSec) {
   emitProgress();
   emitPlayerState();
   loadTrackAudioInfo(nextTrack, { offline: isOfflineSaved(nextTrack.uid) });
+  notifySyncHost("track-load");
 
   try {
     incoming.currentTime = 0;
@@ -917,6 +936,7 @@ export function loadIndex(index, { autoplay = true, fromError = false } = {}) {
     activeDeck.load();
     if (autoplay) playAudio();
     prefetchNext();
+    notifySyncHost("track-load");
   };
 
   if (offline) {
@@ -931,6 +951,7 @@ export function loadIndex(index, { autoplay = true, fromError = false } = {}) {
 
 export function playList(list, startIndex = 0) {
   if (!Array.isArray(list) || !list.length) return;
+  if (interceptSync("play-list", { list, index: startIndex })) return;
   const p = state.player;
   mixToken += 1;
   p.mixSeed = null;
@@ -987,6 +1008,7 @@ function waitForPlaybackStable(expectedUid, expectedMixToken, { maxWaitMs = 4000
  */
 export async function playTrackAsMix(track) {
   if (!track?.uid) return;
+  if (interceptSync("play-track", { track })) return;
   const p = state.player;
   const token = ++mixToken;
   p.queue = [{ ...track }];
@@ -1069,6 +1091,7 @@ export function moveQueueItem(fromIndex, toIndex) {
 }
 
 export function removeFromQueue(index) {
+  if (interceptSync("remove-queue", { index })) return null;
   const p = state.player;
   const len = p.queue.length;
   const i = Math.trunc(Number(index));
@@ -1112,11 +1135,13 @@ export function removeFromQueue(index) {
   resetStandby();
   prefetchNext();
   emit("queuechange", { reason: "remove", index: i, track: removed });
+  notifySyncHost("queue");
   return removed;
 }
 
 export function playNext(track) {
   if (!track?.uid) return false;
+  if (interceptSync("play-next", { track })) return true;
   const p = state.player;
   if (!p.queue.length || p.index < 0) {
     playList([track], 0);
@@ -1131,11 +1156,13 @@ export function playNext(track) {
   resetStandby();
   prefetchNext();
   emit("queuechange", { reason: "play-next", track });
+  notifySyncHost("queue");
   return true;
 }
 
 export function addToQueue(track) {
   if (!track?.uid) return false;
+  if (interceptSync("add-to-queue", { track })) return true;
   const p = state.player;
   if (!p.queue.length || p.index < 0) {
     playList([track], 0);
@@ -1144,6 +1171,7 @@ export function addToQueue(track) {
   p.queue.push({ ...track });
   prefetchNext();
   emit("queuechange", { reason: "add-end", track });
+  notifySyncHost("queue");
   return true;
 }
 
@@ -1268,6 +1296,7 @@ export async function tuneQueue(mode = "balanced") {
 }
 
 export function togglePlay() {
+  if (interceptSync("toggle")) return;
   const track = currentTrack();
   if (!track) {
     emit("needtrack");
@@ -1289,6 +1318,7 @@ export function togglePlay() {
 }
 
 export function seekTo(seconds) {
+  if (interceptSync("seek", { seconds })) return;
   const p = state.player;
   const track = currentTrack();
   if (!track) return;
@@ -1307,6 +1337,7 @@ export function seekTo(seconds) {
   if (duration > 0) p.duration = duration;
   updatePositionState();
   emitProgress();
+  notifySyncHost("seek");
 }
 
 export function seekBy(delta) {
@@ -1394,6 +1425,7 @@ async function extendQueue() {
 /* ---------------------------------- Navegacion de cola ------------------------- */
 
 export async function next({ auto = false } = {}) {
+  if (!auto && interceptSync("next")) return;
   const p = state.player;
   const len = p.queue.length;
   if (!len) return;
@@ -1443,6 +1475,7 @@ export async function next({ auto = false } = {}) {
 }
 
 export function prev() {
+  if (interceptSync("prev")) return;
   const p = state.player;
   const len = p.queue.length;
   if (!len) return;
@@ -1504,6 +1537,7 @@ function bindDeckEvents(deck) {
     p.playing = true;
     p.buffering = deck.readyState < 3;
     emitPlayerState();
+    notifySyncHost("play");
   });
 
   deck.addEventListener("pause", () => {
@@ -1512,6 +1546,7 @@ function bindDeckEvents(deck) {
     p.playing = false;
     p.buffering = false;
     emitPlayerState();
+    notifySyncHost("pause");
   });
 
   deck.addEventListener("playing", () => {
@@ -1712,6 +1747,95 @@ export function initAudio() {
 
 export function getAudioElement() {
   return activeDeck;
+}
+
+// Aplica estado remoto de Sala Sonora en modo invitado sin disparar bucles ni perder tono.
+export function applySyncPlayback({ track, queue = [], index = 0, playing = false, positionSec = 0, playbackRate = 1.0 } = {}) {
+  const p = state.player;
+  const current = currentTrack();
+  const targetPos = Math.max(0, Number(positionSec) || 0);
+
+  if (!track) {
+    cancelCrossfade();
+    clearPendingError();
+    activeDeck.pause();
+    p.playing = false;
+    p.buffering = false;
+    emitPlayerState();
+    return Promise.resolve({ blocked: false });
+  }
+
+  if (Array.isArray(queue) && queue.length) {
+    p.queue = queue.map((t) => ({ ...t }));
+    const foundIdx = p.queue.findIndex((t) => t.uid === track.uid);
+    p.index = foundIdx >= 0 ? foundIdx : clamp(index, 0, p.queue.length - 1);
+    emit("queuechange", { reason: "sync" });
+  }
+
+  const sameTrack = Boolean(current && current.uid === track.uid && activeDeck.getAttribute("src"));
+
+  const applyPosAndPlay = () => {
+    try {
+      if ("preservesPitch" in activeDeck) activeDeck.preservesPitch = true;
+      activeDeck.playbackRate = playbackRate;
+      const diff = Math.abs((activeDeck.currentTime || 0) - targetPos);
+      if (diff > 0.35 || !playing) {
+        activeDeck.currentTime = targetPos;
+      }
+    } catch {
+      /* noop */
+    }
+    p.currentTime = targetPos;
+    emitProgress();
+
+    if (!playing) {
+      if (!activeDeck.paused) activeDeck.pause();
+      return Promise.resolve({ blocked: false });
+    }
+
+    ensureAudioGraph();
+    if (audioContext && audioContext.state === "suspended") {
+      audioContext.resume().catch(() => {});
+    }
+    try {
+      const res = activeDeck.play();
+      if (res && typeof res.then === "function") {
+        return res
+          .then(() => ({ blocked: false }))
+          .catch((err) => ({ blocked: err?.name === "NotAllowedError" }));
+      }
+      return Promise.resolve({ blocked: false });
+    } catch (err) {
+      return Promise.resolve({ blocked: err?.name === "NotAllowedError" });
+    }
+  };
+
+  if (sameTrack) {
+    return applyPosAndPlay();
+  }
+
+  // Cargar nueva pista desde el backend local del invitado y saltar a targetPos al estar lista
+  loadIndex(p.index >= 0 ? p.index : 0, { autoplay: false });
+  return new Promise((resolve) => {
+    const deck = activeDeck;
+    let done = false;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      clearTimeout(fallbackTimer);
+      deck.removeEventListener("loadedmetadata", onReady);
+      deck.removeEventListener("canplay", onReady);
+      applyPosAndPlay().then(resolve);
+    };
+    const onReady = () => finish();
+    const fallbackTimer = setTimeout(finish, 2600);
+    if (deck.readyState >= 1) {
+      finish();
+    } else {
+      deck.addEventListener("loadedmetadata", onReady, { once: true });
+      deck.addEventListener("canplay", onReady, { once: true });
+    }
+  });
 }
 
 // Reaplica los ajustes persistidos al reproductor (util tras un restablecimiento o cambio).

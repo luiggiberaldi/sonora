@@ -4,6 +4,8 @@
 // - En Web / navegador: consulta GitHub Releases y ofrece abrir la página de descarga.
 
 import { APP_VERSION, RELEASES_API_URL, RELEASES_PAGE_URL, STORAGE_PREFIX } from "./config.js";
+import { getBackendBase } from "./api.js";
+import { escapeHtml } from "./utils.js";
 import { toast } from "./ui.js";
 
 const CHECK_COOLDOWN_MS = 6 * 60 * 60 * 1000; // 6 horas entre comprobaciones automáticas
@@ -12,6 +14,7 @@ const KEY_DISMISSED = `${STORAGE_PREFIX}updater:dismissedVersion`;
 
 const updaterState = {
   platform: detectPlatform(),
+  canWinSelfUpdate: false,
   currentVersion: getCurrentVersion(),
   latestVersion: null,
   releaseUrl: RELEASES_PAGE_URL,
@@ -22,6 +25,8 @@ const updaterState = {
   message: "",
 };
 
+let winPollTimer = null;
+
 function detectPlatform() {
   if (typeof window !== "undefined") {
     if (window.sonoraElectron?.updater || /Electron/i.test(navigator.userAgent || "")) {
@@ -29,6 +34,9 @@ function detectPlatform() {
     }
     if (window.SonoraAndroid) {
       return "android";
+    }
+    if (window.pywebview) {
+      return "windows";
     }
   }
   return "web";
@@ -71,31 +79,79 @@ export function compareVersions(a, b) {
 }
 
 function platformLabel(platform) {
-  if (platform === "android") return "Android APK";
-  if (platform === "electron") return "Escritorio";
+  if (platform === "android") return "Android";
+  if (platform === "windows" || platform === "electron") return "Escritorio Windows";
   return "Web / PWA";
 }
 
 function pickReleaseAsset(assets = [], platform = updaterState.platform) {
   if (!Array.isArray(assets) || !assets.length) return null;
-  if (platform === "android") {
+  const ua = typeof navigator !== "undefined" ? navigator.userAgent || "" : "";
+  if (platform === "android" || /Android/i.test(ua)) {
     return (
       assets.find((a) => /\.apk$/i.test(a.name || "")) ||
       assets.find((a) => /android/i.test(a.name || "")) ||
       null
     );
   }
-  if (platform === "electron") {
-    const ua = navigator.userAgent || "";
-    if (/Windows/i.test(ua)) {
-      return assets.find((a) => /\.exe$/i.test(a.name || "")) || null;
-    }
-    if (/Mac/i.test(ua)) {
-      return assets.find((a) => /\.(dmg|pkg)$/i.test(a.name || "")) || null;
-    }
-    return assets.find((a) => /\.(AppImage|deb|rpm)$/i.test(a.name || "")) || null;
+  if (/Windows/i.test(ua)) {
+    return (
+      assets.find((a) => /setup.*\.exe$/i.test(a.name || "")) ||
+      assets.find((a) => /\.exe$/i.test(a.name || "")) ||
+      null
+    );
   }
-  return null;
+  if (/Mac/i.test(ua)) {
+    return assets.find((a) => /\.(dmg|pkg)$/i.test(a.name || "")) || null;
+  }
+  return (
+    assets.find((a) => /\.(AppImage|deb|rpm)$/i.test(a.name || "")) ||
+    assets.find((a) => /\.exe$/i.test(a.name || "")) ||
+    assets.find((a) => /\.apk$/i.test(a.name || "")) ||
+    null
+  );
+}
+
+/**
+ * Convierte las notas de publicación en viñetas limpias en español sencillo:
+ * elimina URLs de repositorio, "Full Changelog", sintaxis Markdown cruda y códigos internos.
+ */
+export function formatReleaseNotes(raw) {
+  const text = String(raw || "").replace(/\r\n?/g, "\n");
+  const lines = text.split("\n");
+  const items = [];
+
+  for (const rawLine of lines) {
+    let line = rawLine.trim();
+    if (!line) continue;
+    // Ignora enlaces de changelog, comparaciones o URLs del repositorio
+    if (/full\s+changelog/i.test(line)) continue;
+    if (/^https?:\/\/\S+$/i.test(line)) continue;
+    if (/github\.com\//i.test(line) && !/[a-záéíóúñ]{4,}\s+[a-záéíóúñ]{4,}/i.test(line.replace(/https?:\/\/\S+/gi, ""))) {
+      continue;
+    }
+    // Quita encabezados Markdown y viñetas
+    line = line.replace(/^#{1,6}\s+/, "").replace(/^[-*•]\s+/, "");
+    // Convierte enlaces Markdown [texto](url) -> texto
+    line = line.replace(/\[([^\]]+)\]\((https?:\/\/[^)]+)\)/gi, "$1");
+    // Elimina URLs sueltas y paréntesis vacíos
+    line = line.replace(/https?:\/\/\S+/gi, "");
+    // Quita formato Markdown (**negrita**, `código`, _cursiva_)
+    line = line.replace(/\*\*([^*]+)\*\*/g, "$1").replace(/`([^`]+)`/g, "$1").replace(/__([^_]+)__/g, "$1");
+    // Oculta códigos técnicos internos como (ERR-014), CASO-004, P-005
+    line = line.replace(/\s*\((?:ERR|CASO|P)-\d{3}\)/gi, "").replace(/\b(?:ERR|CASO)-\d{3}\b/gi, "");
+    // Limpia espacios y signos sobrantes
+    line = line.replace(/\(\s*\)/g, "").replace(/\s{2,}/g, " ").replace(/:\s*$/, "").trim();
+
+    if (!line || line.length < 4) continue;
+    if (/^(what'?s changed|new contributors|novedades|cambios)$/i.test(line)) continue;
+    items.push(line);
+  }
+
+  if (!items.length) {
+    return ["Mejoras de velocidad, estabilidad y experiencia de escucha."];
+  }
+  return items.slice(0, 6);
 }
 
 function openExternal(url) {
@@ -161,15 +217,23 @@ function renderUpdaterUI() {
 
   switch (updaterState.status) {
     case "checking":
-      statusText = "Buscando actualizaciones en GitHub…";
+      statusText = "Buscando actualizaciones…";
       break;
     case "up-to-date":
       statusText = `Tienes la última versión instalada (v${updaterState.currentVersion}).`;
       break;
     case "available":
-      statusText = `Nueva versión disponible: v${updaterState.latestVersion}.`;
+      statusText = `Hay una nueva versión disponible: v${updaterState.latestVersion}.`;
       showInstall = true;
-      installLabel = updaterState.platform === "web" ? "Ver nueva versión" : `Actualizar a v${updaterState.latestVersion}`;
+      installLabel =
+        updaterState.platform === "android" ||
+        updaterState.platform === "electron" ||
+        updaterState.platform === "windows" ||
+        updaterState.canWinSelfUpdate
+          ? `Actualizar a v${updaterState.latestVersion}`
+          : updaterState.downloadUrl
+            ? `Descargar v${updaterState.latestVersion}`
+            : "Actualizar ahora";
       break;
     case "downloading":
       statusText = `Descargando actualización… ${Math.round(updaterState.percent)}%`;
@@ -195,8 +259,8 @@ function renderUpdaterUI() {
       break;
     case "error":
       statusText = updaterState.message || "No se pudo comprobar actualizaciones ahora mismo.";
-      showInstall = Boolean(updaterState.latestVersion);
-      installLabel = "Abrir descarga manual";
+      showInstall = Boolean(updaterState.downloadUrl);
+      installLabel = "Descargar instalador";
       break;
     default:
       break;
@@ -218,11 +282,13 @@ function renderUpdaterUI() {
   }
 
   if (dialogVersion && updaterState.latestVersion) {
-    dialogVersion.textContent = `v${updaterState.currentVersion} → v${updaterState.latestVersion}`;
+    dialogVersion.textContent = `Versión actual v${updaterState.currentVersion} → Nueva v${updaterState.latestVersion}`;
   }
   if (dialogNotes) {
-    const notes = (updaterState.releaseNotes || "").trim();
-    dialogNotes.textContent = notes || "Mejoras de rendimiento, estabilidad y nuevas funciones.";
+    const items = formatReleaseNotes(updaterState.releaseNotes);
+    dialogNotes.innerHTML = `<p class="update-notes-title">¿Qué hay de nuevo?</p><ul class="update-notes-list">${items
+      .map((item) => `<li>${escapeHtml(item)}</li>`)
+      .join("")}</ul><p class="update-notes-safe">Tus favoritos, listas y descargas se conservan intactos.</p>`;
   }
   if (dialogProgress && dialogProgressBar) {
     dialogProgress.hidden = !showProgress;
@@ -277,12 +343,12 @@ export async function checkForUpdates({ manual = false } = {}) {
       localStorage.setItem(KEY_LAST_CHECK, String(Date.now()));
       updaterState.status = "up-to-date";
       renderUpdaterUI();
-      if (manual) toast("Todavía no hay versiones publicadas en GitHub.", "info", 2800);
+      if (manual) toast("Ya tienes la versión más reciente disponible.", "info", 2800);
       return;
     }
 
     if (!res.ok) {
-      throw new Error(`GitHub respondió ${res.status}`);
+      throw new Error(`El servidor de actualizaciones respondió ${res.status}`);
     }
 
     const release = await res.json();
@@ -318,7 +384,7 @@ export async function checkForUpdates({ manual = false } = {}) {
     }
   } catch (error) {
     updaterState.status = "error";
-    updaterState.message = "No se pudo conectar con GitHub para buscar actualizaciones.";
+    updaterState.message = "No se pudo comprobar si hay actualizaciones. Revisa tu conexión a internet.";
     renderUpdaterUI();
     if (manual) {
       toast(updaterState.message, "error", 3200);
@@ -357,8 +423,99 @@ export function triggerUpdateAction() {
     }
   }
 
-  // Fallback: abrir descarga directa o página de GitHub Releases
-  openExternal(updaterState.downloadUrl || updaterState.releaseUrl || RELEASES_PAGE_URL);
+  // Windows nativo (.exe o backend local en Windows): descarga con progreso y abre el instalador directo
+  if (updaterState.canWinSelfUpdate && updaterState.downloadUrl && /\.exe$/i.test(updaterState.downloadUrl)) {
+    startWindowsSelfUpdate(updaterState.downloadUrl, updaterState.latestVersion || "");
+    return;
+  }
+
+  // Descarga directa del instalador (Windows .exe / Android .apk) sin exponer la página del repositorio
+  if (updaterState.downloadUrl) {
+    const link = document.createElement("a");
+    link.href = updaterState.downloadUrl;
+    link.rel = "noopener noreferrer";
+    link.download = "";
+    link.style.display = "none";
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    toast("Descargando el instalador de Sonora…", "success", 3200);
+    return;
+  }
+
+  toast("No hay un instalador listo para este dispositivo todavía.", "info", 3200);
+}
+
+async function detectWindowsUpdaterCapability() {
+  if (updaterState.platform === "android" || updaterState.platform === "electron") return;
+  try {
+    const res = await fetch(`${getBackendBase()}/api/updater/status`, { cache: "no-store" });
+    if (!res.ok) return;
+    const data = await res.json();
+    if (data?.ok) {
+      updaterState.canWinSelfUpdate = Boolean(data.canSelfUpdate);
+      if (data.desktop || data.canSelfUpdate) {
+        updaterState.platform = "windows";
+      }
+      renderUpdaterUI();
+    }
+  } catch {
+    /* noop */
+  }
+}
+
+async function startWindowsSelfUpdate(url, version) {
+  clearInterval(winPollTimer);
+  winPollTimer = null;
+  updaterState.status = "downloading";
+  updaterState.percent = 0;
+  updaterState.message = "";
+  renderUpdaterUI();
+
+  try {
+    const res = await fetch(`${getBackendBase()}/api/updater/install`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ url, version }),
+    });
+    if (!res.ok) {
+      const errData = await res.json().catch(() => ({}));
+      throw new Error(errData?.detail || `Error ${res.status}`);
+    }
+  } catch (err) {
+    updaterState.status = "error";
+    updaterState.message = err?.message || "No se pudo iniciar la descarga de la actualización.";
+    renderUpdaterUI();
+    toast(updaterState.message, "error", 3800);
+    return;
+  }
+
+  winPollTimer = setInterval(async () => {
+    try {
+      const res = await fetch(`${getBackendBase()}/api/updater/status`, { cache: "no-store" });
+      if (!res.ok) return;
+      const data = await res.json();
+      if (!data?.ok) return;
+      if (typeof data.percent === "number") updaterState.percent = data.percent;
+      if (data.message) updaterState.message = data.message;
+      if (data.status === "downloading") {
+        updaterState.status = "downloading";
+      } else if (data.status === "installing") {
+        updaterState.status = "installing";
+        clearInterval(winPollTimer);
+        winPollTimer = null;
+        toast("Instalador abierto. Sigue los pasos en pantalla para completar la actualización.", "success", 5000);
+      } else if (data.status === "error") {
+        updaterState.status = "error";
+        clearInterval(winPollTimer);
+        winPollTimer = null;
+        toast(updaterState.message || "Error al descargar la actualización.", "error", 4200);
+      }
+      renderUpdaterUI();
+    } catch {
+      /* noop */
+    }
+  }, 350);
 }
 
 /* ----------------------------- Event Listeners ------------------------------- */
@@ -435,6 +592,7 @@ export function initUpdater() {
   });
 
   renderUpdaterUI();
+  detectWindowsUpdaterCapability();
 
   // Comprobación silenciosa al arrancar (espera 4 s para no competir con el arranque inicial)
   window.setTimeout(() => {
