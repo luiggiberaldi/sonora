@@ -12,8 +12,6 @@ import android.content.IntentFilter
 import android.content.pm.ServiceInfo
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
-import android.media.AudioAttributes
-import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.os.Build
 import android.os.IBinder
@@ -31,24 +29,12 @@ class SonoraService : Service() {
     private var server: LocalSonoraServer? = null
     private lateinit var mediaSession: MediaSessionCompat
     private val artExecutor = Executors.newSingleThreadExecutor()
-    private var audioManager: AudioManager? = null
-    private var audioFocusRequest: AudioFocusRequest? = null
     private var noisyReceiverRegistered = false
 
     private val becomingNoisyReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             if (intent?.action == AudioManager.ACTION_AUDIO_BECOMING_NOISY && currentPlaying) {
                 dispatchMediaAction("pause")
-            }
-        }
-    }
-
-    private val audioFocusChangeListener = AudioManager.OnAudioFocusChangeListener { focusChange ->
-        when (focusChange) {
-            AudioManager.AUDIOFOCUS_LOSS,
-            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT,
-            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
-                if (currentPlaying) dispatchMediaAction("pause")
             }
         }
     }
@@ -66,7 +52,6 @@ class SonoraService : Service() {
         instance = this
         createChannel()
         initMediaSession()
-        audioManager = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
         registerNoisyReceiver()
         val notification = buildNotification()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -91,7 +76,6 @@ class SonoraService : Service() {
         isRunning = false
         instance = null
         unregisterNoisyReceiver()
-        abandonAudioFocus()
         try {
             mediaSession.isActive = false
             mediaSession.release()
@@ -132,10 +116,7 @@ class SonoraService : Service() {
     ) {
         currentTitle = title.ifBlank { "Sonora" }
         currentArtist = artist.ifBlank { "Sonora" }
-        val wasPlaying = currentPlaying
         currentPlaying = playing
-        if (playing && !wasPlaying) requestAudioFocus()
-        else if (!playing && wasPlaying) abandonAudioFocus()
         currentDurationMs = durationMs.coerceAtLeast(0L)
         currentPositionMs = positionMs.coerceAtLeast(0L)
 
@@ -260,47 +241,6 @@ class SonoraService : Service() {
         } catch (_: Exception) {
         } finally {
             noisyReceiverRegistered = false
-        }
-    }
-
-    private fun requestAudioFocus() {
-        val am = audioManager ?: return
-        try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                val req = audioFocusRequest ?: AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
-                    .setAudioAttributes(
-                        AudioAttributes.Builder()
-                            .setUsage(AudioAttributes.USAGE_MEDIA)
-                            .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
-                            .build()
-                    )
-                    .setOnAudioFocusChangeListener(audioFocusChangeListener)
-                    .build()
-                    .also { audioFocusRequest = it }
-                am.requestAudioFocus(req)
-            } else {
-                @Suppress("DEPRECATION")
-                am.requestAudioFocus(
-                    audioFocusChangeListener,
-                    AudioManager.STREAM_MUSIC,
-                    AudioManager.AUDIOFOCUS_GAIN
-                )
-            }
-        } catch (e: Exception) {
-            Log.w(TAG, "AudioFocus request failed", e)
-        }
-    }
-
-    private fun abandonAudioFocus() {
-        val am = audioManager ?: return
-        try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                audioFocusRequest?.let { am.abandonAudioFocusRequest(it) }
-            } else {
-                @Suppress("DEPRECATION")
-                am.abandonAudioFocus(audioFocusChangeListener)
-            }
-        } catch (_: Exception) {
         }
     }
 

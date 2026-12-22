@@ -19,6 +19,7 @@ Cada error encontrado va aquí, con su solución. Reglas en [LEY-DOCUMENTACION.m
 | ERR-011 | Cancelación contada como fallo | 2026-12-22 | Resuelto | CASO-002 |
 | ERR-012 | Canciones repetidas al importar | 2026-12-22 | Resuelto | CASO-002 |
 | ERR-013 | Versiones desalineadas | 2026-12-22 | Resuelto | CASO-002 |
+| ERR-014 | En Android APK la canción se pausa sola al pulsar Play | 2026-12-22 | Resuelto | — |
 
 ---
 
@@ -164,3 +165,13 @@ Cada error encontrado va aquí, con su solución. Reglas en [LEY-DOCUMENTACION.m
 - **Solución:** Todas las versiones quedaron alineadas en `1.0.3` y `tools/bump_version.py` ahora incluye `android/app/src/main/assets/www/js/config.js` y el modo `--check` para detectar cualquier desajuste automáticamente. Verificado con `python tools/bump_version.py --check`.
 - **Cómo comprobarlo:** Detectar una discrepancia intencionada en copia aislada y comprobar después una entrega de prueba sin publicarla.
 - **Relacionados:** CASO-002 · [Auditoría, punto 15](auditorias/AUDITORIA-SONORA-2026-12-22.md).
+
+## ERR-014 — En Android APK la canción se pausa sola al pulsar Play
+
+- **Fecha:** 2026-12-22
+- **Estado:** Resuelto
+- **Dónde:** `android/app/src/main/java/app/sonora/android/SonoraService.kt` (`requestAudioFocus`)
+- **Síntoma:** Al reproducir una canción en el APK (`v1.0.4`/`v1.0.5`), la pista se ponía en pausa sola al instante; volver a pulsar Play repetía el mismo bucle de pausa.
+- **Causa:** `WebView` ya solicita foco de audio nativamente al reproducir `<audio>`. Al pedir también `requestAudioFocus()` desde `SonoraService.updateMediaState()`, el servicio le robaba el foco al `WebView` y provocaba la pausa inmediata.
+- **Solución:** Se retiró `requestAudioFocus()` / `audioFocusChangeListener` de `SonoraService.kt`, dejando que `WebView` gestione el foco de audio de forma nativa y conservando `ACTION_AUDIO_BECOMING_NOISY` (pausa automática al desconectar audífonos/Bluetooth sin competir con `WebView`).
+- **Cómo comprobarlo:** Instalar `v1.0.6` en Android, reproducir una canción y verificar que continúa sonando sin pausarse sola.

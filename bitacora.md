@@ -188,6 +188,15 @@
 **Casos y errores:** ninguno nuevo.
 **Verificación:** `python tools/bump_version.py --check`, compilación local `:app:assembleRelease` (`Sonora-v1.0.5.apk`), publicación de Release `v1.0.5` y `npm run docs:check`. *No verificado:* prueba visual final en tu teléfono físico tras actualizar.
 
+## 2026-12-22 — Corrección de pausa inmediata en Android (`ERR-014`) y Release `v1.0.6`
+
+**Contexto:** en el APK (`v1.0.4`/`v1.0.5`), al darle Play a una canción se pausaba sola inmediatamente en bucle.
+**Cambios:**
+- [SonoraService.kt](android/app/src/main/java/app/sonora/android/SonoraService.kt): eliminado `requestAudioFocus()` / `audioFocusChangeListener` que competía con el foco de audio nativo de `WebView`, manteniendo `ACTION_AUDIO_BECOMING_NOISY` para pausar al desconectar audífonos.
+- Registrado y cerrado `ERR-014` en [docs/ERRORES.md](docs/ERRORES.md), subida de versión a **`1.0.6`** (`versionCode=7`) y alineación documental.
+**Casos y errores:** ERR-014 resuelto.
+**Verificación:** `python tools/bump_version.py --check`, compilación local `:app:assembleRelease` (`Sonora-v1.0.6.apk`), publicación de Release `v1.0.6` y `npm run docs:check`. *No verificado:* reproducción física en tu teléfono tras instalar `v1.0.6`.
+
 ## 2026-12-22 — Velocidad de inicio y protección del sonido
 
 **Contexto:** conservar las pruebas de reproducción y definir cómo evaluar mejoras sin degradar el audio ni la respuesta del sistema.
