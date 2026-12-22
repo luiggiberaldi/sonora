@@ -370,3 +370,15 @@
 - Assets web sincronizados en `android/app/src/main/assets/www/`.
 **Casos y errores:** ninguno nuevo.
 **Verificación:** `node --check` en los 4 módulos JS, `npm test` (19/19 en verde) y `npm run docs:check`. Prueba en Android físico y compilación de nuevo APK pendientes.
+
+
+## 2026-12-22 — Hotfix v1.0.15: audio Android anti-403, descargas persistentes al actualizar e importación de stickers WhatsApp
+
+**Contexto:** en Android `v1.0.14` se reportó bloqueo de reproducción (`No se pudo reproducir esta canción`), pérdida de descargas offline al actualizar el APK y fallo al importar stickers `.webp` desde la carpeta de WhatsApp.
+**Cambios:**
+- Audio Android ([LocalSonoraServer.kt](android/app/src/main/java/app/sonora/android/LocalSonoraServer.kt)): bajada la concurrencia de bloques de `4` a `2` (`768 KB`), añadido respaldo automático a `?range=start-end` y refresco de URL de stream si `googlevideo.com` responde `HTTP 403`. Verificado con `SpeedBenchTest` (`2959 KB` en `1.36 s` -> `2164 KB/s`, 0 errores).
+- Descargas persistentes ([js/offline.js](js/offline.js)): respaldo automático en `IndexedDB` (`sonora-offline-db-v1`) + `navigator.storage.persist()` para que las canciones descargadas se recuperen automáticamente si Android limpia la Cache API al instalar una actualización del APK.
+- Stickers WhatsApp ([js/chat.js](js/chat.js), [js/overlays.js](js/overlays.js)): aceptación por extensión (`.webp`, `.png`, `.jpg`, `.gif`) cuando Android entrega `file.type` vacío, aumento del límite de `48` a `200` stickers y avisos claros al importar lotes grandes.
+- Versión alineada a `1.0.15` (`package.json`, `js/config.js`, `server/app.py`, `android/app/build.gradle.kts`, `instalador-windows.iss`, `sw.js`).
+**Casos y errores:** ninguno nuevo.
+**Verificación:** `SpeedBenchTest` (`BUILD SUCCESSFUL`, `2164 KB/s`), `npm test` (19/19 en verde) y `npm run docs:check`.

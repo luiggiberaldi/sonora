@@ -7,6 +7,117 @@ import { emit } from "./bus.js";
 
 export const OFFLINE_CACHE_NAME = "sonora-offline-audio-v1";
 export const OFFLINE_ART_CACHE_NAME = "sonora-offline-art-v1";
+const OFFLINE_IDB_NAME = "sonora-offline-db-v1";
+const OFFLINE_IDB_STORE = "audio";
+
+let idbPromise = null;
+let storagePersistRequested = false;
+
+function requestPersistentStorageOnce() {
+  if (storagePersistRequested) return;
+  storagePersistRequested = true;
+  try {
+    navigator?.storage?.persist?.().catch?.(() => {});
+  } catch {
+    /* noop */
+  }
+}
+
+function openOfflineIdb() {
+  if (typeof indexedDB === "undefined") return Promise.resolve(null);
+  if (idbPromise) return idbPromise;
+  idbPromise = new Promise((resolve) => {
+    try {
+      const req = indexedDB.open(OFFLINE_IDB_NAME, 1);
+      req.onupgradeneeded = () => {
+        const db = req.result;
+        if (!db.objectStoreNames.contains(OFFLINE_IDB_STORE)) {
+          db.createObjectStore(OFFLINE_IDB_STORE, { keyPath: "uid" });
+        }
+      };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => resolve(null);
+    } catch {
+      resolve(null);
+    }
+  });
+  return idbPromise;
+}
+
+async function idbPutAudio(uid, blob, mime) {
+  const db = await openOfflineIdb();
+  if (!db) return false;
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(OFFLINE_IDB_STORE, "readwrite");
+      tx.objectStore(OFFLINE_IDB_STORE).put({ uid, blob, mime, savedAt: Date.now() });
+      tx.oncomplete = () => resolve(true);
+      tx.onerror = () => resolve(false);
+    } catch {
+      resolve(false);
+    }
+  });
+}
+
+async function idbGetAudio(uid) {
+  const db = await openOfflineIdb();
+  if (!db) return null;
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(OFFLINE_IDB_STORE, "readonly");
+      const req = tx.objectStore(OFFLINE_IDB_STORE).get(uid);
+      req.onsuccess = () => resolve(req.result || null);
+      req.onerror = () => resolve(null);
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
+async function idbHasKeySet() {
+  const db = await openOfflineIdb();
+  if (!db) return null;
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(OFFLINE_IDB_STORE, "readonly");
+      const req = tx.objectStore(OFFLINE_IDB_STORE).getAllKeys();
+      req.onsuccess = () => resolve(new Set(Array.isArray(req.result) ? req.result : []));
+      req.onerror = () => resolve(null);
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
+async function idbDeleteAudio(uid) {
+  const db = await openOfflineIdb();
+  if (!db) return;
+  await new Promise((resolve) => {
+    try {
+      const tx = db.transaction(OFFLINE_IDB_STORE, "readwrite");
+      tx.objectStore(OFFLINE_IDB_STORE).delete(uid);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+    } catch {
+      resolve();
+    }
+  });
+}
+
+async function idbClearAllAudio() {
+  const db = await openOfflineIdb();
+  if (!db) return;
+  await new Promise((resolve) => {
+    try {
+      const tx = db.transaction(OFFLINE_IDB_STORE, "readwrite");
+      tx.objectStore(OFFLINE_IDB_STORE).clear();
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+    } catch {
+      resolve();
+    }
+  });
+}
 
 // Descargas activas en curso: uid -> { uid, track, loadedBytes, totalBytes, speedBps, percent, phase, startedAt, controller }
 const activeDownloads = new Map();
@@ -340,8 +451,12 @@ export async function downloadTrackOffline(track) {
       },
     });
     await cache.put(cacheUrlFor(track.uid), cacheResponse);
+    // Respaldo persistente en IndexedDB (Android conserva IndexedDB al actualizar el APK).
+    requestPersistentStorageOnce();
+    await idbPutAudio(track.uid, blob, mime);
     if (myEpoch !== offlineResetEpoch || controller.signal.aborted) {
       await cache.delete(cacheUrlFor(track.uid)).catch(() => {});
+      await idbDeleteAudio(track.uid).catch(() => {});
       return { ok: false, reason: "cancelled", message: "Descarga cancelada." };
     }
 
@@ -395,6 +510,7 @@ export async function removeOfflineTrack(uid) {
       /* noop */
     }
   }
+  await idbDeleteAudio(uid).catch(() => {});
   emit("offlinechange", { uid, removed: true });
   return existed;
 }
@@ -420,6 +536,7 @@ export async function clearAllOffline() {
       /* noop */
     }
   }
+  await idbClearAllAudio().catch(() => {});
   emit("offlineprogress", { cleared: true });
   emit("offlinechange", { cleared: true });
 }
@@ -460,16 +577,33 @@ export async function getOfflineObjectUrl(uid) {
   try {
     const cache = await caches.open(OFFLINE_CACHE_NAME);
     const match = await cache.match(cacheUrlFor(uid));
-    if (!match) {
-      // El navegador podó la caché: sincronizamos los metadatos.
-      state.offline.delete(uid);
-      saveOfflineMeta();
-      emit("offlinechange", { uid, evicted: true });
-      return "";
+    if (match) {
+      const blob = await match.blob();
+      if (blob && blob.size >= 1024) return URL.createObjectURL(blob);
     }
-    const blob = await match.blob();
-    if (!blob || blob.size < 1024) return "";
-    return URL.createObjectURL(blob);
+    // Si Android limpió Cache API tras actualizar el APK, recuperamos desde IndexedDB persistente.
+    const backup = await idbGetAudio(uid);
+    if (backup?.blob && backup.blob.size >= 1024) {
+      try {
+        await cache.put(
+          cacheUrlFor(uid),
+          new Response(backup.blob, {
+            status: 200,
+            headers: {
+              "Content-Type": backup.mime || backup.blob.type || "audio/mp4",
+              "Content-Length": String(backup.blob.size),
+            },
+          })
+        );
+      } catch {
+        /* noop */
+      }
+      return URL.createObjectURL(backup.blob);
+    }
+    state.offline.delete(uid);
+    saveOfflineMeta();
+    emit("offlinechange", { uid, evicted: true });
+    return "";
   } catch {
     return "";
   }
@@ -520,13 +654,17 @@ export async function repairMissingOfflineDurations() {
  */
 export async function verifyOfflineCacheIntegrity() {
   if (!isOfflineSupported() || !state.offline.size) return 0;
+  requestPersistentStorageOnce();
   try {
     const cache = await caches.open(OFFLINE_CACHE_NAME);
     const keys = await cache.keys();
     const presentUrls = new Set(keys.map((req) => req.url));
+    const idbKeys = await idbHasKeySet();
     let removed = 0;
     for (const uid of [...state.offline.keys()]) {
-      if (!presentUrls.has(cacheUrlFor(uid))) {
+      const inCache = presentUrls.has(cacheUrlFor(uid));
+      const inIdb = Boolean(idbKeys && idbKeys.has(uid));
+      if (!inCache && !inIdb) {
         state.offline.delete(uid);
         removed += 1;
       }

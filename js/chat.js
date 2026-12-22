@@ -4,7 +4,7 @@
 const MUTE_KEY = "sonora:v1:chat_muted";
 const DB_NAME = "sonora-chat-stickers";
 const STORE_NAME = "stickers";
-const MAX_CUSTOM_STICKERS = 48;
+export const MAX_CUSTOM_STICKERS = 200;
 const STICKER_DIM = 220;
 const MAX_DATAURL_CHARS = 70000;
 
@@ -383,8 +383,17 @@ function loadImageFromFile(file) {
   });
 }
 
+function isSupportedStickerFile(file) {
+  if (!file) return false;
+  const type = String(file.type || "").toLowerCase();
+  if (/^image\/(webp|png|jpeg|jpg|gif)$/i.test(type)) return true;
+  // En Android (MIUI/Xiaomi y varios gestores), los .webp de WhatsApp suelen llegar con type="" o octet-stream.
+  const name = String(file.name || "").toLowerCase();
+  return /\.(webp|png|jpe?g|gif)$/i.test(name);
+}
+
 export async function compressStickerFile(file) {
-  if (!file || !/^image\/(webp|png|jpeg|gif)$/i.test(file.type || "")) {
+  if (!isSupportedStickerFile(file)) {
     throw new Error("Solo se admiten imágenes WebP, PNG, JPG o GIF.");
   }
   const img = await loadImageFromFile(file);
@@ -427,8 +436,8 @@ export async function compressStickerFile(file) {
 }
 
 export async function importStickerFiles(fileList) {
-  const files = Array.from(fileList || []).filter((f) => f && /^image\//i.test(f.type || ""));
-  if (!files.length) return { imported: [], errors: 0 };
+  const files = Array.from(fileList || []).filter(isSupportedStickerFile);
+  if (!files.length) return { imported: [], errors: 0, totalSelected: (fileList || []).length };
 
   const existing = await listCustomStickers();
   const availableSlots = Math.max(0, MAX_CUSTOM_STICKERS - existing.length);
@@ -437,18 +446,19 @@ export async function importStickerFiles(fileList) {
   let errors = 0;
 
   if (!toProcess.length) {
-    return { imported: [], errors: 0, limitReached: true };
+    return { imported: [], errors: 0, limitReached: true, totalSelected: files.length };
   }
 
   const db = await openStickerDb();
-  for (const file of toProcess) {
+  for (let i = 0; i < toProcess.length; i += 1) {
+    const file = toProcess[i];
     try {
       const dataUrl = await compressStickerFile(file);
       const item = {
-        id: `st_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`,
+        id: `st_${Date.now().toString(36)}_${i.toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
         dataUrl,
         name: String(file.name || "Sticker").slice(0, 40),
-        createdAt: Date.now(),
+        createdAt: Date.now() + i,
       };
       await new Promise((resolve, reject) => {
         const tx = db.transaction(STORE_NAME, "readwrite");
@@ -460,6 +470,14 @@ export async function importStickerFiles(fileList) {
     } catch {
       errors += 1;
     }
+    if ((i + 1) % 8 === 0) {
+      await new Promise((r) => setTimeout(r, 12));
+    }
   }
-  return { imported, errors, limitReached: files.length > availableSlots };
+  return {
+    imported,
+    errors,
+    limitReached: files.length > availableSlots,
+    totalSelected: files.length,
+  };
 }

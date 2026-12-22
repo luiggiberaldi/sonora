@@ -2770,7 +2770,12 @@ async function refreshCustomStickersUI() {
 }
 
 async function handleStickerImport(files, { sendFirst = false } = {}) {
-  toast("Procesando stickers…", "info", 1500);
+  const total = files?.length || 0;
+  if (!total) {
+    toast("No se recibieron archivos. En Android, elige lotes de hasta 40–50 stickers a la vez.", "info", 3600);
+    return;
+  }
+  toast(total > 20 ? `Importando ${Math.min(total, 200)} stickers…` : "Procesando stickers…", "info", 2200);
   const res = await importStickerFiles(files);
   await refreshCustomStickersUI();
   if (res.imported.length) {
@@ -2780,16 +2785,19 @@ async function handleStickerImport(files, { sendFirst = false } = {}) {
       toast("Sticker pegado, enviado y guardado en Mis stickers", "success", 2400);
     } else {
       const count = res.imported.length;
+      const suffix = res.limitReached ? " (límite máximo de 200 alcanzado)" : "";
       toast(
-        count === 1 ? "1 sticker guardado en Mis stickers" : `${count} stickers guardados en Mis stickers`,
+        (count === 1 ? "1 sticker guardado en Mis stickers" : `${count} stickers guardados en Mis stickers`) + suffix,
         "success",
-        2400
+        3000
       );
     }
   } else if (res.limitReached) {
-    toast("Llegaste al límite de 48 stickers guardados. Quita alguno para añadir más.", "info", 3200);
+    toast("Llegaste al límite de 200 stickers guardados. Quita alguno para añadir más.", "info", 3200);
   } else if (res.errors) {
     toast("No se pudo importar la imagen. Usa archivos WebP, PNG, JPG o GIF.", "error", 3000);
+  } else {
+    toast("No se detectaron imágenes compatibles (.webp, .png, .jpg o .gif).", "info", 3000);
   }
 }
 

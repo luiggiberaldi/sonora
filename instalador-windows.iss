@@ -1,6 +1,6 @@
 ; Instalador oficial de Sonora para Windows (Inno Setup 6)
 #define MyAppName "Sonora"
-#define MyAppVersion "1.0.14"
+#define MyAppVersion "1.0.15"
 #define MyAppPublisher "Sonora"
 #define MyAppURL "https://github.com/luiggiberaldi/sonora"
 #define MyAppExeName "Sonora.exe"

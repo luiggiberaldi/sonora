@@ -378,7 +378,9 @@ class LocalSonoraServer(
 
             val inputStream: InputStream = if (nextStart <= finalEnd && totalSize > 0) {
                 ParallelRangeInputStream(
-                    url = resolved.url,
+                    source = source,
+                    id = id,
+                    initialUrl = resolved.url,
                     firstChunk = firstBytes,
                     nextOffset = nextStart,
                     endOffset = finalEnd
@@ -485,11 +487,15 @@ class LocalSonoraServer(
     }
 
     private class ParallelRangeInputStream(
-        private val url: String,
+        private val source: String,
+        private val id: String,
+        initialUrl: String,
         firstChunk: ByteArray,
         private var nextOffset: Long,
         private val endOffset: Long
     ) : InputStream() {
+        @Volatile
+        private var activeUrl: String = initialUrl
         private var currentBuf: ByteArray? = firstChunk
         private var currentPos: Int = 0
         private val pending = ArrayDeque<Future<ByteArray>>()
@@ -509,22 +515,54 @@ class LocalSonoraServer(
             }
         }
 
+        private fun fetchRangeOnce(targetUrl: String, start: Long, end: Long, useQueryRange: Boolean): Pair<Int, ByteArray?> {
+            val req = if (useQueryRange) {
+                val sep = if (targetUrl.contains("?")) "&" else "?"
+                Request.Builder()
+                    .url("${targetUrl}${sep}range=$start-$end")
+                    .header("User-Agent", NewPipeDownloader.USER_AGENT)
+                    .header("Accept-Encoding", "identity")
+                    .build()
+            } else {
+                Request.Builder()
+                    .url(targetUrl)
+                    .header("User-Agent", NewPipeDownloader.USER_AGENT)
+                    .header("Accept-Encoding", "identity")
+                    .header("Range", "bytes=$start-$end")
+                    .build()
+            }
+            SonoraExtractor.downloader.streamClient.newCall(req).execute().use { resp ->
+                if (resp.isSuccessful || resp.code == 206) {
+                    return resp.code to (resp.body?.bytes() ?: ByteArray(0))
+                }
+                return resp.code to null
+            }
+        }
+
         private fun fetchChunk(start: Long, end: Long): ByteArray {
             var lastErr: Exception? = null
-            for (attempt in 0 until 2) {
+            // Estrategia anti-403 de googlevideo.com:
+            // 1) Range header en URL activa
+            // 2) Query ?range=start-end (formato nativo de YouTube) si dio 403/401/410
+            // 3) Refrescar URL del stream desde NewPipeExtractor y reintentar
+            for (attempt in 0 until 3) {
                 if (closed) return ByteArray(0)
                 try {
-                    val req = Request.Builder()
-                        .url(url)
-                        .header("User-Agent", NewPipeDownloader.USER_AGENT)
-                        .header("Accept-Encoding", "identity")
-                        .header("Range", "bytes=$start-$end")
-                        .build()
-                    SonoraExtractor.downloader.streamClient.newCall(req).execute().use { resp ->
-                        if (resp.isSuccessful || resp.code == 206) {
-                            return resp.body?.bytes() ?: ByteArray(0)
+                    val urlNow = activeUrl
+                    val useQuery = attempt == 1
+                    val (code, bytes) = fetchRangeOnce(urlNow, start, end, useQueryRange = useQuery)
+                    if (bytes != null) return bytes
+                    lastErr = IOException("Chunk HTTP $code ($start-$end)")
+                    if (code in listOf(401, 403, 410) && attempt == 1) {
+                        try {
+                            SonoraExtractor.invalidateStream(source, id)
+                            val fresh = SonoraExtractor.resolveAudioStreams(source, id, forceRefresh = true)
+                            if (fresh.isNotEmpty()) {
+                                activeUrl = fresh.first().url
+                            }
+                        } catch (re: Exception) {
+                            Log.w(TAG, "Stream URL refresh failed during chunk ($source:$id): ${re.message}")
                         }
-                        lastErr = IOException("Chunk HTTP ${resp.code} ($start-$end)")
                     }
                 } catch (e: Exception) {
                     lastErr = e
@@ -580,8 +618,8 @@ class LocalSonoraServer(
     companion object {
         private const val TAG = "LocalSonoraServer"
         const val PORT = 8787
-        private const val CHUNK_SIZE = 512L * 1024L
-        private const val PARALLEL_CHUNKS = 4
+        private const val CHUNK_SIZE = 768L * 1024L
+        private const val PARALLEL_CHUNKS = 2
         private const val BACKUP_TTL_MS = 10 * 60 * 1000L
         private val BACKUP_TOKEN_RE = Regex("^[A-Za-z0-9_-]{4,24}$")
         private val backupStore = ConcurrentHashMap<String, Pair<Long, String>>()
