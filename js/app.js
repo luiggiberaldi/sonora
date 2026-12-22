@@ -876,6 +876,8 @@ async function handleNativeAction(payload) {
       navigateTo("library");
     } else if (target === "sync") {
       openSyncDialog();
+    } else if (target === "chat") {
+      openSyncDialog({ tab: "chat" });
     }
     return;
   }

@@ -926,10 +926,10 @@
           <!-- Pestaña 2: Sonora Chat -->
           <div id="syncTabChat" class="sync-tab-panel sc-panel" role="tabpanel" aria-labelledby="syncTabBtnChat" hidden>
             <div class="sc-toolbar">
-              <span class="sc-ephemeral-note">Chat efímero · se borra al cerrar la sala</span>
+              <span class="sc-ephemeral-note" title="Chat efímero: los mensajes se borran al cerrar la sala">Chat temporal · solo esta sala</span>
               <div class="sc-toolbar-actions">
                 <button class="btn btn-ghost btn-xs" type="button" id="syncChatNotifBtn" title="Activar notificaciones del sistema">
-                  <span data-icon="bell"></span> <span id="syncChatNotifLabel">Notificaciones</span>
+                  <span data-icon="bell"></span> <span id="syncChatNotifLabel">Avisos</span>
                 </button>
                 <button class="icon-btn sc-icon-btn" type="button" id="syncChatMuteBtn" aria-label="Silenciar alertas del chat" title="Silenciar alertas del chat">
                   <span data-icon="volume" id="syncChatMuteIcon"></span>
@@ -1002,8 +1002,8 @@
       <span class="sc-fab-preview-text" id="syncChatFabPreviewText"></span>
     </button>
     <button class="sc-fab" id="syncChatFab" type="button" aria-label="Abrir Sonora Chat" title="Sonora Chat en vivo">
-      <span class="sc-fab-dot" aria-hidden="true"></span>
-      <span class="sc-fab-icon" data-icon="chat"></span>
+      <span class="sc-fab-icon" data-icon="chatFilled"></span>
+      <span class="sc-fab-label">Chat</span>
       <span class="sc-fab-badge" id="syncChatFabBadge" hidden>0</span>
     </button>
   </div>

@@ -39,7 +39,14 @@ const DEVICE_NAME_CUSTOM_KEY = "sonora:v1:sync_device_name_custom";
 const ICE_SERVERS = [
   { urls: "stun:stun.l.google.com:19302" },
   { urls: "stun:stun1.l.google.com:19302" },
+  { urls: "stun:stun2.l.google.com:19302" },
+  { urls: "stun:stun3.l.google.com:19302" },
+  { urls: "stun:stun.cloudflare.com:3478" },
 ];
+
+const HOST_DISCONNECT_GRACE_MS = 9000;
+const GUEST_MAX_RECONNECT_ATTEMPTS = 3;
+const RTC_CONFIG = { iceServers: ICE_SERVERS, iceCandidatePoolSize: 4 };
 
 const DEADBAND_MS = 35;
 const HARD_SEEK_MS = 460;
@@ -311,6 +318,8 @@ let pingTimer = null;
 let driftTimer = null;
 let hostHeartbeatTimer = null;
 let hostReconnectTimer = null;
+let guestReconnectTimer = null;
+let guestReconnectAttempts = 0;
 let startWaitTimer = null;
 let connectTimeout = null;
 let latestRoomSnapshot = null;
@@ -608,7 +617,7 @@ async function acceptGuestOffer(remoteId, payload) {
   // Limpia conexión previa si el mismo peer reintenta
   closePeerEntry(remoteId);
 
-  const pc = new RTCPeerConnection({ iceServers: ICE_SERVERS });
+  const pc = new RTCPeerConnection(RTC_CONFIG);
   const connectionId = payload.connectionId || `dc_${randomToken(8)}`;
   const isFull = connections.size >= MAX_ROOM_DEVICES - 1;
 
@@ -622,12 +631,14 @@ async function acceptGuestOffer(remoteId, payload) {
     rejectedFull: isFull,
     remoteDescReady: false,
     pendingCandidates: [],
+    disconnectTimer: null,
   };
   if (!isFull) {
     connections.set(remoteId, entry);
   }
 
   pc.onicecandidate = (ev) => {
+    if (!isFull && connections.get(remoteId) !== entry) return;
     if (ev.candidate) {
       sendSignal({
         type: "CANDIDATE",
@@ -638,6 +649,7 @@ async function acceptGuestOffer(remoteId, payload) {
   };
 
   pc.ondatachannel = (ev) => {
+    if (!isFull && connections.get(remoteId) !== entry) return;
     const dc = ev.channel;
     entry.dc = dc;
     dc.onopen = () => {
@@ -657,6 +669,9 @@ async function acceptGuestOffer(remoteId, payload) {
         }, 250);
         return;
       }
+      if (connections.get(remoteId) !== entry) return;
+      clearTimeout(entry.disconnectTimer);
+      entry.disconnectTimer = null;
       refreshHostPeersList();
       broadcastPeerList();
       sendSnapshotTo(entry, buildRoomSnapshot("welcome"));
@@ -664,17 +679,40 @@ async function acceptGuestOffer(remoteId, payload) {
       notifySyncUI();
     };
     dc.onmessage = (msgEv) => {
-      if (entry.rejectedFull) return;
+      if (entry.rejectedFull || connections.get(remoteId) !== entry) return;
       handleHostDataMessage(entry, msgEv.data);
     };
     dc.onclose = () => {
-      if (!entry.rejectedFull) handleGuestLeft(remoteId);
+      if (!entry.rejectedFull && connections.get(remoteId) === entry) {
+        handleGuestLeft(remoteId);
+      }
     };
   };
 
   pc.onconnectionstatechange = () => {
-    if (["disconnected", "failed", "closed"].includes(pc.connectionState)) {
-      if (!entry.rejectedFull) handleGuestLeft(remoteId);
+    if (entry.rejectedFull || connections.get(remoteId) !== entry) return;
+    const st = pc.connectionState;
+    if (st === "connected") {
+      clearTimeout(entry.disconnectTimer);
+      entry.disconnectTimer = null;
+      return;
+    }
+    if (st === "disconnected") {
+      // Estado transitorio en WebRTC (microcorte de Wi-Fi o móvil bloqueado): damos margen de recuperación.
+      if (!entry.disconnectTimer) {
+        entry.disconnectTimer = setTimeout(() => {
+          entry.disconnectTimer = null;
+          if (connections.get(remoteId) === entry && pc.connectionState !== "connected") {
+            handleGuestLeft(remoteId);
+          }
+        }, HOST_DISCONNECT_GRACE_MS);
+      }
+      return;
+    }
+    if (st === "failed" || st === "closed") {
+      clearTimeout(entry.disconnectTimer);
+      entry.disconnectTimer = null;
+      handleGuestLeft(remoteId);
     }
   };
 
@@ -710,13 +748,25 @@ function closePeerEntry(remoteId) {
   const entry = connections.get(remoteId);
   if (!entry) return;
   connections.delete(remoteId);
+  clearTimeout(entry.disconnectTimer);
+  entry.disconnectTimer = null;
   try {
-    entry.dc?.close();
+    if (entry.dc) {
+      entry.dc.onopen = null;
+      entry.dc.onmessage = null;
+      entry.dc.onclose = null;
+      entry.dc.close();
+    }
   } catch {
     /* noop */
   }
   try {
-    entry.pc?.close();
+    if (entry.pc) {
+      entry.pc.onicecandidate = null;
+      entry.pc.ondatachannel = null;
+      entry.pc.onconnectionstatechange = null;
+      entry.pc.close();
+    }
   } catch {
     /* noop */
   }
@@ -1289,14 +1339,17 @@ export async function createRoom({ fixedCode = "", preserveChat = null, djOnly =
   return { ok: false, error: syncState.error };
 }
 
-export async function joinRoom(rawCode, { preserveChat = null, silent = false, retryOnFail = 0 } = {}) {
+export async function joinRoom(rawCode, { preserveChat = null, silent = false, retryOnFail = 0, isReconnect = false } = {}) {
   const code = normalizeRoomCode(rawCode);
   if (code.length !== 6) {
     toast("Escribe el código completo de 6 letras/números.", "error", 2800);
     return { ok: false, error: "Código incompleto" };
   }
 
-  leaveRoom({ silent: true, preserveHandoffFlag: retryOnFail > 0 || Boolean(preserveChat) });
+  if (!isReconnect) {
+    guestReconnectAttempts = 0;
+  }
+  leaveRoom({ silent: true, preserveHandoffFlag: retryOnFail > 0 || Boolean(preserveChat) || isReconnect });
   syncState.status = "connecting";
   syncState.role = "guest";
   syncState.code = code;
@@ -1317,7 +1370,7 @@ export async function joinRoom(rawCode, { preserveChat = null, silent = false, r
   } catch (err) {
     if (retryOnFail > 0) {
       handoffTimer = setTimeout(() => {
-        joinRoom(code, { preserveChat, silent, retryOnFail: retryOnFail - 1 });
+        joinRoom(code, { preserveChat, silent, retryOnFail: retryOnFail - 1, isReconnect });
       }, 1200);
       return { ok: false, retrying: true };
     }
@@ -1326,23 +1379,29 @@ export async function joinRoom(rawCode, { preserveChat = null, silent = false, r
     return { ok: false, error: syncState.error };
   }
 
-  const pc = new RTCPeerConnection({ iceServers: ICE_SERVERS });
+  const pc = new RTCPeerConnection(RTC_CONFIG);
   const connectionId = `dc_${randomToken(8)}`;
   const dc = pc.createDataChannel("sonora-sync", { ordered: true });
   hostConn = { pc, dc, connectionId, remoteDescReady: false, pendingCandidates: [] };
 
   connectTimeout = setTimeout(() => {
+    if (hostConn?.pc !== pc) return;
     if (syncState.status === "connecting") {
       if (retryOnFail > 0) {
-        joinRoom(code, { preserveChat, silent, retryOnFail: retryOnFail - 1 });
+        joinRoom(code, { preserveChat, silent, retryOnFail: retryOnFail - 1, isReconnect });
       } else {
         handoffInProgress = false;
-        failRoom("La sala no respondió. Verifica que el código esté activo en el otro dispositivo.");
+        failRoom(
+          isReconnect
+            ? "Se perdió la conexión con el anfitrión de la sala."
+            : "La sala no respondió. Verifica que el código esté activo en el otro dispositivo."
+        );
       }
     }
-  }, retryOnFail > 0 ? 4500 : 12000);
+  }, retryOnFail > 0 ? 5000 : 12000);
 
   pc.onicecandidate = (ev) => {
+    if (hostConn?.pc !== pc) return;
     if (ev.candidate) {
       sendSignal({
         type: "CANDIDATE",
@@ -1353,8 +1412,12 @@ export async function joinRoom(rawCode, { preserveChat = null, silent = false, r
   };
 
   dc.onopen = () => {
+    if (hostConn?.pc !== pc) return;
     clearTimeout(connectTimeout);
     connectTimeout = null;
+    clearTimeout(guestReconnectTimer);
+    guestReconnectTimer = null;
+    guestReconnectAttempts = 0;
     handoffInProgress = false;
     syncState.status = "open";
     syncState.error = "";
@@ -1362,23 +1425,53 @@ export async function joinRoom(rawCode, { preserveChat = null, silent = false, r
     sendToHost({ t: "hello", name: syncState.deviceName || defaultDeviceName() });
     startGuestTimers();
     notifySyncUI();
-    if (!silent) toast(`Conectado a la sala ${formatRoomCode(code)}`, "success", 2800);
+    if (!silent) {
+      toast(
+        isReconnect
+          ? `Conexión recuperada en la sala ${formatRoomCode(code)}`
+          : `Conectado a la sala ${formatRoomCode(code)}`,
+        "success",
+        2800
+      );
+    }
   };
 
-  dc.onmessage = (ev) => handleGuestDataMessage(ev.data);
+  dc.onmessage = (ev) => {
+    if (hostConn?.pc !== pc) return;
+    handleGuestDataMessage(ev.data);
+  };
 
   dc.onclose = () => {
+    if (hostConn?.pc !== pc) return;
     if (handoffInProgress) return;
     if (syncState.status === "open") {
-      toast("La sala se cerró o se perdió la conexión.", "info", 3200);
-      leaveRoom({ silent: true });
+      attemptGuestReconnect();
     }
   };
 
   pc.onconnectionstatechange = () => {
+    if (hostConn?.pc !== pc) return;
     if (handoffInProgress) return;
-    if (["failed", "closed"].includes(pc.connectionState) && syncState.status !== "idle") {
-      failRoom("Se perdió la conexión con el anfitrión de la sala.");
+    const st = pc.connectionState;
+    if (st === "connected") {
+      clearTimeout(guestReconnectTimer);
+      guestReconnectTimer = null;
+      return;
+    }
+    if (st === "failed" || st === "closed") {
+      if (syncState.status === "open") {
+        attemptGuestReconnect();
+      } else if (syncState.status === "connecting") {
+        if (retryOnFail > 0) {
+          joinRoom(code, { preserveChat, silent, retryOnFail: retryOnFail - 1, isReconnect });
+        } else {
+          failRoom(
+            isReconnect
+              ? "Se perdió la conexión con el anfitrión de la sala."
+              : "No se pudo enlazar con la sala (red o firewall restrictivo). Prueba en el mismo Wi-Fi o intenta de nuevo."
+          );
+        }
+      }
     }
   };
 
@@ -1403,6 +1496,33 @@ export async function joinRoom(rawCode, { preserveChat = null, silent = false, r
     failRoom("No se pudo iniciar la conexión con la sala.");
     return { ok: false, error: syncState.error };
   }
+}
+
+function attemptGuestReconnect() {
+  if (handoffInProgress || guestReconnectTimer) return;
+  if (syncState.role !== "guest" || !syncState.code) return;
+  if (guestReconnectAttempts >= GUEST_MAX_RECONNECT_ATTEMPTS) {
+    guestReconnectAttempts = 0;
+    failRoom("Se perdió la conexión con el anfitrión de la sala.");
+    return;
+  }
+  const code = syncState.code;
+  const preserveChat = syncState.chatMessages.slice(-CHAT_MAX_MESSAGES);
+  guestReconnectAttempts += 1;
+  const delayMs = guestReconnectAttempts === 1 ? 1100 : guestReconnectAttempts === 2 ? 2200 : 3500;
+  if (guestReconnectAttempts === 1) {
+    toast("Reconectando con la sala…", "info", 2200);
+  }
+  guestReconnectTimer = setTimeout(() => {
+    guestReconnectTimer = null;
+    if (handoffInProgress) return;
+    joinRoom(code, {
+      preserveChat,
+      silent: guestReconnectAttempts > 1,
+      retryOnFail: Math.max(0, GUEST_MAX_RECONNECT_ATTEMPTS - guestReconnectAttempts),
+      isReconnect: true,
+    });
+  }, delayMs);
 }
 
 /* --------------------- Sonora Chat, Expulsión y Relevo ---------------------- */
@@ -1627,10 +1747,13 @@ export function leaveRoom({ silent = false, preserveHandoffFlag = false } = {}) 
   connectTimeout = null;
   clearTimeout(hostReconnectTimer);
   hostReconnectTimer = null;
+  clearTimeout(guestReconnectTimer);
+  guestReconnectTimer = null;
   if (!preserveHandoffFlag) {
     clearTimeout(handoffTimer);
     handoffTimer = null;
     handoffInProgress = false;
+    guestReconnectAttempts = 0;
   }
   stopGuestTimers();
   stopHostHeartbeat();
@@ -1639,17 +1762,27 @@ export function leaveRoom({ silent = false, preserveHandoffFlag = false } = {}) 
 
   for (const id of [...connections.keys()]) closePeerEntry(id);
   if (hostConn) {
-    try {
-      hostConn.dc?.close();
-    } catch {
-      /* noop */
-    }
-    try {
-      hostConn.pc?.close();
-    } catch {
-      /* noop */
-    }
+    const oldConn = hostConn;
     hostConn = null;
+    try {
+      if (oldConn.dc) {
+        oldConn.dc.onopen = null;
+        oldConn.dc.onmessage = null;
+        oldConn.dc.onclose = null;
+        oldConn.dc.close();
+      }
+    } catch {
+      /* noop */
+    }
+    try {
+      if (oldConn.pc) {
+        oldConn.pc.onicecandidate = null;
+        oldConn.pc.onconnectionstatechange = null;
+        oldConn.pc.close();
+      }
+    } catch {
+      /* noop */
+    }
   }
   if (ws) {
     try {
@@ -1782,6 +1915,12 @@ function bindBackgroundResync() {
     if (document.visibilityState && document.visibilityState !== "visible") return;
     if (syncState.status !== "open") return;
     if (syncState.role === "guest") {
+      const pcState = hostConn?.pc?.connectionState || "";
+      const dcOpen = Boolean(hostConn?.dc && hostConn.dc.readyState === "open");
+      if (!dcOpen || pcState === "failed" || pcState === "closed") {
+        attemptGuestReconnect();
+        return;
+      }
       sendClockPing();
       sendToHost({ t: "request-sync" });
       applyDriftCorrection({ forceSeek: false });

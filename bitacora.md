@@ -348,3 +348,25 @@
 - Copia web de Android sincronizada `24/24`.
 **Casos y errores:** [CASO-006](docs/casos/CASO-006-sonora-chat-whatsapp-y-burbuja.md), `ERR-018`.  
 **Verificación:** `node --check` en los 3 módulos JS (0 errores), paridad `24/24` con Android y `npm run docs:check`. Compilación de APK `v1.0.13` y prueba física pendientes.
+
+## 2026-12-22 — Pulido móvil (botón Play + efecto vidrio), selector multi-WhatsApp y notificaciones nativas de Sonora Chat en Android
+
+**Contexto:** el dueño pidió auditar y mejorar el botón de Play en las tarjetas de móvil, dar acabado traslúcido a las barras y burbuja flotante en móvil, soportar WhatsApp normal + Business al importar stickers en Android y hacer que los mensajes de Sonora Chat lleguen como notificación nativa en Android.
+**Cambios:**
+- UI móvil (`css/components.css`, `css/player.css`, `css/layout.css`): botón `.card-play` compactado a `34×34 px` con acabado vidrio oscuro traslúcido en reposo y naranja sólido solo en la canción sonando (`.is-current`), más efecto vidrio traslúcido en `.player-bar`, `.bottom-nav` y `.sc-fab` en móvil.
+- Notificaciones nativas Android (`MainActivity.kt`, `js/chat.js`, `js/overlays.js`, `js/app.js`): canal propio `sonora_chat` (`IMPORTANCE_HIGH`) con agrupación `MessagingStyle` (hasta 6 mensajes recientes), toque directo a `sonora://shortcut/chat`, limpieza automática al leer el chat y puente `SonoraAndroid` para evitar el estado «Bloqueadas» en Android WebView.
+- Selector de stickers multi-WhatsApp (`MainActivity.kt`, `AndroidManifest.xml`): `<queries>` para `com.whatsapp` y `com.whatsapp.w4b`, abriendo en `Android/media` si ambos están instalados o directo en la carpeta correspondiente si solo existe uno.
+- Assets sincronizados en `android/app/src/main/assets/www/`.
+**Casos y errores:** ninguno nuevo.
+**Verificación:** `npm test` (19/19 en verde), `:app:syncWebAssets` + `:app:compileDebugKotlin` (`BUILD SUCCESSFUL`) y `npm run docs:check`.
+
+
+## 2026-12-22 — Estabilidad de Sala Sonora (reconexión automática) y pulido táctil de Sonora Chat
+
+**Contexto:** se reportaron desconexiones frecuentes con el anfitrión, envío automático del chip «¿Me escuchas?» al tocar la burbuja flotante en móvil, aspecto apagado de la burbuja, barra de reacciones apareciendo al pasar el cursor y bandeja de emojis tapando el chat en PC.
+**Cambios:**
+- Conexión P2P (`js/sync.js`): periodo de gracia de 9 s en el anfitrión ante cortes breves (`disconnected`), reconexión automática del invitado (hasta 3 intentos conservando el chat y el código, también al volver de segundo plano), protección contra eventos tardíos de conexiones viejas y servidores STUN adicionales (Google + Cloudflare).
+- Sonora Chat (`index.html`, `sw.js`, `js/overlays.js`, `js/chat.js`, `js/icons.js`, `css/components.css`): apertura del chat desde la burbuja movida a `click` (con escudo anti-toque fantasma de 320 ms en chips rápidos), reacciones activadas solo al dejar pulsado el mensaje (~420 ms o clic derecho en PC) con apertura inteligente hacia abajo, rediseño Opción A del botón flotante `.sc-fab` (píldora vidrio «Chat» con ícono relleno `chatFilled` en PC, *squircle* `48×48` en móvil y estado coral con no leídos), bandeja de emojis/stickers opaca en flujo, envío inmediato al pulsar un emoji con renderizado grande estilo WhatsApp y vectores HD Twemoji (con respaldo nativo offline), color distinto y consistente por participante en chat y lista de equipos (`getChatUserColor`), modo `.is-chat-view` sin scroll externo en PC/ventana flotante/móvil y actualización de caché `sw.js` (`sonora-v1.0.13-r5`).
+- Assets web sincronizados en `android/app/src/main/assets/www/`.
+**Casos y errores:** ninguno nuevo.
+**Verificación:** `node --check` en los 4 módulos JS, `npm test` (19/19 en verde) y `npm run docs:check`. Prueba en Android físico y compilación de nuevo APK pendientes.

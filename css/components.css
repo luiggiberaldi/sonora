@@ -703,10 +703,36 @@
   border-width: 2px;
 }
 
-@media (hover: none) {
+@media (hover: none), (max-width: 768px) {
   .card-play {
+    right: 8px;
+    bottom: 8px;
+    width: 34px;
+    height: 34px;
+    background: rgba(14, 15, 20, 0.72);
+    color: #ffffff;
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    backdrop-filter: blur(10px);
+    -webkit-backdrop-filter: blur(10px);
+    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.36);
     opacity: 1;
     transform: none;
+  }
+
+  .card-play .ic {
+    width: 15px;
+    height: 15px;
+  }
+
+  .card-play .ic-play {
+    margin-left: 1.5px;
+  }
+
+  .track-card.is-current .card-play {
+    background: var(--accent);
+    color: var(--accent-ink);
+    border-color: transparent;
+    box-shadow: 0 6px 18px rgba(var(--accent-rgb), 0.38);
   }
 }
 
@@ -4373,6 +4399,7 @@ dialog::backdrop {
   padding: 8px 12px;
   border-radius: 14px;
   background: rgba(255, 255, 255, 0.08);
+  border-left: 3px solid var(--user-color, rgba(255, 255, 255, 0.2));
   color: var(--text);
   font-size: 0.88rem;
   line-height: 1.38;
@@ -4383,6 +4410,7 @@ dialog::backdrop {
 .sc-msg.is-self .sc-bubble {
   background: rgba(var(--accent-rgb), 0.2);
   border: 1px solid rgba(var(--accent-rgb), 0.34);
+  border-left: 1px solid rgba(var(--accent-rgb), 0.34);
   color: var(--text);
 }
 
@@ -4390,6 +4418,41 @@ dialog::backdrop {
   padding: 4px;
   background: transparent !important;
   border: 0 !important;
+}
+
+.sc-bubble--emoji {
+  padding: 4px 6px;
+  background: transparent !important;
+  border: 0 !important;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 3px;
+}
+
+.sc-emoji-big-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.sc-emoji-img,
+.sc-emoji-big,
+.sc-react-img,
+.sc-builtin-emoji-img {
+  display: inline-block;
+  vertical-align: middle;
+  object-fit: contain;
+  user-select: none;
+  pointer-events: none;
+}
+
+.sc-emoji-big {
+  filter: drop-shadow(0 4px 10px rgba(0, 0, 0, 0.35));
+}
+
+.sc-sticker-pick .sc-builtin-emoji-img {
+  width: 28px;
+  height: 28px;
 }
 
 .sc-sticker-img {
@@ -4462,8 +4525,9 @@ dialog::backdrop {
   gap: 8px;
   padding: 10px;
   border-radius: 14px;
-  background: rgba(255, 255, 255, 0.04);
-  border: 1px solid var(--line);
+  background: #161820;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.45);
 }
 
 .sc-tray[hidden] {
@@ -4516,16 +4580,22 @@ dialog::backdrop {
   display: flex;
   align-items: center;
   justify-content: center;
-  height: 36px;
+  height: 40px;
   border-radius: 10px;
   border: 0;
   background: transparent;
-  font-size: 1.25rem;
+  font-size: 1.3rem;
   cursor: pointer;
+  transition: transform 0.12s ease, background 0.12s ease;
 }
 
 .sc-emoji-btn:hover {
-  background: rgba(255, 255, 255, 0.09);
+  background: rgba(255, 255, 255, 0.1);
+  transform: scale(1.16);
+}
+
+.sc-emoji-btn:active {
+  transform: scale(0.94);
 }
 
 #syncBuiltinStickerGrid {
@@ -4944,6 +5014,15 @@ dialog::backdrop {
   flex-wrap: wrap;
   align-items: flex-end;
   gap: 6px 8px;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+  transition: transform 0.14s ease, filter 0.14s ease;
+}
+
+.sc-msg.is-holding .sc-bubble {
+  transform: scale(0.96);
+  filter: brightness(1.12);
 }
 
 .sc-bubble-text {
@@ -4965,19 +5044,30 @@ dialog::backdrop {
   align-items: flex-end;
 }
 
+@keyframes scReactPop {
+  from {
+    opacity: 0;
+    transform: translateY(6px) scale(0.92);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
 .sc-react-picker {
   display: none;
   align-items: center;
-  gap: 2px;
-  padding: 3px 6px;
+  gap: 3px;
+  padding: 4px 7px;
   border-radius: 999px;
-  background: rgba(18, 20, 27, 0.96);
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.45);
+  background: rgba(20, 22, 30, 0.98);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.58);
   position: absolute;
-  top: -34px;
+  top: -40px;
   left: 0;
-  z-index: 8;
+  z-index: 12;
 }
 
 .sc-msg.is-self .sc-react-picker {
@@ -4985,9 +5075,14 @@ dialog::backdrop {
   right: 0;
 }
 
-.sc-msg:hover .sc-react-picker,
+.sc-msg.is-react-below .sc-react-picker {
+  top: auto;
+  bottom: -40px;
+}
+
 .sc-msg.is-react-open .sc-react-picker {
   display: inline-flex;
+  animation: scReactPop 0.16s cubic-bezier(0.2, 0.9, 0.3, 1.15);
 }
 
 .sc-react-opt {
@@ -5004,9 +5099,10 @@ dialog::backdrop {
   transition: transform 0.12s ease, background 0.12s ease;
 }
 
-.sc-react-opt:hover {
-  transform: scale(1.2);
-  background: rgba(255, 255, 255, 0.1);
+.sc-react-opt:hover,
+.sc-react-opt.is-hovered {
+  transform: scale(1.24);
+  background: rgba(255, 255, 255, 0.14);
 }
 
 .sc-reactions {
@@ -5062,15 +5158,103 @@ dialog::backdrop {
   animation: scTraySlideUp 0.18s cubic-bezier(0.2, 0.8, 0.2, 1);
 }
 
+/* Diseño estilo WhatsApp sin scroll externo en PC, ventana flotante y móvil */
+#syncDialog.is-chat-view #syncDialogLead,
+#syncDialog.is-chat-view .sync-name-row,
+#syncDialog.is-chat-view #syncDialogEyebrow {
+  display: none !important;
+}
+
+#syncDialog.is-chat-view .modal-head {
+  padding: 12px 18px;
+  flex: 0 0 auto;
+}
+
+#syncDialog.is-chat-view .modal-head h2 {
+  font-size: 1.05rem;
+}
+
+#syncDialog.is-chat-view .sync-card {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+#syncDialog.is-chat-view .sync-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: hidden;
+  padding: 10px 16px 14px;
+  gap: 8px;
+}
+
+#syncDialog.is-chat-view #syncActivePanel {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+#syncDialog.is-chat-view .sync-tabs {
+  flex: 0 0 auto;
+}
+
+#syncDialog.is-chat-view #syncTabChat:not([hidden]) {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+#syncDialog.is-chat-view .sc-toolbar {
+  flex: 0 0 auto;
+  flex-wrap: nowrap;
+  gap: 6px;
+}
+
+#syncDialog.is-chat-view .sc-ephemeral-note {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+
+#syncDialog.is-chat-view .sc-messages-wrap {
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+#syncDialog.is-chat-view .sc-messages-wrap .sc-messages {
+  flex: 1 1 auto;
+  min-height: 0;
+  max-height: none;
+  height: 100%;
+}
+
+#syncDialog.is-chat-view .sc-chips,
+#syncDialog.is-chat-view .sc-composer-dock {
+  flex: 0 0 auto;
+}
+
 @media (min-width: 769px) {
+  #syncDialog.is-chat-view:not(.is-floating-dock) .sync-card {
+    height: min(640px, calc(100dvh - 48px));
+    max-height: min(640px, calc(100dvh - 48px));
+  }
+
+  /* Bandeja en flujo (debajo del campo de texto): nunca tapa los mensajes del chat */
   .sc-composer-dock .sc-tray {
-    position: absolute;
-    left: 0;
-    right: 0;
-    bottom: calc(100% + 10px);
-    z-index: 12;
-    box-shadow: 0 18px 42px rgba(0, 0, 0, 0.62);
-    border-radius: 16px;
+    position: static;
+    border-radius: 14px;
+    max-height: 204px;
+    overflow: hidden;
+  }
+
+  .sc-composer-dock .sc-tray-body {
+    max-height: 142px;
+    overflow-y: auto;
   }
 
   /* Mini-ventana flotante estilo Messenger al abrir desde la burbuja en PC */
@@ -5080,7 +5264,8 @@ dialog::backdrop {
     margin: 0;
     width: min(400px, calc(100vw - 32px));
     max-width: 400px;
-    max-height: min(620px, calc(100dvh - 124px));
+    height: min(600px, calc(100dvh - 116px));
+    max-height: min(600px, calc(100dvh - 116px));
     border-radius: 20px;
     box-shadow: 0 22px 60px rgba(0, 0, 0, 0.72);
     z-index: 90;
@@ -5091,12 +5276,17 @@ dialog::backdrop {
   }
 
   #syncDialog.is-floating-dock .sync-card {
-    max-height: min(620px, calc(100dvh - 124px));
+    height: 100%;
+    max-height: 100%;
     border-radius: 20px;
+    display: flex;
+    flex-direction: column;
   }
 
-  #syncDialog.is-floating-dock .sc-messages-wrap .sc-messages {
-    max-height: 330px;
+  #syncDialog.is-floating-dock:not(.is-chat-view) .sync-body {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
   }
 }
 
@@ -5121,12 +5311,18 @@ dialog::backdrop {
     padding-bottom: env(safe-area-inset-bottom, 0px);
   }
 
-  #syncDialog .modal-body {
+  #syncDialog .sync-body {
     flex: 1 1 auto;
     min-height: 0;
     display: flex;
     flex-direction: column;
     overflow-y: auto;
+  }
+
+  #syncDialog.is-chat-view .sync-body {
+    overflow: hidden;
+    padding: 8px 12px 10px;
+    gap: 6px;
   }
 
   #syncDialog #syncActivePanel {
@@ -5155,10 +5351,15 @@ dialog::backdrop {
 
   #syncDialog .sc-composer-dock .sc-tray {
     position: static;
-    max-height: 36dvh;
-    overflow-y: auto;
+    max-height: 32dvh;
+    overflow: hidden;
     border-radius: 16px 16px 0 0;
-    margin: 0 -4px;
+    margin: 0 -2px;
+  }
+
+  #syncDialog .sc-composer-dock .sc-tray-body {
+    max-height: calc(32dvh - 54px);
+    overflow-y: auto;
   }
 }
 
@@ -5184,53 +5385,94 @@ dialog::backdrop {
 
 .sc-fab {
   position: relative;
-  width: 52px;
-  height: 52px;
-  border-radius: 50%;
-  border: 1px solid rgba(var(--accent-rgb), 0.45);
-  background: rgba(18, 20, 26, 0.92);
+  height: 44px;
+  padding: 0 16px 0 13px;
+  border-radius: 999px;
+  border: 1px solid rgba(var(--accent-rgb), 0.42);
+  background: linear-gradient(155deg, rgba(30, 33, 44, 0.94), rgba(15, 17, 24, 0.96));
   color: var(--text-1);
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.52);
-  backdrop-filter: blur(12px);
+  gap: 8px;
+  box-shadow:
+    0 12px 28px rgba(0, 0, 0, 0.56),
+    0 1px 0 rgba(255, 255, 255, 0.12) inset,
+    0 0 20px rgba(var(--accent-rgb), 0.16);
+  backdrop-filter: blur(16px) saturate(140%);
+  -webkit-backdrop-filter: blur(16px) saturate(140%);
   cursor: pointer;
-  transition: transform 0.16s ease, opacity 0.16s ease, box-shadow 0.16s ease;
+  transition: transform 0.16s ease, box-shadow 0.16s ease, background 0.18s ease, border-color 0.18s ease;
+}
+
+.sc-fab .sc-fab-icon,
+.sc-fab svg {
+  width: 21px;
+  height: 21px;
+  color: var(--accent);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.sc-fab-label {
+  font-size: 0.85rem;
+  font-weight: 700;
+  letter-spacing: 0.01em;
+  color: var(--text-1);
+  line-height: 1;
 }
 
 .sc-fab:hover {
-  transform: translateY(-2px) scale(1.04);
-  box-shadow: 0 14px 34px rgba(0, 0, 0, 0.62);
+  transform: translateY(-2px);
+  border-color: rgba(var(--accent-rgb), 0.78);
+  box-shadow:
+    0 16px 34px rgba(0, 0, 0, 0.64),
+    0 1px 0 rgba(255, 255, 255, 0.18) inset,
+    0 0 26px rgba(var(--accent-rgb), 0.28);
 }
 
-.sc-fab-dot {
-  position: absolute;
-  left: 6px;
-  bottom: 6px;
-  width: 9px;
-  height: 9px;
-  border-radius: 50%;
-  background: #36e27b;
-  border: 2px solid #12141a;
+.sc-fab:active {
+  transform: scale(0.95);
+}
+
+.sc-fab-wrap.has-unread .sc-fab {
+  background: linear-gradient(135deg, var(--accent), color-mix(in srgb, var(--accent) 78%, #ff4d2e));
+  border-color: rgba(255, 255, 255, 0.26);
+  box-shadow:
+    0 12px 28px rgba(var(--accent-rgb), 0.42),
+    0 1px 0 rgba(255, 255, 255, 0.28) inset;
+}
+
+.sc-fab-wrap.has-unread .sc-fab-icon,
+.sc-fab-wrap.has-unread .sc-fab svg,
+.sc-fab-wrap.has-unread .sc-fab-label {
+  color: #0b0c0f;
+}
+
+.sc-fab-wrap.has-unread .sc-fab-badge {
+  background: #12141a;
+  color: #ffffff;
+  border: 1.5px solid rgba(255, 255, 255, 0.22);
 }
 
 .sc-fab-badge {
   position: absolute;
-  top: -4px;
-  right: -4px;
+  top: -6px;
+  right: -5px;
   min-width: 20px;
   height: 20px;
   padding: 0 5px;
   border-radius: 999px;
   background: var(--accent);
   color: #0a0b0e;
-  font-size: 0.72rem;
+  font-size: 0.7rem;
   font-weight: 800;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.4);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.45);
 }
 
 .sc-fab-badge[hidden] {
@@ -5273,19 +5515,30 @@ dialog::backdrop {
 
 @media (max-width: 768px) {
   .sc-fab-wrap {
-    right: 10px;
+    right: 12px;
     bottom: 148px;
   }
 
   .sc-fab {
-    width: 46px;
-    height: 46px;
-    opacity: 0.82;
+    width: 48px;
+    height: 48px;
+    padding: 0;
+    border-radius: 16px;
   }
 
-  .sc-fab-wrap.has-unread .sc-fab,
+  .sc-fab .sc-fab-icon,
+  .sc-fab svg {
+    width: 23px;
+    height: 23px;
+  }
+
+  .sc-fab-label {
+    display: none;
+  }
+
   .sc-fab-wrap.is-dragging .sc-fab {
-    opacity: 1;
+    transform: scale(1.06);
+    border-color: rgba(var(--accent-rgb), 0.9);
   }
 
   .sc-fab-preview {

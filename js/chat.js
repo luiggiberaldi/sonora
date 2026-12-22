@@ -17,10 +17,57 @@ export const QUICK_CHIPS = [
 
 export const QUICK_REACTIONS = ["🔥", "❤️", "😂", "👏", "🤯"];
 
+export const CHAT_USER_COLORS = [
+  "#ff8a65", // Coral cálido
+  "#4fd1c5", // Turquesa menta
+  "#a78bfa", // Lavanda
+  "#fbbf24", // Ámbar dorado
+  "#f472b6", // Rosa suave
+  "#60a5fa", // Azul cielo
+  "#4ade80", // Verde esmeralda
+  "#fb7185", // Frambuesa
+];
+
+export function getChatUserColor(senderId, syncStatus = null) {
+  const id = String(senderId || "").trim();
+  if (!id) return CHAT_USER_COLORS[0];
+
+  // Orden determinista de los participantes activos (anfitrión primero, invitados por ID)
+  // para garantizar colores 100% distintos entre los hasta 4 equipos e idénticos en todos los dispositivos.
+  if (syncStatus && typeof syncStatus === "object") {
+    const participants = [];
+    if (syncStatus.myPeerId) {
+      participants.push({ id: String(syncStatus.myPeerId), isHost: syncStatus.role === "host" });
+    }
+    if (Array.isArray(syncStatus.peers)) {
+      for (const p of syncStatus.peers) {
+        if (p?.id && !participants.some((x) => x.id === p.id)) {
+          participants.push({ id: String(p.id), isHost: p.role === "host" });
+        }
+      }
+    }
+    participants.sort((a, b) => {
+      if (a.isHost !== b.isHost) return a.isHost ? -1 : 1;
+      return a.id.localeCompare(b.id);
+    });
+    const idx = participants.findIndex((p) => p.id === id);
+    if (idx >= 0) {
+      return CHAT_USER_COLORS[idx % CHAT_USER_COLORS.length];
+    }
+  }
+
+  // Respaldo determinista por hash si el usuario ya salió de la sala
+  let hash = 0;
+  for (let i = 0; i < id.length; i += 1) {
+    hash = (hash * 31 + id.charCodeAt(i)) >>> 0;
+  }
+  return CHAT_USER_COLORS[hash % CHAT_USER_COLORS.length];
+}
+
 export const QUICK_EMOJIS = [
   "🔥", "🎵", "🎶", "🎧", "💃", "🕺", "❤️", "😂",
   "😍", "🙌", "👏", "💯", "🔊", "⚡", "🎉", "😎",
-  "🥳", "👌", "🙏", "👀", "😢", "🤯", "🫶", "🚀",
+  "🥳", "👌", "🙏", "👀", "😢", "🤯", "💖", "🚀",
 ];
 
 export const BUILTIN_STICKERS = [
@@ -34,6 +81,54 @@ export const BUILTIN_STICKERS = [
   { id: "builtin:party", label: "FIESTA", emoji: "🥳", bg: "#f39c12", accent: "#fff3b0" },
 ];
 
+const TWEMOJI_SVG_BASE = "https://cdn.jsdelivr.net/gh/jdecked/twemoji@latest/assets/svg";
+
+export function emojiToCodepointHex(emoji) {
+  const str = String(emoji || "");
+  if (!str) return "";
+  const pts = [];
+  const hasZwj = str.includes("\u200d");
+  for (const ch of str) {
+    const cp = ch.codePointAt(0);
+    if (!hasZwj && cp === 0xfe0f) continue;
+    pts.push(cp.toString(16));
+  }
+  return pts.join("-");
+}
+
+export function renderEmojiHtml(emoji, { size = 24, className = "sc-emoji-img" } = {}) {
+  const clean = String(emoji || "").trim();
+  const hex = emojiToCodepointHex(clean);
+  if (!hex) return clean;
+  const px = Math.max(14, Math.round(Number(size) || 24));
+  return `<img class="${className}" src="${TWEMOJI_SVG_BASE}/${hex}.svg" alt="${clean}" width="${px}" height="${px}" draggable="false" loading="lazy" decoding="async" onerror="this.replaceWith(document.createTextNode(this.alt))">`;
+}
+
+export function isEmojiOnlyMessage(text) {
+  const clean = String(text || "").trim();
+  if (!clean || clean.length > 16) return false;
+  // Acepta 1 a 3 emojis (sin letras ni números) para mostrarlos grandes en HD estilo WhatsApp
+  const stripped = clean.replace(/[\p{Extended_Pictographic}\u200d\ufe0f\s]/gu, "");
+  return stripped.length === 0 && /\p{Extended_Pictographic}/u.test(clean);
+}
+
+export function renderEmojiOnlyHtml(text, { size = 40 } = {}) {
+  const clean = String(text || "").trim();
+  const parts = clean.split(/\s+/).filter(Boolean);
+  const segs = [];
+  for (const part of parts) {
+    if (typeof Intl !== "undefined" && Intl.Segmenter) {
+      const seg = new Intl.Segmenter("es", { granularity: "grapheme" });
+      for (const s of seg.segment(part)) {
+        if (s.segment.trim()) segs.push(s.segment);
+      }
+    } else {
+      segs.push(part);
+    }
+  }
+  return segs.slice(0, 3).map((em) => renderEmojiHtml(em, { size, className: "sc-emoji-big" })).join("");
+}
+
 export function getBuiltinSticker(id) {
   return BUILTIN_STICKERS.find((s) => s.id === id) || null;
 }
@@ -42,7 +137,7 @@ export function renderBuiltinStickerHtml(id) {
   const s = getBuiltinSticker(id);
   if (!s) return "";
   return `<span class="sc-builtin-sticker" style="--st-bg:${s.bg};--st-accent:${s.accent}" aria-label="${s.label}">
-    <span class="sc-builtin-emoji" aria-hidden="true">${s.emoji}</span>
+    <span class="sc-builtin-emoji" aria-hidden="true">${renderEmojiHtml(s.emoji, { size: 40, className: "sc-builtin-emoji-img" })}</span>
     <span class="sc-builtin-label">${s.label}</span>
   </span>`;
 }
@@ -112,16 +207,36 @@ export function vibrateChatAlert() {
 
 /* ------------------------ Notificaciones del sistema ------------------------ */
 
+function hasNativeAndroidNotifications() {
+  return Boolean(typeof window !== "undefined" && typeof window.SonoraAndroid?.notifyChatMessage === "function");
+}
+
 export function isSystemNotificationSupported() {
-  return typeof window !== "undefined" && "Notification" in window;
+  return hasNativeAndroidNotifications() || (typeof window !== "undefined" && "Notification" in window);
 }
 
 export function getNotificationPermission() {
+  if (hasNativeAndroidNotifications()) {
+    try {
+      return window.SonoraAndroid.isNativeNotificationGranted?.() ? "granted" : "default";
+    } catch {
+      return "default";
+    }
+  }
   if (!isSystemNotificationSupported()) return "unsupported";
   return Notification.permission; // "default" | "granted" | "denied"
 }
 
 export async function requestChatNotificationPermission() {
+  if (hasNativeAndroidNotifications()) {
+    try {
+      if (window.SonoraAndroid.isNativeNotificationGranted?.()) return "granted";
+      window.SonoraAndroid.requestNativeNotificationPermission?.();
+      return window.SonoraAndroid.isNativeNotificationGranted?.() ? "granted" : "default";
+    } catch {
+      return "default";
+    }
+  }
   if (!isSystemNotificationSupported()) return "unsupported";
   if (Notification.permission === "granted") return "granted";
   try {
@@ -131,14 +246,34 @@ export async function requestChatNotificationPermission() {
   }
 }
 
+export function clearSystemChatNotifications() {
+  try {
+    window.SonoraAndroid?.clearChatNotifications?.();
+  } catch {
+    /* noop */
+  }
+}
+
 export async function showSystemChatNotification(message, { onFocus } = {}) {
   if (isChatMuted()) return;
-  if (!isSystemNotificationSupported() || Notification.permission !== "granted") return;
   const sender = String(message?.senderName || "Sonora Chat");
   const body =
     message?.kind === "sticker"
       ? "Te envió un sticker"
       : String(message?.text || "Nuevo mensaje");
+
+  if (hasNativeAndroidNotifications()) {
+    try {
+      if (window.SonoraAndroid.isNativeNotificationGranted?.()) {
+        window.SonoraAndroid.notifyChatMessage(sender, body, String(message?.kind || "text"));
+      }
+    } catch {
+      /* noop */
+    }
+    return;
+  }
+
+  if (!isSystemNotificationSupported() || Notification.permission !== "granted") return;
 
   const options = {
     body,

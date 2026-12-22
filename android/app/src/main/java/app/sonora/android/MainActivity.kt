@@ -2,6 +2,9 @@ package app.sonora.android
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
@@ -29,6 +32,8 @@ import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
+import androidx.core.app.NotificationCompat
+import androidx.core.app.Person
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import androidx.core.view.ViewCompat
@@ -46,6 +51,7 @@ class MainActivity : AppCompatActivity() {
     private var loaded = false
     private var pendingWebPermission: PermissionRequest? = null
     private var filePathCallback: ValueCallback<Array<Uri>>? = null
+    private val chatNotifHistory = ArrayDeque<Triple<String, String, Long>>()
     private val fileChooserLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
     ) { result ->
@@ -114,6 +120,31 @@ class MainActivity : AppCompatActivity() {
             val payload = pendingNativeAction
             pendingNativeAction = ""
             return payload
+        }
+
+        @JavascriptInterface
+        fun isNativeNotificationGranted(): Boolean {
+            return hasPostNotificationsPermission()
+        }
+
+        @JavascriptInterface
+        fun requestNativeNotificationPermission() {
+            handler.post { requestNotificationPermissionIfNeeded() }
+        }
+
+        @JavascriptInterface
+        fun notifyChatMessage(sender: String?, body: String?, kind: String?) {
+            val cleanSender = sender?.trim().orEmpty().ifEmpty { "Sonora Chat" }.take(40)
+            val cleanBody = when {
+                kind == "sticker" -> "Te envió un sticker"
+                else -> body?.trim().orEmpty().ifEmpty { "Nuevo mensaje" }.take(180)
+            }
+            handler.post { showNativeChatNotification(cleanSender, cleanBody) }
+        }
+
+        @JavascriptInterface
+        fun clearChatNotifications() {
+            handler.post { dismissNativeChatNotifications() }
         }
 
         @JavascriptInterface
@@ -468,6 +499,12 @@ class MainActivity : AppCompatActivity() {
         val action = incoming.action ?: return
         var payloadObj: JSONObject? = null
 
+        if (action == Intent.ACTION_VIEW) {
+            val uri = incoming.data
+            if (uri != null && uri.scheme == "sonora" && uri.host == "shortcut" && uri.lastPathSegment == "chat") {
+                dismissNativeChatNotifications()
+            }
+        }
         if (action == Intent.ACTION_SEND && incoming.type == "text/plain") {
             val sharedText = incoming.getStringExtra(Intent.EXTRA_TEXT)?.trim().orEmpty()
             val sharedSubject = incoming.getStringExtra(Intent.EXTRA_SUBJECT)?.trim().orEmpty()
@@ -508,6 +545,101 @@ class MainActivity : AppCompatActivity() {
     private fun startSonoraService() {
         val intent = Intent(this, SonoraService::class.java)
         ContextCompat.startForegroundService(this, intent)
+    }
+
+    private fun hasPostNotificationsPermission(): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            ContextCompat.checkSelfPermission(
+                this,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED
+        } else {
+            true
+        }
+    }
+
+    private fun ensureChatNotificationChannel() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val nm = getSystemService(NotificationManager::class.java) ?: return
+            if (nm.getNotificationChannel(CHAT_CHANNEL_ID) != null) return
+            val channel = NotificationChannel(
+                CHAT_CHANNEL_ID,
+                "Sonora Chat",
+                NotificationManager.IMPORTANCE_HIGH
+            ).apply {
+                description = "Mensajes y stickers recibidos en Sala Sonora."
+                setShowBadge(true)
+            }
+            nm.createNotificationChannel(channel)
+        }
+    }
+
+    private fun showNativeChatNotification(sender: String, body: String) {
+        if (!hasPostNotificationsPermission()) return
+        ensureChatNotificationChannel()
+        val now = System.currentTimeMillis()
+        synchronized(chatNotifHistory) {
+            chatNotifHistory.addLast(Triple(sender, body, now))
+            while (chatNotifHistory.size > 6) {
+                chatNotifHistory.removeFirst()
+            }
+        }
+
+        val openChatIntent = Intent(this, MainActivity::class.java).apply {
+            action = Intent.ACTION_VIEW
+            data = Uri.parse("sonora://shortcut/chat")
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        val contentPi = PendingIntent.getActivity(
+            this,
+            CHAT_NOTIF_ID,
+            openChatIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val me = Person.Builder().setName("Tú").build()
+        val style = NotificationCompat.MessagingStyle(me)
+            .setConversationTitle("Sonora Chat")
+            .setGroupConversation(true)
+
+        synchronized(chatNotifHistory) {
+            for ((msgSender, msgBody, msgTime) in chatNotifHistory) {
+                val person = Person.Builder().setName(msgSender).build()
+                style.addMessage(msgBody, msgTime, person)
+            }
+        }
+
+        val notif = NotificationCompat.Builder(this, CHAT_CHANNEL_ID)
+            .setSmallIcon(R.mipmap.ic_launcher)
+            .setContentTitle("Sonora Chat · $sender")
+            .setContentText(body)
+            .setStyle(style)
+            .setColor(Color.parseColor("#FF6B4A"))
+            .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setAutoCancel(true)
+            .setContentIntent(contentPi)
+            .build()
+
+        try {
+            val nm = getSystemService(NotificationManager::class.java)
+            nm?.notify(CHAT_NOTIF_ID, notif)
+        } catch (e: Exception) {
+            Log.w("SonoraChatNotif", "No se pudo mostrar notificación de chat", e)
+        }
+    }
+
+    private fun dismissNativeChatNotifications() {
+        synchronized(chatNotifHistory) {
+            chatNotifHistory.clear()
+        }
+        try {
+            val nm = getSystemService(NotificationManager::class.java)
+            nm?.cancel(CHAT_NOTIF_ID)
+        } catch (_: Exception) {
+            /* noop */
+        }
     }
 
     private fun requestNotificationPermissionIfNeeded() {
@@ -580,5 +712,10 @@ class MainActivity : AppCompatActivity() {
         SonoraService.mediaActionListener = null
         handler.removeCallbacksAndMessages(null)
         super.onDestroy()
+    }
+
+    companion object {
+        private const val CHAT_CHANNEL_ID = "sonora_chat"
+        private const val CHAT_NOTIF_ID = 1002
     }
 }

@@ -75,14 +75,19 @@ import {
   QUICK_CHIPS,
   QUICK_EMOJIS,
   QUICK_REACTIONS,
+  clearSystemChatNotifications,
   deleteCustomSticker,
+  getChatUserColor,
   getNotificationPermission,
   importStickerFiles,
   isChatMuted,
+  isEmojiOnlyMessage,
   isSystemNotificationSupported,
   listCustomStickers,
   playChatAlertSound,
   renderBuiltinStickerHtml,
+  renderEmojiHtml,
+  renderEmojiOnlyHtml,
   requestChatNotificationPermission,
   setChatMuted,
   showSystemChatNotification,
@@ -415,6 +420,8 @@ function bindDialogs() {
 
     const chipBtn = target.closest("[data-chat-chip]");
     if (chipBtn) {
+      // Evita disparos accidentales por toque fantasma justo al abrir el chat en móvil
+      if (Date.now() - chatOpenedAtMs < 320) return;
       const text = chipBtn.dataset.chatChip || "";
       if (text) {
         haptic("tick");
@@ -441,20 +448,18 @@ function bindDialogs() {
       if (msgId && emoji) {
         haptic("tick");
         toggleChatReaction(msgId, emoji);
-        document.querySelectorAll(".sc-msg.is-react-open").forEach((n) => n.classList.remove("is-react-open"));
+        closeAllReactionPickers();
       }
       return;
     }
 
-    const msgBubble = target.closest(".sc-msg[data-msg-id] .sc-bubble");
-    if (msgBubble && !target.closest("button")) {
-      const msgEl = msgBubble.closest(".sc-msg[data-msg-id]");
-      if (msgEl) {
-        const wasOpen = msgEl.classList.contains("is-react-open");
-        document.querySelectorAll(".sc-msg.is-react-open").forEach((n) => n.classList.remove("is-react-open"));
-        if (!wasOpen) msgEl.classList.add("is-react-open");
-      }
-      return;
+    // Si hay un selector de reacciones abierto y se toca fuera, ciérralo (ignorando el clic inmediato al soltar el toque largo).
+    if (
+      Date.now() - reactOpenedAtMs > 380 &&
+      document.querySelector(".sc-msg.is-react-open") &&
+      !target.closest(".sc-react-picker")
+    ) {
+      closeAllReactionPickers();
     }
 
     if (target.closest("#syncChatScrollDown")) {
@@ -481,7 +486,16 @@ function bindDialogs() {
 
     const emojiBtn = target.closest("[data-chat-emoji]");
     if (emojiBtn) {
-      insertChatEmoji(emojiBtn.dataset.chatEmoji || "");
+      const emoji = emojiBtn.dataset.chatEmoji || "";
+      if (emoji) {
+        haptic("tick");
+        const res = sendChatMessage({ text: emoji });
+        if (!res.ok && res.error) {
+          toast(res.error, "error", 2200);
+        } else {
+          closeChatTray();
+        }
+      }
       return;
     }
 
@@ -2561,6 +2575,33 @@ let customStickersCache = [];
 let chatFabPreviewTimer = null;
 let chatEnhancementsBound = false;
 let chatScrollUnread = 0;
+let chatOpenedAtMs = 0;
+let reactOpenedAtMs = 0;
+
+function closeAllReactionPickers() {
+  document.querySelectorAll(".sc-msg.is-react-open, .sc-msg.is-holding").forEach((n) => {
+    n.classList.remove("is-react-open", "is-react-below", "is-holding");
+  });
+  document.querySelectorAll(".sc-react-opt.is-hovered").forEach((n) => n.classList.remove("is-hovered"));
+}
+
+function openReactionPickerForMessage(msgEl) {
+  if (!msgEl) return;
+  closeAllReactionPickers();
+  const list = el("syncChatMessages");
+  let openBelow = false;
+  if (list) {
+    const listRect = list.getBoundingClientRect();
+    const msgRect = msgEl.getBoundingClientRect();
+    if (msgRect.top - listRect.top < 54) {
+      openBelow = true;
+    }
+  }
+  msgEl.classList.toggle("is-react-below", openBelow);
+  msgEl.classList.add("is-react-open");
+  reactOpenedAtMs = Date.now();
+  haptic("tick");
+}
 
 function isTouchOrAndroid() {
   return Boolean(
@@ -2607,7 +2648,9 @@ export function openSyncDialog({ prefillCode = "", tab = "", dock = false } = {}
   }
   syncChatFabState(st);
   if (activeSyncTab === "chat" && st.status === "open") {
+    chatOpenedAtMs = Date.now();
     markChatRead();
+    clearSystemChatNotifications();
     scrollChatToBottom(true);
   }
 }
@@ -2643,7 +2686,9 @@ function setActiveSyncTab(tab) {
   const chatTab = el("syncTabChat");
   const btnRoom = el("syncTabBtnRoom");
   const btnChat = el("syncTabBtnChat");
+  const dialog = el("syncDialog");
   const isChat = activeSyncTab === "chat";
+  if (dialog) dialog.classList.toggle("is-chat-view", isChat && getSyncStatus().status === "open");
   if (roomTab) roomTab.hidden = isChat;
   if (chatTab) chatTab.hidden = !isChat;
   if (btnRoom) {
@@ -2657,6 +2702,7 @@ function setActiveSyncTab(tab) {
   if (isChat) {
     hydrateChatStaticUI();
     markChatRead();
+    clearSystemChatNotifications();
     scrollChatToBottom();
   } else {
     closeChatTray();
@@ -2677,7 +2723,7 @@ function hydrateChatStaticUI() {
   const emojiGrid = el("syncEmojiGrid");
   if (emojiGrid) {
     emojiGrid.innerHTML = QUICK_EMOJIS.map(
-      (em) => `<button class="sc-emoji-btn" type="button" data-chat-emoji="${em}" aria-label="Emoji ${em}">${em}</button>`
+      (em) => `<button class="sc-emoji-btn" type="button" data-chat-emoji="${em}" aria-label="Enviar emoji ${em}">${renderEmojiHtml(em, { size: 26 })}</button>`
     ).join("");
   }
 
@@ -2830,10 +2876,10 @@ function renderChatToolbarState() {
       notifBtn.classList.toggle("is-active", perm === "granted");
       notifLabel.textContent =
         perm === "granted"
-          ? "Notificaciones ON"
+          ? "Avisos ON"
           : perm === "denied"
-          ? "Bloqueadas"
-          : "Activar aviso";
+          ? "Bloqueados"
+          : "Avisos";
     }
   }
 }
@@ -2894,6 +2940,7 @@ function renderChatMessages(st) {
           Math.abs((m.ts || 0) - (prev.ts || 0)) < 3 * 60 * 1000
       );
       const isSelf = Boolean(st.myPeerId && m.senderId === st.myPeerId);
+      const userColor = getChatUserColor(m.senderId, st);
       const timeStr = formatChatHour(m.ts);
       const timeHtml = `<span class="sc-bubble-time">${escapeHtml(timeStr)}</span>`;
       let bubble = "";
@@ -2903,6 +2950,8 @@ function renderChatMessages(st) {
         } else {
           bubble = `<div class="sc-bubble sc-bubble--sticker"><img class="sc-sticker-img" src="${escapeHtml(m.sticker)}" alt="Sticker de ${escapeHtml(m.senderName)}">${timeHtml}</div>`;
         }
+      } else if (isEmojiOnlyMessage(m.text)) {
+        bubble = `<div class="sc-bubble sc-bubble--emoji"><span class="sc-emoji-big-row">${renderEmojiOnlyHtml(m.text, { size: 42 })}</span>${timeHtml}</div>`;
       } else {
         bubble = `<div class="sc-bubble"><span class="sc-bubble-text">${escapeHtml(m.text)}</span>${timeHtml}</div>`;
       }
@@ -2914,21 +2963,21 @@ function renderChatMessages(st) {
               const count = Array.isArray(peers) ? peers.length : 0;
               if (!count) return "";
               const mine = st.myPeerId && peers.includes(st.myPeerId);
-              return `<button class="sc-react-pill${mine ? " is-mine" : ""}" type="button" data-msg-id="${escapeHtml(m.id)}" data-chat-react="${escapeHtml(em)}">${escapeHtml(em)}${count > 1 ? ` <span>${count}</span>` : ""}</button>`;
+              return `<button class="sc-react-pill${mine ? " is-mine" : ""}" type="button" data-msg-id="${escapeHtml(m.id)}" data-chat-react="${escapeHtml(em)}">${renderEmojiHtml(em, { size: 15, className: "sc-react-img" })}${count > 1 ? ` <span>${count}</span>` : ""}</button>`;
             })
             .join("")}</div>`
         : "";
 
       const pickerHtml = `<div class="sc-react-picker" role="group" aria-label="Reaccionar">${QUICK_REACTIONS.map(
         (em) =>
-          `<button class="sc-react-opt" type="button" data-msg-id="${escapeHtml(m.id)}" data-chat-react="${em}" aria-label="Reaccionar ${em}">${em}</button>`
+          `<button class="sc-react-opt" type="button" data-msg-id="${escapeHtml(m.id)}" data-chat-react="${em}" aria-label="Reaccionar ${em}">${renderEmojiHtml(em, { size: 22, className: "sc-react-img" })}</button>`
       ).join("")}</div>`;
 
       const nameHtml = isGrouped
         ? ""
-        : `<div class="sc-msg-meta"><span class="sc-msg-name">${escapeHtml(isSelf ? "Tú" : m.senderName || "Equipo")}</span></div>`;
+        : `<div class="sc-msg-meta"><span class="sc-msg-name" style="color:${userColor}">${escapeHtml(isSelf ? "Tú" : m.senderName || "Equipo")}</span></div>`;
 
-      return `<div class="sc-msg${isSelf ? " is-self" : ""}${isGrouped ? " is-grouped" : ""}" data-msg-id="${escapeHtml(m.id)}">
+      return `<div class="sc-msg${isSelf ? " is-self" : ""}${isGrouped ? " is-grouped" : ""}" data-msg-id="${escapeHtml(m.id)}" style="--user-color:${userColor}">
         ${nameHtml}
         <div class="sc-bubble-wrap">${bubble}${pickerHtml}</div>
         ${reactionsHtml}
@@ -3022,11 +3071,116 @@ function bindChatEnhancements() {
   }
 
   const msgList = el("syncChatMessages");
-  msgList?.addEventListener("scroll", () => updateChatScrollDownBtn(), { passive: true });
+  msgList?.addEventListener("scroll", () => {
+    updateChatScrollDownBtn();
+    closeAllReactionPickers();
+  }, { passive: true });
+
+  // Reacciones al dejar pulsado un mensaje (~420 ms), arrastrar y soltar sobre un emoji, o clic derecho en PC
+  if (msgList) {
+    let pressTimer = null;
+    let pressInfo = null;
+    let dragReact = null;
+
+    const clearHoverReact = () => {
+      document.querySelectorAll(".sc-react-opt.is-hovered").forEach((n) => n.classList.remove("is-hovered"));
+    };
+
+    const cancelLongPress = () => {
+      if (pressTimer) {
+        clearTimeout(pressTimer);
+        pressTimer = null;
+      }
+      if (pressInfo?.msgEl) {
+        pressInfo.msgEl.classList.remove("is-holding");
+      }
+      pressInfo = null;
+    };
+
+    msgList.addEventListener("pointerdown", (event) => {
+      if (event.button && event.button !== 0) return;
+      if (event.target.closest("button")) return;
+      const bubble = event.target.closest(".sc-msg[data-msg-id] .sc-bubble");
+      if (!bubble) return;
+      const msgEl = bubble.closest(".sc-msg[data-msg-id]");
+      if (!msgEl) return;
+      cancelLongPress();
+      dragReact = null;
+      msgEl.classList.add("is-holding");
+      pressInfo = {
+        pointerId: event.pointerId,
+        startX: event.clientX,
+        startY: event.clientY,
+        msgEl,
+      };
+      pressTimer = setTimeout(() => {
+        const targetMsg = pressInfo?.msgEl;
+        const pid = pressInfo?.pointerId;
+        pressTimer = null;
+        pressInfo = null;
+        if (targetMsg) {
+          targetMsg.classList.remove("is-holding");
+          openReactionPickerForMessage(targetMsg);
+          dragReact = { pointerId: pid, msgId: targetMsg.dataset.msgId || "" };
+        }
+      }, 420);
+    });
+
+    const handleGlobalPointerMove = (event) => {
+      if (pressInfo && event.pointerId === pressInfo.pointerId) {
+        if (Math.hypot(event.clientX - pressInfo.startX, event.clientY - pressInfo.startY) > 10) {
+          cancelLongPress();
+        }
+        return;
+      }
+      if (dragReact && event.pointerId === dragReact.pointerId) {
+        const hit = document.elementFromPoint(event.clientX, event.clientY);
+        const opt = hit?.closest?.(".sc-react-opt[data-chat-react]");
+        clearHoverReact();
+        if (opt) opt.classList.add("is-hovered");
+      }
+    };
+
+    const handleGlobalPointerUp = (event) => {
+      if (pressInfo && event.pointerId === pressInfo.pointerId) {
+        cancelLongPress();
+      }
+      if (dragReact && event.pointerId === dragReact.pointerId) {
+        const hit = document.elementFromPoint(event.clientX, event.clientY);
+        const opt = hit?.closest?.(".sc-react-opt[data-chat-react]");
+        dragReact = null;
+        clearHoverReact();
+        if (opt) {
+          const msgId = opt.dataset.msgId || "";
+          const emoji = opt.dataset.chatReact || "";
+          if (msgId && emoji) {
+            haptic("tick");
+            toggleChatReaction(msgId, emoji);
+            closeAllReactionPickers();
+          }
+        }
+      }
+    };
+
+    document.addEventListener("pointermove", handleGlobalPointerMove, { passive: true });
+    document.addEventListener("pointerup", handleGlobalPointerUp);
+    document.addEventListener("pointercancel", handleGlobalPointerUp);
+    msgList.addEventListener("contextmenu", (event) => {
+      const bubble = event.target.closest(".sc-msg[data-msg-id] .sc-bubble");
+      if (!bubble) return;
+      const msgEl = bubble.closest(".sc-msg[data-msg-id]");
+      if (!msgEl) return;
+      event.preventDefault();
+      cancelLongPress();
+      dragReact = null;
+      openReactionPickerForMessage(msgEl);
+    });
+  }
 
   const syncDialog = el("syncDialog");
   syncDialog?.addEventListener("close", () => {
     syncDialog.classList.remove("is-floating-dock");
+    closeAllReactionPickers();
     closeChatTray();
     syncChatFabState();
   });
@@ -3036,6 +3190,8 @@ function bindChatEnhancements() {
   const fabBtn = el("syncChatFab");
   if (fabWrap && fabBtn) {
     let drag = null;
+    let suppressNextFabClick = false;
+
     fabBtn.addEventListener("pointerdown", (event) => {
       if (event.button && event.button !== 0) return;
       const rect = fabWrap.getBoundingClientRect();
@@ -3085,6 +3241,10 @@ function bindChatEnhancements() {
         /* noop */
       }
       if (wasDragged) {
+        suppressNextFabClick = true;
+        setTimeout(() => {
+          suppressNextFabClick = false;
+        }, 350);
         // Imán al borde izquierdo o derecho
         const rect = fabWrap.getBoundingClientRect();
         const snapLeft = rect.left + rect.width / 2 < window.innerWidth / 2;
@@ -3096,15 +3256,23 @@ function bindChatEnhancements() {
           fabWrap.style.left = "auto";
           fabWrap.style.right = "10px";
         }
+      }
+    };
+
+    fabBtn.addEventListener("pointerup", endDrag);
+    fabBtn.addEventListener("pointercancel", endDrag);
+
+    // Abrir el chat en 'click' (nunca en pointerup) evita el toque fantasma sobre chips del diálogo en móvil.
+    fabBtn.addEventListener("click", (event) => {
+      if (suppressNextFabClick) {
+        event.preventDefault();
+        suppressNextFabClick = false;
         return;
       }
       haptic("tick");
       hideChatFabPreview();
       openSyncDialog({ tab: "chat", dock: window.innerWidth > 768 });
-    };
-
-    fabBtn.addEventListener("pointerup", endDrag);
-    fabBtn.addEventListener("pointercancel", endDrag);
+    });
   }
 }
 
@@ -3115,6 +3283,7 @@ function handleIncomingChatAlert(message, { isSelf = false, silent = false } = {
 
   if (viewingChat) {
     markChatRead();
+    clearSystemChatNotifications();
     playChatAlertSound();
     const list = el("syncChatMessages");
     const nearBottom = !list || list.scrollHeight - list.scrollTop - list.clientHeight < 72;
@@ -3198,6 +3367,7 @@ function renderSyncUI(st = getSyncStatus()) {
   if (!isOpen) {
     lastQrRendered = "";
     activeSyncTab = "room";
+    el("syncDialog")?.classList.remove("is-chat-view");
     closeChatTray();
     syncChatFabState(st);
     return;
@@ -3272,7 +3442,8 @@ function renderSyncUI(st = getSyncStatus()) {
     const isHost = st.role === "host";
     const rows = [
       {
-        id: "",
+        id: st.myPeerId || "",
+        color: getChatUserColor(st.myPeerId, st),
         name: `${st.deviceName || "Este equipo"} (Tú)`,
         role: isHost ? "Anfitrión" : "Invitado",
         meta: st.role === "guest" && st.rttMs != null ? `${st.rttMs} ms` : "Local",
@@ -3280,6 +3451,7 @@ function renderSyncUI(st = getSyncStatus()) {
       },
       ...(st.peers || []).map((p) => ({
         id: p.id || "",
+        color: getChatUserColor(p.id, st),
         name: p.name || "Equipo",
         role: p.role === "host" ? "Anfitrión" : "Invitado",
         meta: p.rttMs != null && p.rttMs > 0 ? `${p.rttMs} ms` : "En línea",
@@ -3290,8 +3462,8 @@ function renderSyncUI(st = getSyncStatus()) {
       .map(
         (r) => `<li class="sync-peer-item">
           <div class="sync-peer-main">
-            <span class="sync-peer-dot" aria-hidden="true"></span>
-            <strong>${escapeHtml(r.name)}</strong>
+            <span class="sync-peer-dot" style="background:${r.color};box-shadow:0 0 8px ${r.color}66" aria-hidden="true"></span>
+            <strong style="color:${r.color}">${escapeHtml(r.name)}</strong>
             <span class="sync-peer-role">${escapeHtml(r.role)}</span>
           </div>
           <div class="sync-peer-right">
