@@ -40,6 +40,9 @@ class LocalSonoraServer(
                 uri == "/api/audio-info" -> handleAudioInfo(session)
                 uri == "/api/backup" && method == Method.POST -> handleBackupCreate(session)
                 uri.startsWith("/api/backup/") && method == Method.GET -> handleBackupGet(uri.removePrefix("/api/backup/"))
+                uri == "/api/cookies/status" -> handleCookiesStatus()
+                uri == "/api/cookies/upload" && method == Method.POST -> handleCookiesUpload(session)
+                uri == "/api/cookies/clear" && method == Method.POST -> handleCookiesClear()
                 uri == "/api/stream" -> handleStream(session)
                 uri == "/sw.js" -> newFixedLengthResponse(
                     Response.Status.OK,
@@ -60,7 +63,7 @@ class LocalSonoraServer(
             put("version", "${BuildConfig.VERSION_NAME}-android")
             put("yt_dlp", "NewPipeExtractor 0.27.1")
             put("ffmpeg", true)
-            put("cookies", false)
+            put("cookies", SonoraExtractor.downloader.hasCookies())
             put("sources", JSONArray().put("youtube"))
         }
         return jsonOk(json)
@@ -256,6 +259,54 @@ class LocalSonoraServer(
         }
     }
 
+    private fun cookiesStatusJson(): JSONObject {
+        val active = SonoraExtractor.downloader.hasCookies()
+        val count = SonoraExtractor.downloader.getCookieCount()
+        return JSONObject().apply {
+            put("active", active)
+            put("mode", if (active) "file" else "none")
+            put("browser", "")
+            put("cookie_count", count)
+            put("file_exists", active)
+        }
+    }
+
+    private fun handleCookiesStatus(): Response = jsonOk(cookiesStatusJson())
+
+    private fun handleCookiesUpload(session: IHTTPSession): Response {
+        val files = HashMap<String, String>()
+        try {
+            session.parseBody(files)
+        } catch (_: Exception) {
+            return jsonError(Response.Status.BAD_REQUEST, "No se pudo leer el archivo cookies.txt.")
+        }
+        val raw = files["postData"].orEmpty()
+        if (raw.isEmpty() || raw.length > 2 * 1024 * 1024) {
+            return jsonError(Response.Status.BAD_REQUEST, "El archivo cookies.txt está vacío o es demasiado grande.")
+        }
+        val content = try {
+            JSONObject(raw).optString("content", "")
+        } catch (_: Exception) {
+            ""
+        }
+        if (content.isBlank()) {
+            return jsonError(Response.Status.BAD_REQUEST, "El contenido de cookies.txt está vacío.")
+        }
+        return try {
+            SonoraExtractor.downloader.saveCookiesTxt(content)
+            SonoraExtractor.clearStreamCache()
+            jsonOk(cookiesStatusJson())
+        } catch (e: Exception) {
+            jsonError(Response.Status.BAD_REQUEST, e.message ?: "No se pudieron guardar las cookies.")
+        }
+    }
+
+    private fun handleCookiesClear(): Response {
+        SonoraExtractor.downloader.clearCookies()
+        SonoraExtractor.clearStreamCache()
+        return jsonOk(cookiesStatusJson())
+    }
+
     private fun handleStream(session: IHTTPSession): Response {
         val params = session.parameters
         val source = params["source"]?.firstOrNull()?.lowercase().orEmpty()
@@ -289,12 +340,16 @@ class LocalSonoraServer(
         var lastCode = 502
         for (resolved in candidates) {
             if (isHead) {
+                val cookieHdr = SonoraExtractor.downloader.getCookieHeaderForUrl(resolved.url)
                 val headReq = Request.Builder()
                     .url(resolved.url)
-                    .head()
                     .header("User-Agent", NewPipeDownloader.USER_AGENT)
                     .header("Accept-Encoding", "identity")
-                    .apply { if (!rangeHeader.isNullOrBlank()) header("Range", rangeHeader) }
+                    .apply {
+                        if (cookieHdr.isNotEmpty()) header("Cookie", cookieHdr)
+                        if (!rangeHeader.isNullOrBlank()) header("Range", rangeHeader)
+                    }
+                    .head()
                     .build()
                 val upstream = try {
                     SonoraExtractor.downloader.streamClient.newCall(headReq).execute()
@@ -333,11 +388,13 @@ class LocalSonoraServer(
                 reqStart + CHUNK_SIZE - 1
             }
 
+            val cookieHdr = SonoraExtractor.downloader.getCookieHeaderForUrl(resolved.url)
             val firstReq = Request.Builder()
                 .url(resolved.url)
                 .header("User-Agent", NewPipeDownloader.USER_AGENT)
                 .header("Accept-Encoding", "identity")
                 .header("Range", "bytes=$reqStart-$firstChunkEnd")
+                .apply { if (cookieHdr.isNotEmpty()) header("Cookie", cookieHdr) }
                 .build()
 
             val upstream = try {
@@ -516,12 +573,14 @@ class LocalSonoraServer(
         }
 
         private fun fetchRangeOnce(targetUrl: String, start: Long, end: Long, useQueryRange: Boolean): Pair<Int, ByteArray?> {
+            val cookieHdr = SonoraExtractor.downloader.getCookieHeaderForUrl(targetUrl)
             val req = if (useQueryRange) {
                 val sep = if (targetUrl.contains("?")) "&" else "?"
                 Request.Builder()
                     .url("${targetUrl}${sep}range=$start-$end")
                     .header("User-Agent", NewPipeDownloader.USER_AGENT)
                     .header("Accept-Encoding", "identity")
+                    .apply { if (cookieHdr.isNotEmpty()) header("Cookie", cookieHdr) }
                     .build()
             } else {
                 Request.Builder()
@@ -529,6 +588,7 @@ class LocalSonoraServer(
                     .header("User-Agent", NewPipeDownloader.USER_AGENT)
                     .header("Accept-Encoding", "identity")
                     .header("Range", "bytes=$start-$end")
+                    .apply { if (cookieHdr.isNotEmpty()) header("Cookie", cookieHdr) }
                     .build()
             }
             SonoraExtractor.downloader.streamClient.newCall(req).execute().use { resp ->

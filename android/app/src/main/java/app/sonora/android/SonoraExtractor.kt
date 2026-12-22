@@ -478,6 +478,10 @@ object SonoraExtractor {
         streamCache.remove("${source.lowercase()}:$id")
     }
 
+    fun clearStreamCache() {
+        streamCache.clear()
+    }
+
     private fun rankAudioStreams(streams: List<AudioStream>): List<AudioStream> {
         val candidates = streams.filter { it.isUrl && !it.content.isNullOrBlank() }
         if (candidates.isEmpty()) return emptyList()

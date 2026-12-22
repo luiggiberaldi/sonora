@@ -382,3 +382,14 @@
 - Versión alineada a `1.0.15` (`package.json`, `js/config.js`, `server/app.py`, `android/app/build.gradle.kts`, `instalador-windows.iss`, `sw.js`).
 **Casos y errores:** ninguno nuevo.
 **Verificación:** `SpeedBenchTest` (`BUILD SUCCESSFUL`, `2164 KB/s`), `npm test` (19/19 en verde) y `npm run docs:check`.
+
+
+## 2026-12-22 — Soporte de sesión YouTube (`cookies.txt`) en Android (`v1.0.16`)
+
+**Contexto:** YouTube devolvió bloqueo anti-bot (`LOGIN_REQUIRED: "Sign in to confirm that you're not a bot"`) en la IP del teléfono móvil; en PC ya estaba resuelto con `cookies.txt`, pero el motor de Android solo operaba en modo anónimo.
+**Cambios:**
+- Motor Android ([NewPipeDownloader.kt](android/app/src/main/java/app/sonora/android/NewPipeDownloader.kt), [LocalSonoraServer.kt](android/app/src/main/java/app/sonora/android/LocalSonoraServer.kt), [SonoraExtractor.kt](android/app/src/main/java/app/sonora/android/SonoraExtractor.kt), [SonoraService.kt](android/app/src/main/java/app/sonora/android/SonoraService.kt)): soporte completo de `cookies.txt` en formato Netscape guardado de forma persistente en `filesDir/cookies.txt`, inyección automática del encabezado `Cookie` en peticiones a YouTube/googlevideo y endpoints `/api/cookies/status`, `/api/cookies/upload` y `/api/cookies/clear`.
+- Interfaz ([js/overlays.js](js/overlays.js)): habilitada la sección **Ajustes → Sesión de YouTube · Cookies** también en Android (mostrando *Subir cookies.txt* y *Desconectar*, ocultando solo el selector de navegador de escritorio).
+- Versión alineada a `1.0.16`.
+**Casos y errores:** ninguno nuevo.
+**Verificación:** `npm test` (19/19 en verde), `npm run docs:check` y compilación release del APK `v1.0.16`.

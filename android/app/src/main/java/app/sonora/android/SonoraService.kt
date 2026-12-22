@@ -59,6 +59,7 @@ class SonoraService : Service() {
         } else {
             startForeground(NOTIF_ID, notification)
         }
+        SonoraExtractor.downloader.initCookiesDir(filesDir)
         Thread { startServerIfNeeded() }.start()
     }
 

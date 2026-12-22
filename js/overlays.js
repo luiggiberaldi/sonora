@@ -1649,9 +1649,10 @@ function renderCookiesStatus(info) {
     badge.classList.add("is-on");
     if (detail) {
       const n = Number(info.cookie_count) || 0;
+      const where = isAndroidRuntime() ? "en este dispositivo" : "en este PC";
       detail.textContent = n > 0
-        ? `Usando cookies.txt (${n} cookies guardadas en este PC).`
-        : "Usando cookies.txt guardado en este PC.";
+        ? `Usando cookies.txt (${n} cookies guardadas ${where}).`
+        : `Usando cookies.txt guardado ${where}.`;
     }
     if (clearBtn) clearBtn.hidden = false;
   } else if (info.mode === "browser" && info.browser) {
@@ -1663,7 +1664,11 @@ function renderCookiesStatus(info) {
   } else {
     badge.textContent = "Sin cookies";
     badge.classList.remove("is-on");
-    if (detail) detail.textContent = "Modo anónimo. Si YouTube bloquea canciones, sube cookies.txt o elige Firefox.";
+    if (detail) {
+      detail.textContent = isAndroidRuntime()
+        ? "Modo anónimo. Si YouTube bloquea canciones en tu red, sube tu archivo cookies.txt."
+        : "Modo anónimo. Si YouTube bloquea canciones, sube cookies.txt o elige Firefox.";
+    }
     if (clearBtn) clearBtn.hidden = true;
   }
 }
@@ -1674,14 +1679,16 @@ function isAndroidRuntime() {
 
 async function refreshCookiesUI() {
   const section = el("settingsCookiesSection");
+  const browserDrop = el("cookiesBrowserDropdown");
   const dataHelp = el("settingDataHelp");
   if (isAndroidRuntime()) {
-    if (section) section.hidden = true;
+    if (browserDrop) browserDrop.hidden = true;
     if (dataHelp) {
       dataHelp.textContent =
         "Tu algoritmo, favoritos, listas y descargas se guardan en este dispositivo. Puedes pasarlos a otro dispositivo por código QR en tu misma Wi-Fi.";
     }
-    return;
+  } else if (browserDrop) {
+    browserDrop.hidden = false;
   }
   try {
     const res = await fetch(`${getBackendBase()}/api/cookies/status`, { cache: "no-store" });
