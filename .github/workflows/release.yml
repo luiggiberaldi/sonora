@@ -34,12 +34,13 @@ jobs:
           gradle-version: "8.14.3"
 
       - name: Decode Android Keystore (if configured)
-        if: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' }}
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
         run: |
-          echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/sonora-release.keystore"
-          echo "ANDROID_KEYSTORE_PATH=$RUNNER_TEMP/sonora-release.keystore" >> "$GITHUB_ENV"
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ]; then
+            echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/sonora-release.keystore"
+            echo "ANDROID_KEYSTORE_PATH=$RUNNER_TEMP/sonora-release.keystore" >> "$GITHUB_ENV"
+          fi
 
       - name: Build Release APK
         working-directory: android

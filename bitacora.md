@@ -163,6 +163,31 @@
 **Casos y errores:** CASO-001, CASO-002, CASO-003, ERR-001 a ERR-013 resueltos.
 **Verificación:** `python tools/bump_version.py --check`, guardia `githooks/pre-commit` en commit y compilación de `.exe` y `.apk`.
 
+## 2026-12-22 — Instalador de Windows (`Sonora-Setup-1.0.4.exe`) con Inno Setup 6
+
+**Contexto:** crear un instalador oficial de un solo archivo en español para Windows (con asistente, accesos directos y desinstalador) y limpiar la carpeta temporal `build/`.
+**Cambios:** creado [instalador-windows.iss](instalador-windows.iss), borrada la carpeta temporal `build/` y generado `dist/Sonora-Setup-1.0.4.exe` con Inno Setup 6.7.3.
+**Casos y errores:** ninguno nuevo.
+**Verificación:** compilación exitosa de Inno Setup (`dist/Sonora-Setup-1.0.4.exe`) y `npm run docs:check`. *No verificado:* ejecución directa del instalador en tu PC.
+
+## 2026-12-22 — Publicación de Release `v1.0.4` (APK + instalador Windows) y corrección de `release.yml`
+
+**Contexto:** el auto-actualizador de Android mostraba «Todavía no hay versiones publicadas en GitHub» porque `.github/workflows/release.yml` fallaba al validar `secrets` dentro de una condición `if:`.
+**Cambios:**
+- Publicado el Release oficial **`v1.0.4`** en GitHub (`https://github.com/luiggiberaldi/sonora/releases/tag/v1.0.4`) con `Sonora-v1.0.4.apk` (`5,02 MB`) y `Sonora-Setup-1.0.4.exe` (`38,95 MB`).
+- Corregido [.github/workflows/release.yml](.github/workflows/release.yml) moviendo la comprobación de `ANDROID_KEYSTORE_BASE64` dentro del bloque `run:` para que los futuros releases automáticos no fallen.
+**Casos y errores:** ninguno nuevo.
+**Verificación:** consulta directa a `https://api.github.com/repos/luiggiberaldi/sonora/releases/latest` devolviendo `v1.0.4` con ambos archivos (`Sonora-v1.0.4.apk` y `Sonora-Setup-1.0.4.exe`) y `npm run docs:check` al cierre. *No verificado:* descarga de la actualización en tu teléfono físico.
+
+## 2026-12-22 — Corrección de márgenes en Android 15+ y Release `v1.0.5`
+
+**Contexto:** en el teléfono físico con `v1.0.4`, la barra de estado superior y los botones de navegación inferiores se montaban sobre el encabezado y la barra inferior de Sonora porque `WebView` ignora `setPadding()`.
+**Cambios:**
+- [MainActivity.kt](android/app/src/main/java/app/sonora/android/MainActivity.kt): envuelto `webView` en un `FrameLayout` (`#0A0B0E`) y aplicados los insets (`systemBars` + `displayCutout` + `ime`) sobre el contenedor raíz, con iconos claros de barra de sistema.
+- Versión subida a **`1.0.5`** (`versionCode=6`) con `python tools/bump_version.py 1.0.5` y alineada en [instalador-windows.iss](instalador-windows.iss), [AGENT.md](AGENT.md) y [docs/ESTADO-ACTUAL.md](docs/ESTADO-ACTUAL.md).
+**Casos y errores:** ninguno nuevo.
+**Verificación:** `python tools/bump_version.py --check`, compilación local `:app:assembleRelease` (`Sonora-v1.0.5.apk`), publicación de Release `v1.0.5` y `npm run docs:check`. *No verificado:* prueba visual final en tu teléfono físico tras actualizar.
+
 ## 2026-12-22 — Velocidad de inicio y protección del sonido
 
 **Contexto:** conservar las pruebas de reproducción y definir cómo evaluar mejoras sin degradar el audio ni la respuesta del sistema.
