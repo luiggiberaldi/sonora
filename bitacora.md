@@ -1,0 +1,171 @@
+# Bitácora de cambios — Sonora
+
+> **Regla:** las entradas nuevas se agregan **al final** (la más reciente abajo). Fecha siempre `AAAA-MM-DD`.
+> **Cómo funciona el sistema hoy:** [docs/ESTADO-ACTUAL.md](docs/ESTADO-ACTUAL.md).
+
+---
+
+## 2026-12-22 — Adopción del sistema de documentación de Precios al Día LAN
+
+**Contexto:** el dueño pidió copiar en Sonora el mismo sistema de documentación de *Precios al Día LAN* para tener memoria viva, bitácora, registro de errores, casos, pendientes y revisión automática en español sencillo.
+**Cambios:**
+- Raíz: creados `AGENT.md`, `bitacora.md`, `PENDIENTES.md` y agregado `docs:check` / `docs:check:staged` en `package.json`.
+- Ley y registros: creados `docs/LEY-DOCUMENTACION.md`, `docs/ESTADO-ACTUAL.md` (Memoria Viva), `docs/ERRORES.md` (con `ERR-001` abierto sobre el bloqueo anti-bot de YouTube en PC), `docs/casos/INDICE.md`, `docs/casos/_PLANTILLA-CASO.md` y `docs/casos/CASO-001-sistema-documentacion.md`.
+- Manual del sistema: creados `docs/sistema/INICIO.md`, `docs/sistema/MANTENIMIENTO.md`, `docs/sistema/GLOSARIO.md`, `docs/sistema/MAPA-CODIGO-DOCS.json` y 4 fichas de módulos en `docs/sistema/modulos/` (`REPRODUCTOR-Y-AUDIO.md`, `INTERFAZ-Y-RECOMENDADOR.md`, `BACKEND-LOCAL.md`, `ANDROID-Y-ACTUALIZACIONES.md`).
+- Verificador automático: creados `scripts/docs-check.mjs` (adaptado a las carpetas reales de Sonora) y `githooks/pre-commit`.
+**Casos y errores:** CASO-001, ERR-001.
+**Verificación:** `node scripts/docs-check.mjs --strict` y `npm run docs:check` ejecutados al cierre (sin errores de enlaces, IDs, casos ni mapa). No se tocó código de reproducción ni Android.
+
+## 2026-12-22 — Auditoría de Sonora y propuesta de corrección general
+
+**Contexto:** conservar el diagnóstico y ordenar las reparaciones por impacto en el oyente.  
+**Cambios:** [auditoría](docs/auditorias/AUDITORIA-SONORA-2026-12-22.md), [propuesta](docs/propuestas/2026-12-22-correccion-general-sonora.md), índice, errores abiertos y P-004 pendiente de decisión. Sin cambios de aplicación ni datos.  
+**Casos y errores:** [CASO-002](docs/casos/CASO-002-auditoria-sonora.md), ERR-001 previo y ERR-002 a ERR-013 nuevos.  
+**Verificación:** revisión documental estricta, enlaces y distribución de los 20 puntos. Correcciones sin implementar. Android físico y ejecutable de Windows no verificados.
+
+## 2026-12-22 — Skill `/auditar-sonora` exclusivo para Sonora
+
+**Contexto:** crear un comando propio (`/auditar-sonora`) dentro del proyecto con reglas obligatorias de máxima calidad de audio, máxima velocidad en todas las versiones (con paginación donde corresponda), responsividad 100%, dropdowns con bordes redondeados y la mejor UI/UX, sin solaparse con el `/auditar-pestana` global.
+**Cambios:** creados `.agents/skills/auditar-sonora/SKILL.md` y sus guías en `.agents/skills/auditar-sonora/references/` (`filtros-sonora.md`, `puntuacion.md` y `comparacion.md`). No se modificó código de la app ni datos del usuario.
+**Casos y errores:** ninguno nuevo.
+**Verificación:** `npm run docs:check` ejecutado al cierre.
+
+## 2026-12-22 — Revisión de P-005 con `/auditar-sonora` y actualización del plan
+
+**Contexto:** alinear la propuesta `P-005` de velocidad y calidad de audio con todas las reglas nuevas de `/auditar-sonora` antes de iniciar su implementación.
+**Cambios:** archivada la revisión en [AUDITORIA-P005-SONORA-2026-12-22.md](docs/auditorias/AUDITORIA-P005-SONORA-2026-12-22.md), actualizada [P-005](docs/propuestas/2026-12-22-velocidad-y-calidad-audio.md) (sincronía obligatoria de `android/app/src/main/assets/www/`, paginación obligatoria en el punto 05, separación de bloqueos `P-001`, prueba de formato real en Android, arranque `.exe`/`sw.js` y criterios de responsividad 100% + dropdowns redondeados) y actualizado [PENDIENTES.md](PENDIENTES.md). Sin cambios de código ni datos del usuario.
+**Casos y errores:** [CASO-003](docs/casos/CASO-003-velocidad-audio.md), ERR-001 y ERR-010 relacionados.
+**Verificación:** `npm run docs:check` ejecutado al cierre.
+
+## 2026-12-22 — Etapa 1 de P-005 (medición ligera, preparación compartida y caché acotado)
+
+**Contexto:** ejecutar los puntos `12`, `03` y `10` de [P-005](docs/propuestas/2026-12-22-velocidad-y-calidad-audio.md) para reducir trabajo duplicado al preparar canciones, acotar la memoria del caché y medir tiempos sin tocar la calidad de audio ni los datos personales.
+**Cambios:**
+- Backend PC ([server/app.py](server/app.py)): resolución compartida por tarea en vuelo (`_resolve_inflight` con `asyncio.shield` para que cancelar `/api/audio-info` o `/api/prefetch` no corte el audio), caché LRU acotado (`RESOLVE_CACHE_MAX = 200`) con purga de vencidas y cabeceras/campos seguros de medición (`X-Sonora-Cache`, `X-Sonora-Resolve-Ms`, `X-Sonora-Verification`).
+- Motor Android ([SonoraExtractor.kt](android/app/src/main/java/app/sonora/android/SonoraExtractor.kt) y [LocalSonoraServer.kt](android/app/src/main/java/app/sonora/android/LocalSonoraServer.kt)): resolución compartida en vuelo (`CompletableFuture`), caché acotado (`STREAM_CACHE_MAX = 150`) con purga de vencidas y cabeceras/campos de tiempo.
+- Interfaz Web y copia Android ([js/api.js](js/api.js), [js/audio.js](js/audio.js) y sus copias sincronizadas en `android/app/src/main/assets/www/js/`): promesas compartidas entre `prefetchLocalTrack` y `fetchAudioInfo`, caché LRU con vencimiento (sin borrados totales bruscos) y monitor local opcional `window.__sonoraPerf` apagado por defecto y sin datos privados.
+**Casos y errores:** [CASO-003](docs/casos/CASO-003-velocidad-audio.md), [P-005](PENDIENTES.md).
+**Verificación:** `node --check js/api.js`, `node --check js/audio.js`, `python -m py_compile server/app.py`, prueba automática aislada en PC (3 peticiones simultáneas = 1 extracción real, cancelación aislada, hit en `0 ms`, purga de vencidas y tope exacto en 200 entradas), paridad de hash en `android/app/src/main/assets/www/js/` y `npm run docs:check`. *No verificado:* compilación Gradle de Kotlin (no hay Gradle en este equipo), ejecutable `.exe` y pruebas físicas en teléfono Android.
+
+## 2026-12-22 — Ajustes acotados de P-005 (04, 08 y 06)
+
+**Contexto:** aplicar los tres ajustes de bajo riesgo de [P-005](docs/propuestas/2026-12-22-velocidad-y-calidad-audio.md): aplazar recomendaciones hasta que la canción actual suene estable (`04`), compartir búsquedas idénticas en curso (`08`) y conservar/reutilizar la información real de calidad de archivos descargados sin internet (`06`).
+**Cambios:**
+- Recomendaciones (`04`): en [js/audio.js](js/audio.js), `playTrackAsMix` espera a que la pista elegida arranque estable (`waitForPlaybackStable`) antes de pedir el mix de 20 canciones.
+- Búsquedas (`08`): deduplicación en vuelo en [js/api.js](js/api.js) (respetando cancelación por llamador para no mostrar resultados antiguos), [server/app.py](server/app.py) (`_search_inflight` con `asyncio.shield`) y [SonoraExtractor.kt](android/app/src/main/java/app/sonora/android/SonoraExtractor.kt) (`searchInflight`).
+- Descargas locales (`06`): [js/offline.js](js/offline.js) guarda la información real recibida por cabeceras (`X-Sonora-Codec`, `X-Sonora-Bitrate`, `X-Sonora-SampleRate`, `X-Sonora-Loudness`) al descargar, [LocalSonoraServer.kt](android/app/src/main/java/app/sonora/android/LocalSonoraServer.kt) expone esas cabeceras en Android y [js/audio.js](js/audio.js) la reutiliza al reproducir sin red sin inventar calidad ni hacer consultas innecesarias.
+- Copia web Android: sincronizados `js/api.js`, `js/audio.js` y `js/offline.js` hacia `android/app/src/main/assets/www/js/`.
+**Casos y errores:** [CASO-003](docs/casos/CASO-003-velocidad-audio.md), [P-005](PENDIENTES.md).
+**Verificación:** `node --check` en los 3 archivos JS, `py_compile` en `server/app.py`, prueba automática de búsqueda simultánea en PC (2 búsquedas equivalentes = 1 ejecución real), paridad de hash con Android `assets/www/js/` y `npm run docs:check`. *No verificado:* compilación Gradle de Kotlin, ejecutable `.exe` y pruebas físicas en teléfono Android.
+
+## 2026-12-22 — Paginación obligatoria (`P-005` #05) y dropdown redondeado en Ajustes
+
+**Contexto:** aplicar el punto `05` de [P-005](docs/propuestas/2026-12-22-velocidad-y-calidad-audio.md) (paginación en listas largas y Buscar) y eliminar el último selector nativo cuadrado (`<select>`) en Ajustes según `/auditar-sonora`.
+**Cambios:**
+- Paginación (`05`): en [js/views.js](js/views.js) añadida paginación con controles `Anterior / Siguiente` e indicador de rango en Favoritos, Biblioteca (Descargas, Favoritos, Artistas, Historial), Mis listas (Descargas, Historial y detalle de lista, 25 por página) y Buscar (hasta 30 resultados, 10 por página).
+- Dropdown redondeado: en [index.html](index.html) y [js/overlays.js](js/overlays.js) reemplazado `<select id="cookiesBrowserSelect">` por un menú desplegable propio con bordes redondeados (`#cookiesBrowserDropdown`, cierre con Escape y clic fuera).
+- Estilos responsivos: en [css/components.css](css/components.css) añadidos estilos de `.pagination-bar` y `.sonora-dropdown` con bordes redondeados, ancho acotado en móvil (`max-width: calc(100vw - 48px)`) y botones táctiles de `44 px` en pantallas `≤ 600 px`.
+- Copia web Android: sincronizados `index.html`, `css/components.css`, `js/views.js` y `js/overlays.js` hacia `android/app/src/main/assets/www/`.
+**Casos y errores:** [CASO-003](docs/casos/CASO-003-velocidad-audio.md), [P-005](PENDIENTES.md).
+**Verificación:** `node --check` en `js/views.js` y `js/overlays.js`, comprobación de cero `<select>` nativos restantes en la interfaz, paridad de hash en `android/app/src/main/assets/www/` y `npm run docs:check`. *No verificado:* prueba visual interactiva en navegador/móvil físico ni compilación APK.
+
+## 2026-12-22 — Anticipación acotada (`P-005` #02)
+
+**Contexto:** aplicar el punto `02` de [P-005](docs/propuestas/2026-12-22-velocidad-y-calidad-audio.md) para evitar que re-renderizar vistas o resultados prepare todo el catálogo en segundo plano y compita con la canción activa.
+**Cambios:**
+- [js/app.js](js/app.js): `prewarmTrackList` inspecciona ahora únicamente los primeros `maxCount` candidatos probables (`2` en Principal, `1` en Buscar y Favoritos) en lugar de avanzar por todo el catálogo; cancela trabajo obsoleto al cambiar de vista (`cancelObsoletePrewarm`), no prepara nada mientras el reproductor está cargando (`state.player.buffering`) y eleva el retardo de hover de `100 ms` a `260 ms` con cancelación al retirar el puntero (manteniendo preparación inmediata al pulsar).
+- [js/api.js](js/api.js): `prefetchLocalTrack` acepta señal de cancelación opcional `{ signal }` sin cortar consultas activas compartidas.
+- Copia web Android: sincronizados `js/api.js` y `js/app.js` hacia `android/app/src/main/assets/www/js/`.
+**Casos y errores:** [CASO-003](docs/casos/CASO-003-velocidad-audio.md), [P-005](PENDIENTES.md).
+**Verificación:** `node --check` en `js/api.js` y `js/app.js`, comprobación lógica de 20 re-renders sobre 30 resultados (`1` sola pista preparada), paridad de hash en `android/app/src/main/assets/www/js/` y `npm run docs:check`. *No verificado:* pruebas en navegador/móvil físico.
+
+## 2026-12-22 — Fase 1 de P-004 (protección de biblioteca, borrados y respaldos)
+
+**Contexto:** cerrar la fase 1 de [P-004](docs/propuestas/2026-12-22-correccion-general-sonora.md) (`ERR-002`, `ERR-003`, `ERR-005`, `ERR-006`, `ERR-007`, `ERR-008` y `ERR-012`) para proteger favoritos, listas, historial, búsquedas y descargas contra falta de espacio y borrados accidentales.
+**Cambios:**
+- [js/overlays.js](js/overlays.js): `handleResetAll` ahora conserva la música descargada salvo que el usuario confirme explícitamente borrarla en un segundo aviso con cantidad y peso (`ERR-005`).
+- [js/store.js](js/store.js): `resetAllData` limpia también `state.search` en memoria junto con `state.recentSearches` (`ERR-008`).
+- [js/app.js](js/app.js): `scheduleTasteDiskBackup` respeta `isTasteResetPending()` y cancela el temporizador al restablecer el algoritmo (`ERR-007`).
+- Copia web Android: sincronizados `js/utils.js`, `js/store.js`, `js/overlays.js` y `js/app.js` hacia `android/app/src/main/assets/www/js/`.
+- Documentación: marcados como `Resuelto` en [docs/ERRORES.md](docs/ERRORES.md) los 7 errores de la fase 1 y actualizado [PENDIENTES.md](PENDIENTES.md).
+**Casos y errores:** [CASO-002](docs/casos/CASO-002-auditoria-sonora.md), ERR-002, ERR-003, ERR-005, ERR-006, ERR-007, ERR-008, ERR-012.
+**Verificación:** `node --check` en `js/store.js`, `js/overlays.js`, `js/app.js`; prueba automática aislada de `js/store.js` verificando rollback sin espacio (`ERR-002`), listas homónimas separadas y deduplicación (`ERR-003`/`ERR-012`), `keepOffline` (`ERR-005`), limpieza total de búsquedas (`ERR-008`) y bandera `tasteResetPending` (`ERR-007`); paridad de hash en Android `assets/www/js/`; y `npm run docs:check`. *No verificado:* pruebas en navegador real, `.exe` y teléfono Android físico.
+
+## 2026-12-22 — Fase 2 de P-004 (validación de descargas reales y cancelaciones)
+
+**Contexto:** cerrar los puntos técnicos de la fase 2 de [P-004](docs/propuestas/2026-12-22-correccion-general-sonora.md) (`ERR-004` y `ERR-011`) para garantizar que nunca se guarden archivos corruptos o truncados como música offline y que cancelar una descarga no se cuente como error.
+**Cambios:**
+- [js/offline.js](js/offline.js): añadida verificación contra descargas truncadas (`job.totalBytes > 0 && blob.size < job.totalBytes`) junto a la validación previa de MIME y firma binaria real (`ERR-004`), y confirmada la separación limpia de `downloaded / cancelled / failed` en `downloadTracksBatch` (`ERR-011`).
+- Copia web Android: sincronizado `js/offline.js` hacia `android/app/src/main/assets/www/js/offline.js`.
+- Documentación: marcados como `Resuelto` `ERR-004` y `ERR-011` en [docs/ERRORES.md](docs/ERRORES.md) y actualizado [PENDIENTES.md](PENDIENTES.md).
+**Casos y errores:** [CASO-002](docs/casos/CASO-002-auditoria-sonora.md), ERR-004, ERR-011.
+**Verificación:** `node --check js/offline.js`; prueba automática aislada rechazando `text/html`, MIME falso, y archivo WebM truncado (`2048 / 4096 B`), aceptando WebM/Opus y M4A/AAC válidos, y confirmando `2 completadas, 1 cancelada, 0 fallidas` al cancelar 1 de 3 descargas; paridad de hash con Android; y `npm run docs:check`. *No verificado:* reproducción física en navegador/teléfono Android.
+
+## 2026-12-22 — Fase 3 de P-004 (confirmación QR, textos en Android y versiones alineadas)
+
+**Contexto:** cerrar los puntos técnicos de la fase 3 de [P-004](docs/propuestas/2026-12-22-correccion-general-sonora.md) (`ERR-009`, `ERR-010` y `ERR-013`).
+**Cambios:**
+- [js/app.js](js/app.js): ampliada la confirmación previa al abrir enlaces QR (`checkIncomingBackupToken`) con historial y aviso claro de combinación sin borrado (`ERR-009`).
+- [js/overlays.js](js/overlays.js): `handleResetTaste` detecta Android (`isAndroidRuntime()`) para mostrar textos propios del teléfono y no invocar `/api/taste/reset` de PC (`ERR-010`).
+- [tools/bump_version.py](tools/bump_version.py): añadido modo `--check` y soporte para actualizar también `android/app/src/main/assets/www/js/config.js` (`ERR-013`).
+- Copia web Android: sincronizados `js/app.js`, `js/overlays.js` y `js/config.js` hacia `android/app/src/main/assets/www/js/`.
+- Documentación: marcados como `Resuelto` `ERR-009`, `ERR-010` y `ERR-013` en [docs/ERRORES.md](docs/ERRORES.md) y actualizado [PENDIENTES.md](PENDIENTES.md).
+**Casos y errores:** [CASO-002](docs/casos/CASO-002-auditoria-sonora.md), ERR-009, ERR-010, ERR-013.
+**Verificación:** `node --check` en `js/app.js` y `js/overlays.js`, `py_compile` y `python tools/bump_version.py --check` (`1.0.3` alineado en los 5 archivos), paridad de hash con Android `assets/www/js/` y `npm run docs:check`. *No verificado:* prueba física en teléfono Android y `.exe` de Windows.
+
+## 2026-12-22 — Actualización de README.md y cierre de P-002
+
+**Contexto:** cerrar [P-002](PENDIENTES.md) quitando referencias viejas a Audius/SoundCloud y reflejando el estado real de Sonora (`v1.0.3`, YouTube, Web/PWA, Windows `.exe`, Android `.apk`, EQ de 10 bandas, offline y QR).
+**Cambios:** reescrito [README.md](README.md) alineado con [docs/ESTADO-ACTUAL.md](docs/ESTADO-ACTUAL.md) y movido `P-002` a la sección **Hechos** de [PENDIENTES.md](PENDIENTES.md). Sin cambios de código ni datos del usuario.
+**Casos y errores:** ERR-013 previo cerrado, P-002 cerrado.
+**Verificación:** `npm run docs:check` y `python tools/bump_version.py --check` ejecutados al cierre.
+
+## 2026-12-22 — Verificación de cookies de YouTube en PC y cierre de P-001 / ERR-001
+
+**Contexto:** comprobar el estado real de `P-001` / `ERR-001` en PC sin exponer datos de sesión.
+**Cambios:** cerrados `ERR-001` en [docs/ERRORES.md](docs/ERRORES.md) y `P-001` en [PENDIENTES.md](PENDIENTES.md), y actualizada la línea correspondiente en [docs/ESTADO-ACTUAL.md](docs/ESTADO-ACTUAL.md). Sin cambios de código ni modificación de archivos de cookies.
+**Casos y errores:** ERR-001 cerrado, P-001 cerrado.
+**Verificación:** prueba real en PC con `server/cookies.txt` activo (ignorado en `.gitignore`) sobre 3 canciones públicas: 3/3 resueltas al primer intento en OPUS (`131`, `133`, `129 kbps`), cero reintentos anti-bot (`retry=False`), tiempos `3,87 s`, `2,84 s` y `6,09 s` (mediana `3,87 s`), y `npm run docs:check` al cierre. *No verificado:* escucha en altavoces y reproducción en Android físico.
+
+## 2026-12-22 — Activación del guardia automático `pre-commit` y cierre de P-003
+
+**Contexto:** activar el revisor automático de documentación antes de cada commit según [P-003](PENDIENTES.md).
+**Cambios:** configurado `git config core.hooksPath githooks` en el repositorio local y cerrado `P-003` en [PENDIENTES.md](PENDIENTES.md). Sin cambios de código ni datos del usuario.
+**Casos y errores:** CASO-001, P-003 cerrado.
+**Verificación:** `git config --get core.hooksPath` devolvió `githooks`, `githooks/pre-commit` presente y `npm run docs:check` ejecutado al cierre.
+
+## 2026-12-22 — Auditoría en vivo `/auditar-sonora` y corrección de hallazgos
+
+**Contexto:** probar en vivo todas las pestañas de Sonora en escritorio (`1366×768`) y móvil (`360×800`) con `/auditar-sonora` antes de empaquetar el `.exe`, y corregir los hallazgos detectados.
+**Cambios:**
+- [js/views.js](js/views.js) y [css/components.css](css/components.css): asegurado clic directo con ratón en `Siguiente / Anterior` de paginación (`preventDefault`/`stopPropagation`, `z-index`, `pointer-events: none` en íconos SVG), alternancia limpia de `Reproducir / Pausar` en Resultado principal y altura táctil de `44 px` en botones de Ajustes en móvil (`≤ 600 px`).
+- [js/overlays.js](js/overlays.js): interceptado `Escape` / `cancel` cuando `#cookiesBrowserMenu` está abierto para cerrar solo el dropdown sin cerrar Ajustes.
+- [js/ui.js](js/ui.js): omitido texto duplicado `YouTube` en `.row-genre` cuando coincide con la insignia de fuente.
+- Copia web Android: sincronizados `js/views.js`, `js/overlays.js`, `js/ui.js` y `css/components.css` hacia `android/app/src/main/assets/www/`.
+**Casos y errores:** ninguno nuevo.
+**Verificación:** auditoría en vivo en navegador (`1366×768` y `360×800`, 0 errores en consola, audio real OPUS `125k–137k`, 0 desborde horizontal, 0 `<select>` nativos), re-verificación en vivo confirmando clic de ratón en `Siguiente`/`Anterior`, `Escape` en dos pasos y `#resetTasteBtn` a `44 px`, `node --check`, paridad de hash en Android y `npm run docs:check`. *No verificado:* re-captura visual tras el último ajuste CSS de `Reproducir / Pausar` y `.row-genre`, `.exe` de Windows y Android físico.
+
+## 2026-12-22 — Mejoras de Android (botón Atrás inteligente, pausa por audífonos/AudioFocus y márgenes Android 15+)
+
+**Contexto:** aplicar los hallazgos seguros (`03` y `04`) de la auditoría `/auditar-sonora` de Android y corregir el comportamiento del botón/gesto Atrás del teléfono para que nunca saque de la app cuando hay paneles o pantallas internas abiertas.
+**Cambios:**
+- Botón/gesto Atrás ([js/app.js](js/app.js) y [MainActivity.kt](android/app/src/main/java/app/sonora/android/MainActivity.kt)): añadido `window.__sonoraHandleBack()` que primero cierra el dropdown o el diálogo superior abierto (`REPRODUCIENDO AHORA`, Cola, Ajustes, menús), luego sale de una lista abierta, luego vuelve a Principal, y solo minimiza la app si ya estás en Principal sin paneles abiertos.
+- AudioFocus y desconexión de audífonos ([SonoraService.kt](android/app/src/main/java/app/sonora/android/SonoraService.kt)): añadido `AudioFocusRequest` / `requestAudioFocus` y receptor `ACTION_AUDIO_BECOMING_NOISY` para pausar automáticamente al desconectar audífonos/Bluetooth o recibir llamadas/otros audios.
+- Android 15+ y limpieza ([MainActivity.kt](android/app/src/main/java/app/sonora/android/MainActivity.kt) y [LocalSonoraServer.kt](android/app/src/main/java/app/sonora/android/LocalSonoraServer.kt)): aplicados `WindowInsetsCompat.Type.systemBars()` al `WebView` para respetar barra superior y gestos, y retirado `"soundcloud"` de `/api/health`.
+- Copia web Android: sincronizado `js/app.js` hacia `android/app/src/main/assets/www/js/app.js`.
+**Casos y errores:** ninguno nuevo.
+**Verificación:** `node --check js/app.js`, paridad de hash en `android/app/src/main/assets/www/js/app.js` y `npm run docs:check`. *No verificado:* compilación Gradle de Kotlin (no hay Gradle en este equipo) y pruebas físicas en teléfono Android.
+
+## 2026-12-22 — Preparación de versión `v1.0.4` (commit integral + empaquetado `.exe` y `.apk`)
+
+**Contexto:** consolidar todo el trabajo acumulado (documentación viva, `/auditar-sonora`, velocidad `P-005`, protección de datos `P-004`, cierre de `P-001`/`P-002`/`P-003`, paginación, dropdown redondeado y mejoras de Android) en la versión **`1.0.4`** (`versionCode=5`) y generar los instaladores locales de Windows y Android.
+**Cambios:** subida de versión con `python tools/bump_version.py 1.0.4` (alineada en `package.json`, `js/config.js`, `android/app/src/main/assets/www/js/config.js`, `server/app.py` y `android/app/build.gradle.kts`), añadido `build/` a `.gitignore` y actualizados [AGENT.md](AGENT.md) y [docs/ESTADO-ACTUAL.md](docs/ESTADO-ACTUAL.md).
+**Casos y errores:** CASO-001, CASO-002, CASO-003, ERR-001 a ERR-013 resueltos.
+**Verificación:** `python tools/bump_version.py --check`, guardia `githooks/pre-commit` en commit y compilación de `.exe` y `.apk`.
+
+## 2026-12-22 — Velocidad de inicio y protección del sonido
+
+**Contexto:** conservar las pruebas de reproducción y definir cómo evaluar mejoras sin degradar el audio ni la respuesta del sistema.
+**Cambios:** [auditoría](docs/auditorias/AUDITORIA-VELOCIDAD-AUDIO-2026-12-22.md), [propuesta P-005](docs/propuestas/2026-12-22-velocidad-y-calidad-audio.md), índice y pendientes. Sin implementación.
+**Casos y errores:** [CASO-003](docs/casos/CASO-003-velocidad-audio.md) y seguimiento de ERR-001.
+**Verificación:** revisión de documentación, enlaces, cálculos y doce medidas. El efecto de la propuesta sigue sin verificar.

@@ -8,11 +8,19 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayInputStream
 import java.io.IOException
+import java.io.InputStream
+import java.net.Inet4Address
+import java.net.NetworkInterface
+import java.security.SecureRandom
+import java.util.ArrayDeque
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
+import java.util.concurrent.Future
 
 class LocalSonoraServer(
-    private val assets: AssetManager,
+    private val assets: AssetManager?,
     port: Int = PORT
-) : NanoHTTPD("127.0.0.1", port) {
+) : NanoHTTPD(port) {
 
     override fun serve(session: IHTTPSession): Response {
         val uri = session.uri ?: "/"
@@ -30,6 +38,8 @@ class LocalSonoraServer(
                 uri == "/api/related" -> handleRelated(session)
                 uri == "/api/prefetch" -> handleAudioInfo(session)
                 uri == "/api/audio-info" -> handleAudioInfo(session)
+                uri == "/api/backup" && method == Method.POST -> handleBackupCreate(session)
+                uri.startsWith("/api/backup/") && method == Method.GET -> handleBackupGet(uri.removePrefix("/api/backup/"))
                 uri == "/api/stream" -> handleStream(session)
                 uri == "/sw.js" -> newFixedLengthResponse(
                     Response.Status.OK,
@@ -51,7 +61,7 @@ class LocalSonoraServer(
             put("yt_dlp", "NewPipeExtractor 0.27.1")
             put("ffmpeg", true)
             put("cookies", false)
-            put("sources", JSONArray().put("youtube").put("soundcloud"))
+            put("sources", JSONArray().put("youtube"))
         }
         return jsonOk(json)
     }
@@ -145,7 +155,8 @@ class LocalSonoraServer(
         }
 
         return try {
-            val resolved = SonoraExtractor.resolveAudioStream(source, id)
+            val result = SonoraExtractor.resolveAudioStreamsWithMeta(source, id)
+            val resolved = result.streams.first()
             val audio = JSONObject().apply {
                 put("ext", resolved.ext)
                 put("abr", resolved.bitrate)
@@ -154,11 +165,94 @@ class LocalSonoraServer(
             }
             jsonOk(JSONObject().apply {
                 put("ok", true)
+                put("cached", result.cacheState == "hit")
+                put("cacheState", result.cacheState)
+                put("resolveMs", result.resolveMs)
+                put("verificationRetry", false)
                 put("audio", audio)
             })
         } catch (e: Exception) {
             Log.w(TAG, "AudioInfo/Prefetch failed ($source:$id)", e)
             jsonOk(JSONObject().put("ok", false))
+        }
+    }
+
+    private fun handleBackupCreate(session: IHTTPSession): Response {
+        val files = HashMap<String, String>()
+        try {
+            session.parseBody(files)
+        } catch (e: Exception) {
+            return jsonError(Response.Status.BAD_REQUEST, "No se pudo leer el respaldo.")
+        }
+        val raw = files["postData"].orEmpty()
+        if (raw.isEmpty() || raw.length > 2 * 1024 * 1024) {
+            return jsonError(Response.Status.BAD_REQUEST, "El respaldo está vacío o supera el límite de 2 MB.")
+        }
+        val payload = try {
+            JSONObject(raw)
+        } catch (_: Exception) {
+            return jsonError(Response.Status.BAD_REQUEST, "El respaldo no es un JSON válido.")
+        }
+        val now = System.currentTimeMillis()
+        backupStore.entries.removeIf { now - it.value.first >= BACKUP_TTL_MS }
+        val token = generateBackupToken()
+        backupStore[token] = now to payload.toString()
+
+        val lan = detectLanIp()
+        val base = if (lan.isNotEmpty()) "http://$lan:$PORT" else "http://localhost:$PORT"
+        val shareUrl = "$base/?import=$token"
+        val json = JSONObject().apply {
+            put("ok", true)
+            put("token", token)
+            put("url", shareUrl)
+            put("expiresIn", (BACKUP_TTL_MS / 1000L).toInt())
+            put("qrSvg", "")
+        }
+        return jsonOk(json)
+    }
+
+    private fun handleBackupGet(rawToken: String): Response {
+        val token = rawToken.trim()
+        if (!BACKUP_TOKEN_RE.matches(token)) {
+            return jsonError(Response.Status.BAD_REQUEST, "Código de respaldo no válido.")
+        }
+        val entry = backupStore[token]
+        val now = System.currentTimeMillis()
+        if (entry == null || now - entry.first >= BACKUP_TTL_MS) {
+            backupStore.remove(token)
+            return jsonError(Response.Status.NOT_FOUND, "El respaldo expiró o no existe.")
+        }
+        val json = JSONObject().apply {
+            put("ok", true)
+            put("backup", JSONObject(entry.second))
+        }
+        return jsonOk(json)
+    }
+
+    private fun generateBackupToken(): String {
+        val alphabet = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+        val rnd = SecureRandom()
+        return (1..8).map { alphabet[rnd.nextInt(alphabet.length)] }.joinToString("")
+    }
+
+    private fun detectLanIp(): String {
+        return try {
+            val ifaces = NetworkInterface.getNetworkInterfaces() ?: return ""
+            while (ifaces.hasMoreElements()) {
+                val iface = ifaces.nextElement()
+                if (!iface.isUp || iface.isLoopback) continue
+                val addrs = iface.inetAddresses
+                while (addrs.hasMoreElements()) {
+                    val addr = addrs.nextElement()
+                    if (addr is Inet4Address && !addr.isLoopbackAddress) {
+                        val ip = addr.hostAddress.orEmpty()
+                        if (ip.isNotEmpty()) return ip
+                    }
+                }
+            }
+            ""
+        } catch (_: Exception) {
+            ""
         }
     }
 
@@ -171,65 +265,150 @@ class LocalSonoraServer(
         }
 
         val rangeHeader = session.headers["range"]
+        val isHead = session.method == Method.HEAD
         return try {
-            val resolved = SonoraExtractor.resolveAudioStream(source, id)
-            proxyAudio(source, id, resolved, rangeHeader, retried = false)
+            val result = SonoraExtractor.resolveAudioStreamsWithMeta(source, id)
+            val resp = proxyAudioCandidates(source, id, result.streams, rangeHeader, isHead = isHead, retried = false)
+            resp.addHeader("X-Sonora-Cache", result.cacheState)
+            resp.addHeader("X-Sonora-Resolve-Ms", result.resolveMs.toString())
+            resp
         } catch (e: Exception) {
             Log.w(TAG, "Stream resolve failed ($source:$id)", e)
             jsonError(Response.Status.INTERNAL_ERROR, "No se pudo obtener el audio: ${e.message}")
         }
     }
 
-    private fun proxyAudio(
+    private fun proxyAudioCandidates(
         source: String,
         id: String,
-        resolved: ResolvedStream,
+        candidates: List<ResolvedStream>,
         rangeHeader: String?,
+        isHead: Boolean,
         retried: Boolean
     ): Response {
-        val reqBuilder = Request.Builder()
-            .url(resolved.url)
-            .header("User-Agent", NewPipeDownloader.USER_AGENT)
-            .header("Accept-Encoding", "identity")
-        if (!rangeHeader.isNullOrBlank()) {
-            reqBuilder.header("Range", rangeHeader)
+        var lastCode = 502
+        for (resolved in candidates) {
+            if (isHead) {
+                val headReq = Request.Builder()
+                    .url(resolved.url)
+                    .head()
+                    .header("User-Agent", NewPipeDownloader.USER_AGENT)
+                    .header("Accept-Encoding", "identity")
+                    .apply { if (!rangeHeader.isNullOrBlank()) header("Range", rangeHeader) }
+                    .build()
+                val upstream = try {
+                    SonoraExtractor.downloader.streamClient.newCall(headReq).execute()
+                } catch (e: Exception) {
+                    Log.w(TAG, "HEAD error for $source:$id (${resolved.ext}): ${e.message}")
+                    continue
+                }
+                if (upstream.code in listOf(401, 403, 404, 410) || (!upstream.isSuccessful && upstream.code != 206)) {
+                    lastCode = upstream.code
+                    upstream.close()
+                    continue
+                }
+                val contentType = upstream.header("Content-Type") ?: resolved.mimeType
+                val contentLength = upstream.header("Content-Length")?.toLongOrNull() ?: -1L
+                val status = if (upstream.code == 206) Response.Status.PARTIAL_CONTENT else Response.Status.OK
+                val contentRange = upstream.header("Content-Range")
+                upstream.close()
+                val headResp = newFixedLengthResponse(status, contentType, "")
+                headResp.addHeader("Accept-Ranges", "bytes")
+                headResp.addHeader("Cache-Control", "no-store")
+                headResp.addHeader("Connection", "close")
+                if (contentLength >= 0) headResp.addHeader("Content-Length", contentLength.toString())
+                contentRange?.let { headResp.addHeader("Content-Range", it) }
+                return withCors(headResp)
+            }
+
+            // Parseamos el Range del cliente (si lo hay). Siempre pedimos a YouTube en bloques acotados
+            // de 512 KB en paralelo para evitar el throttling de ~30 KB/s de googlevideo.com en GET abiertos.
+            val parsedRange = parseClientRange(rangeHeader)
+            val clientWantedRange = parsedRange != null
+            val reqStart = parsedRange?.first ?: 0L
+            val reqEnd = parsedRange?.second
+            val firstChunkEnd = if (reqEnd != null) {
+                minOf(reqEnd, reqStart + CHUNK_SIZE - 1)
+            } else {
+                reqStart + CHUNK_SIZE - 1
+            }
+
+            val firstReq = Request.Builder()
+                .url(resolved.url)
+                .header("User-Agent", NewPipeDownloader.USER_AGENT)
+                .header("Accept-Encoding", "identity")
+                .header("Range", "bytes=$reqStart-$firstChunkEnd")
+                .build()
+
+            val upstream = try {
+                SonoraExtractor.downloader.streamClient.newCall(firstReq).execute()
+            } catch (e: Exception) {
+                Log.w(TAG, "Upstream error for $source:$id (${resolved.ext}): ${e.message}")
+                continue
+            }
+
+            if (upstream.code in listOf(401, 403, 404, 410) || (!upstream.isSuccessful && upstream.code != 206)) {
+                lastCode = upstream.code
+                upstream.close()
+                continue
+            }
+
+            val contentType = upstream.header("Content-Type") ?: resolved.mimeType
+            val upstreamRange = upstream.header("Content-Range")
+            val totalSize = parseTotalFromContentRange(upstreamRange)
+                ?: if (upstream.code == 200) (upstream.header("Content-Length")?.toLongOrNull() ?: -1L) else -1L
+
+            val firstBytes = try {
+                upstream.use { it.body?.bytes() }
+            } catch (e: Exception) {
+                Log.w(TAG, "First chunk read failed for $source:$id: ${e.message}")
+                null
+            }
+            if (firstBytes == null || firstBytes.isEmpty()) {
+                continue
+            }
+
+            val finalEnd = when {
+                reqEnd != null && totalSize > 0 -> minOf(reqEnd, totalSize - 1)
+                totalSize > 0 -> totalSize - 1
+                else -> reqStart + firstBytes.size - 1
+            }
+            val responseLength = (finalEnd - reqStart + 1).coerceAtLeast(firstBytes.size.toLong())
+            val nextStart = reqStart + firstBytes.size
+
+            val inputStream: InputStream = if (nextStart <= finalEnd && totalSize > 0) {
+                ParallelRangeInputStream(
+                    url = resolved.url,
+                    firstChunk = firstBytes,
+                    nextOffset = nextStart,
+                    endOffset = finalEnd
+                )
+            } else {
+                ByteArrayInputStream(firstBytes)
+            }
+
+            val status = if (clientWantedRange) Response.Status.PARTIAL_CONTENT else Response.Status.OK
+            val resp = newFixedLengthResponse(status, contentType, inputStream, responseLength)
+            resp.addHeader("Accept-Ranges", "bytes")
+            resp.addHeader("Cache-Control", "no-store")
+            resp.addHeader("Connection", "close")
+            resp.addHeader("X-Sonora-Codec", resolved.ext.uppercase())
+            if (resolved.bitrate > 0) {
+                resp.addHeader("X-Sonora-Bitrate", resolved.bitrate.toString())
+            }
+            if (clientWantedRange && totalSize > 0) {
+                resp.addHeader("Content-Range", "bytes $reqStart-$finalEnd/$totalSize")
+            }
+            return withCors(resp)
         }
 
-        val upstream = SonoraExtractor.downloader.client.newCall(reqBuilder.build()).execute()
-
-        if (upstream.code in listOf(401, 403, 404, 410) && !retried) {
-            upstream.close()
+        if (!retried) {
             SonoraExtractor.invalidateStream(source, id)
-            val fresh = SonoraExtractor.resolveAudioStream(source, id, forceRefresh = true)
-            return proxyAudio(source, id, fresh, rangeHeader, retried = true)
+            val fresh = SonoraExtractor.resolveAudioStreams(source, id, forceRefresh = true)
+            return proxyAudioCandidates(source, id, fresh, rangeHeader, isHead = isHead, retried = true)
         }
 
-        if (!upstream.isSuccessful && upstream.code != 206) {
-            val code = upstream.code
-            upstream.close()
-            return jsonError(Response.Status.INTERNAL_ERROR, "La fuente de audio respondió $code.")
-        }
-
-        val body = upstream.body
-        if (body == null) {
-            upstream.close()
-            return jsonError(Response.Status.INTERNAL_ERROR, "Respuesta de audio vacía.")
-        }
-
-        val contentType = upstream.header("Content-Type") ?: resolved.mimeType
-        val contentLength = upstream.header("Content-Length")?.toLongOrNull() ?: -1L
-        val status = if (upstream.code == 206) Response.Status.PARTIAL_CONTENT else Response.Status.OK
-
-        val resp = if (contentLength >= 0) {
-            newFixedLengthResponse(status, contentType, body.byteStream(), contentLength)
-        } else {
-            newChunkedResponse(status, contentType, body.byteStream())
-        }
-
-        resp.addHeader("Accept-Ranges", "bytes")
-        resp.addHeader("Cache-Control", "no-store")
-        upstream.header("Content-Range")?.let { resp.addHeader("Content-Range", it) }
-        return withCors(resp)
+        return jsonError(Response.Status.INTERNAL_ERROR, "La fuente de audio respondió $lastCode.")
     }
 
     private fun handleStatic(rawUri: String): Response {
@@ -238,8 +417,9 @@ class LocalSonoraServer(
             return newFixedLengthResponse(Response.Status.FORBIDDEN, MIME_PLAINTEXT, "Forbidden")
         }
         val assetPath = "www/$clean"
+        val am = assets ?: return newFixedLengthResponse(Response.Status.NOT_FOUND, MIME_PLAINTEXT, "No Assets")
         return try {
-            val bytes = assets.open(assetPath).use { it.readBytes() }
+            val bytes = am.open(assetPath).use { it.readBytes() }
             val resp = newFixedLengthResponse(
                 Response.Status.OK,
                 guessMime(clean),
@@ -280,14 +460,134 @@ class LocalSonoraServer(
 
     private fun withCors(resp: Response): Response {
         resp.addHeader("Access-Control-Allow-Origin", "*")
-        resp.addHeader("Access-Control-Allow-Methods", "GET, HEAD, OPTIONS")
+        resp.addHeader("Access-Control-Allow-Methods", "GET, POST, HEAD, OPTIONS")
         resp.addHeader("Access-Control-Allow-Headers", "*")
-        resp.addHeader("Access-Control-Expose-Headers", "Content-Range, Accept-Ranges, Content-Length")
+        resp.addHeader(
+            "Access-Control-Expose-Headers",
+            "Content-Range, Accept-Ranges, Content-Length, X-Sonora-Codec, X-Sonora-Bitrate, X-Sonora-Cache, X-Sonora-Resolve-Ms"
+        )
         return resp
+    }
+
+    private fun parseClientRange(header: String?): Pair<Long, Long?>? {
+        if (header.isNullOrBlank()) return null
+        val match = RANGE_RE.matchEntire(header.trim()) ?: return null
+        val start = match.groupValues[1].toLongOrNull() ?: return null
+        val end = match.groupValues[2].toLongOrNull()
+        return start to end
+    }
+
+    private fun parseTotalFromContentRange(header: String?): Long? {
+        if (header.isNullOrBlank()) return null
+        val slash = header.lastIndexOf('/')
+        if (slash < 0 || slash + 1 >= header.length) return null
+        return header.substring(slash + 1).trim().toLongOrNull()
+    }
+
+    private class ParallelRangeInputStream(
+        private val url: String,
+        firstChunk: ByteArray,
+        private var nextOffset: Long,
+        private val endOffset: Long
+    ) : InputStream() {
+        private var currentBuf: ByteArray? = firstChunk
+        private var currentPos: Int = 0
+        private val pending = ArrayDeque<Future<ByteArray>>()
+        @Volatile
+        private var closed = false
+
+        init {
+            fillWindow()
+        }
+
+        private fun fillWindow() {
+            while (!closed && pending.size < PARALLEL_CHUNKS && nextOffset <= endOffset) {
+                val start = nextOffset
+                val end = minOf(start + CHUNK_SIZE - 1, endOffset)
+                nextOffset = end + 1
+                pending.addLast(chunkPool.submit<ByteArray> { fetchChunk(start, end) })
+            }
+        }
+
+        private fun fetchChunk(start: Long, end: Long): ByteArray {
+            var lastErr: Exception? = null
+            for (attempt in 0 until 2) {
+                if (closed) return ByteArray(0)
+                try {
+                    val req = Request.Builder()
+                        .url(url)
+                        .header("User-Agent", NewPipeDownloader.USER_AGENT)
+                        .header("Accept-Encoding", "identity")
+                        .header("Range", "bytes=$start-$end")
+                        .build()
+                    SonoraExtractor.downloader.streamClient.newCall(req).execute().use { resp ->
+                        if (resp.isSuccessful || resp.code == 206) {
+                            return resp.body?.bytes() ?: ByteArray(0)
+                        }
+                        lastErr = IOException("Chunk HTTP ${resp.code} ($start-$end)")
+                    }
+                } catch (e: Exception) {
+                    lastErr = e
+                }
+            }
+            throw lastErr ?: IOException("Chunk failed ($start-$end)")
+        }
+
+        private fun ensureBuffer(): Boolean {
+            while (true) {
+                val buf = currentBuf
+                if (buf != null && currentPos < buf.size) return true
+                if (closed || pending.isEmpty()) return false
+                val nextFuture = pending.removeFirst()
+                fillWindow()
+                val nextBytes = try {
+                    nextFuture.get()
+                } catch (e: Exception) {
+                    throw IOException("Error descargando bloque de audio: ${e.message}", e)
+                }
+                if (nextBytes.isEmpty()) return false
+                currentBuf = nextBytes
+                currentPos = 0
+            }
+        }
+
+        override fun read(): Int {
+            if (!ensureBuffer()) return -1
+            val buf = currentBuf ?: return -1
+            return buf[currentPos++].toInt() and 0xFF
+        }
+
+        override fun read(b: ByteArray, off: Int, len: Int): Int {
+            if (len == 0) return 0
+            if (!ensureBuffer()) return -1
+            val buf = currentBuf ?: return -1
+            val toCopy = minOf(len, buf.size - currentPos)
+            System.arraycopy(buf, currentPos, b, off, toCopy)
+            currentPos += toCopy
+            return toCopy
+        }
+
+        override fun close() {
+            closed = true
+            while (pending.isNotEmpty()) {
+                pending.removeFirst().cancel(true)
+            }
+            currentBuf = null
+            super.close()
+        }
     }
 
     companion object {
         private const val TAG = "LocalSonoraServer"
         const val PORT = 8787
+        private const val CHUNK_SIZE = 512L * 1024L
+        private const val PARALLEL_CHUNKS = 4
+        private const val BACKUP_TTL_MS = 10 * 60 * 1000L
+        private val BACKUP_TOKEN_RE = Regex("^[A-Za-z0-9_-]{4,24}$")
+        private val backupStore = ConcurrentHashMap<String, Pair<Long, String>>()
+        private val RANGE_RE = Regex("^bytes=(\\d+)-(\\d*)$", RegexOption.IGNORE_CASE)
+        private val chunkPool = Executors.newFixedThreadPool(8) { r ->
+            Thread(r, "sonora-chunk").apply { isDaemon = true }
+        }
     }
 }

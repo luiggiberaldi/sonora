@@ -1,0 +1,166 @@
+# Registro de errores y soluciones
+
+Cada error encontrado va aquí, con su solución. Reglas en [LEY-DOCUMENTACION.md](LEY-DOCUMENTACION.md).
+
+## Resumen
+
+| ID | Título | Fecha | Estado | Caso |
+|---|---|---|---|---|
+| ERR-001 | YouTube bloquea la reproducción en PC pidiendo verificar que no eres un bot (`cookies.txt`) | 2026-12-22 | Resuelto | — |
+| ERR-002 | Guardado sin espacio | 2026-12-22 | Resuelto | CASO-002 |
+| ERR-003 | Listas distintas se fusionan | 2026-12-22 | Resuelto | CASO-002 |
+| ERR-004 | Descargas sin audio | 2026-12-22 | Resuelto | CASO-002 |
+| ERR-005 | Borrado de descargas sin aviso explícito | 2026-12-22 | Resuelto | CASO-002 |
+| ERR-006 | Descarga posterior al borrado | 2026-12-22 | Resuelto | CASO-002 |
+| ERR-007 | Eliminación del perfil anunciada sin confirmar | 2026-12-22 | Resuelto | CASO-002 |
+| ERR-008 | Búsquedas borradas que vuelven | 2026-12-22 | Resuelto | CASO-002 |
+| ERR-009 | Importación automática por QR | 2026-12-22 | Resuelto | CASO-002 |
+| ERR-010 | Ajustes de PC en Android | 2026-12-22 | Resuelto | CASO-002 |
+| ERR-011 | Cancelación contada como fallo | 2026-12-22 | Resuelto | CASO-002 |
+| ERR-012 | Canciones repetidas al importar | 2026-12-22 | Resuelto | CASO-002 |
+| ERR-013 | Versiones desalineadas | 2026-12-22 | Resuelto | CASO-002 |
+
+---
+
+## ERR-001 — YouTube bloquea la reproducción en PC pidiendo verificar que no eres un bot (`cookies.txt`)
+
+- **Fecha:** 2026-12-22
+- **Estado:** Resuelto
+- **Dónde:** `server/app.py` (`_ydl_opts`, `/api/stream`) y reproducción en navegador (`http://127.0.0.1:8787/`)
+- **Síntoma:** al intentar reproducir canciones en PC sin cookies, `yt-dlp` devolvía `Sign in to confirm you're not a bot` y Sonora fallaba o tardaba más por reintentos.
+- **Causa:** YouTube exigía sesión autenticada para esa IP/equipo y el servidor corría sin archivo `cookies.txt` (`cookies: false`).
+- **Solución:** se verificó `server/cookies.txt` activo en local (ignorado por `.gitignore`) y carga automática en `_cookies_status()` (`active: true`, modo `file`). En prueba real con 3 canciones públicas (`Despacito`, `Bohemian Rhapsody`, `Never Gonna Give You Up`) las 3 resolvieron al primer intento en **OPUS** (`131/133/129 kbps`), sin reintentos anti-bot (`retry=False`) y bajando la mediana de resolución a **3,87 s** (desde 7,81 s sin cookies). Si las cookies caducan en el futuro, se renuevan desde **Ajustes → Sesión de YouTube**.
+- **Cómo comprobarlo:** abrir `http://127.0.0.1:8787/api/health` (debe indicar `"cookies": true`) y reproducir 3 canciones distintas sin bloqueos ni saltos.
+- **Relacionados:** `P-001`.
+
+## ERR-002 — Guardado sin espacio
+
+- **Fecha:** 2026-12-22
+- **Estado:** Resuelto
+- **Dónde:** `js/utils.js`, `js/store.js` (`importBackupPayload`)
+- **Síntoma:** Al simular falta de espacio, importar un favorito dio éxito y mostró uno. Tras recargar quedaron cero en ambos tamaños.
+- **Causa:** La importación ignoraba el fallo de escritura.
+- **Solución:** `writeJSON` devuelve `boolean` y `importBackupPayload` guarda un snapshot previo y ejecuta rollback atómico si cualquier escritura falla, devolviendo error claro y conservando la biblioteca anterior. Verificado en prueba automática aislada (pendiente navegador/dispositivo).
+- **Cómo comprobarlo:** Forzar falta de espacio al inicio y a mitad de una importación. Verificar tras reiniciar que se conserva lo anterior y que nunca se anuncia éxito parcial como total.
+- **Relacionados:** CASO-002 · [Auditoría, punto 01](auditorias/AUDITORIA-SONORA-2026-12-22.md).
+
+## ERR-003 — Listas distintas se fusionan
+
+- **Fecha:** 2026-12-22
+- **Estado:** Resuelto
+- **Dónde:** `js/store.js` (`importBackupPayload`)
+- **Síntoma:** Crear dos listas X, exportar y restaurar en vacío. Dos listas se convertían en una.
+- **Causa:** Se comparaba también el nombre aunque los identificadores difirieran.
+- **Solución:** Se empareja estrictamente por `id` cuando existe y solo por nombre si la lista importada no trae `id`. Verificado en prueba automática aislada con dos listas homónimas restauradas dos veces.
+- **Cómo comprobarlo:** Restaurar dos listas homónimas con canciones distintas dos veces. Deben quedar dos listas con su contenido original.
+- **Relacionados:** CASO-002 · [Auditoría, punto 02](auditorias/AUDITORIA-SONORA-2026-12-22.md).
+
+## ERR-004 — Descargas sin audio
+
+- **Fecha:** 2026-12-22
+- **Estado:** Resuelto
+- **Dónde:** `js/offline.js` (`downloadTrackOffline`, `hasValidAudioSignature`, `isRejectedNonAudioMime`)
+- **Síntoma:** Entregar una página de texto de 2.048 bytes con respuesta satisfactoria hacía que Sonora la aceptara como música.
+- **Causa:** Superar el mínimo de tamaño bastaba para aceptar contenido ilegible o truncado.
+- **Solución:** Se rechazan MIME no sonoros (`text/*`, `html`, `json`, `xml`, `image/*`), se valida la firma binaria real del audio (WebM/Opus, Ogg, MP4/M4A, MP3, FLAC, WAV) y se rechazan descargas truncadas (`blob.size < totalBytes`). Verificado en prueba automática aislada (texto, MIME falso, truncado, WebM y M4A válidos; pendiente reproducción física en navegador/Android).
+- **Cómo comprobarlo:** Rechazar texto, archivos vacíos y truncados. Reproducir archivos válidos sin acceso al proveedor, incluido el formato usado en Android.
+- **Relacionados:** CASO-002 · [Auditoría, punto 03](auditorias/AUDITORIA-SONORA-2026-12-22.md).
+
+## ERR-005 — Borrado de descargas sin aviso explícito
+
+- **Fecha:** 2026-12-22
+- **Estado:** Resuelto
+- **Dónde:** `js/overlays.js` (`handleResetAll`), `js/store.js` (`resetAllData`)
+- **Síntoma:** Con una pista guardada, aceptar el restablecimiento bajaba el contador a cero aunque el aviso omitía las descargas.
+- **Causa:** Una misma acción limpiaba ajustes y música sin elección expresa.
+- **Solución:** `handleResetAll` informa cantidad y tamaño de descargas y pide confirmación separada para borrarlas; si el usuario cancela ese segundo paso, `resetAllData({ keepTaste: true, keepOffline: true })` conserva la música descargada. Verificado en prueba automática aislada.
+- **Cómo comprobarlo:** Cancelar y restablecer solo ajustes. En ambos casos la pista debe seguir sonando sin conexión.
+- **Relacionados:** CASO-002 · [Auditoría, punto 04](auditorias/AUDITORIA-SONORA-2026-12-22.md).
+
+## ERR-006 — Descarga posterior al borrado
+
+- **Fecha:** 2026-12-22
+- **Estado:** Resuelto
+- **Dónde:** `js/offline.js` (`offlineResetEpoch`, `clearAllOffline`), `js/overlays.js`
+- **Síntoma:** Retrasar una respuesta, iniciar la descarga y restablecer antes de que llegue hacía reaparecer una entrada tras recargar.
+- **Causa:** El borrado general dejaba tareas pendientes capaces de volver a escribir en la biblioteca.
+- **Solución:** `clearAllOffline` incrementa `offlineResetEpoch`, aborta todos los `AbortController` activos y `downloadTrackOffline` / `downloadTracksBatch` descartan cualquier resultado con época distinta. Verificado por inspección y sintaxis (pendiente prueba de red retrasada en navegador).
+- **Cómo comprobarlo:** Borrar durante una descarga individual y otra por lotes. Esperar, reiniciar y comprobar que no queden entradas ni archivos.
+- **Relacionados:** CASO-002 · [Auditoría, punto 05](auditorias/AUDITORIA-SONORA-2026-12-22.md).
+
+## ERR-007 — Eliminación del perfil anunciada sin confirmar
+
+- **Fecha:** 2026-12-22
+- **Estado:** Resuelto
+- **Dónde:** `js/overlays.js` (`handleResetTaste`), `js/store.js` (`tasteResetPending`), `js/app.js` (`syncTastePersistence`, `scheduleTasteDiskBackup`)
+- **Síntoma:** Simular error 500 del servidor al eliminar los gustos mostraba «Algoritmo eliminado».
+- **Causa:** Se comunicaba éxito sin comprobar la respuesta y un temporizador o arranque posterior podía re-subir o restaurar el perfil.
+- **Solución:** `resetTasteOnly` marca `tasteResetPending`, cancela el temporizador de respaldo a disco en `js/app.js`, distingue el aviso local del borrado confirmado en PC y `syncTastePersistence` reintenta el borrado sin restaurar mientras siga pendiente. Verificado en prueba automática aislada.
+- **Cómo comprobarlo:** Simular error y desconexión, reiniciar y reconectar. Comprobar ambas copias antes de anunciar eliminación completa.
+- **Relacionados:** CASO-002 · [Auditoría, punto 06](auditorias/AUDITORIA-SONORA-2026-12-22.md).
+
+## ERR-008 — Búsquedas borradas que vuelven
+
+- **Fecha:** 2026-12-22
+- **Estado:** Resuelto
+- **Dónde:** `js/store.js` (`resetAllData`)
+- **Síntoma:** Buscar Demo, restablecer, buscar Otro y recargar dejaba persistiendo Otro y Demo.
+- **Causa:** La colección de búsquedas y el estado en memoria seguían vivos y se volvían a guardar.
+- **Solución:** `resetAllData` vacía tanto `state.recentSearches` como `state.search` (consulta, resultados y estado en memoria). Verificado en prueba automática aislada.
+- **Cómo comprobarlo:** Repetir la secuencia y comprobar que solo quede Otro después de reiniciar.
+- **Relacionados:** CASO-002 · [Auditoría, punto 08](auditorias/AUDITORIA-SONORA-2026-12-22.md).
+
+## ERR-009 — Importación automática por QR
+
+- **Fecha:** 2026-12-22
+- **Estado:** Resuelto
+- **Dónde:** `js/app.js` (`checkIncomingBackupToken`)
+- **Síntoma:** Abrir un enlace de prueba con un favorito pasaba la biblioteca de cero a uno sin pedir confirmación.
+- **Causa:** La apertura del enlace aplicaba el respaldo directamente.
+- **Solución:** `checkIncomingBackupToken` muestra ahora un resumen con cantidades (favoritos, listas, historial, artistas del algoritmo y lista de descargas) y exige confirmación explícita antes de llamar a `applyImportedBackup`, permitiendo cancelar sin cambios. Sincronizado a Android (pendiente prueba física de enlace QR).
+- **Cómo comprobarlo:** Cancelar y comparar toda la biblioteca. Confirmar después solo favoritos y verificar que las demás categorías siguen intactas.
+- **Relacionados:** CASO-002 · [Auditoría, punto 09](auditorias/AUDITORIA-SONORA-2026-12-22.md).
+
+## ERR-010 — Ajustes de PC en Android
+
+- **Fecha:** 2026-12-22
+- **Estado:** Resuelto
+- **Dónde:** `js/overlays.js` (`refreshCookiesUI`, `handleResetTaste`)
+- **Síntoma:** En Android se mostraban opciones o textos de PC (cookies de escritorio y copia de gustos en PC).
+- **Causa:** Faltaba adaptar los avisos y acciones según el entorno real del dispositivo.
+- **Solución:** `refreshCookiesUI` oculta la sección de cookies de PC y explica el guardado local en Android, y `handleResetTaste` adapta los avisos a «este dispositivo» sin llamar a `/api/taste/reset` cuando corre en Android. Sincronizado a Android (pendiente validación en teléfono físico).
+- **Cómo comprobarlo:** Abrir Ajustes en Android sin PC y verificar cada opción visible y la conservación del perfil tras reiniciar.
+- **Relacionados:** CASO-002 · [Auditoría, punto 10](auditorias/AUDITORIA-SONORA-2026-12-22.md).
+
+## ERR-011 — Cancelación contada como fallo
+
+- **Fecha:** 2026-12-22
+- **Estado:** Resuelto
+- **Dónde:** `js/offline.js` (`downloadTracksBatch`), `js/overlays.js`
+- **Síntoma:** La descarga devolvía `cancelled` y el resumen excluía `aborted`, pudiendo sumar una cancelación voluntaria a los fallos.
+- **Causa:** Diferencia de nombres entre estados de cancelación.
+- **Solución:** `downloadTracksBatch` unifica `cancelled`/`aborted` y separa el resumen en `downloaded`, `cancelled` y `failed` (reflejado en los avisos de `js/overlays.js`). Verificado en prueba automática aislada (1 cancelada de 3 = `2 completadas, 1 cancelada, 0 fallidas`).
+- **Cómo comprobarlo:** Cancelar una de tres descargas válidas. Esperar dos completadas, una cancelada y cero fallidas.
+- **Relacionados:** CASO-002 · [Auditoría, punto 13](auditorias/AUDITORIA-SONORA-2026-12-22.md).
+
+## ERR-012 — Canciones repetidas al importar
+
+- **Fecha:** 2026-12-22
+- **Estado:** Resuelto
+- **Dónde:** `js/store.js` (`importBackupPayload`)
+- **Síntoma:** Importar una lista nueva que incluía dos veces la misma pista conservaba ambas entradas.
+- **Causa:** Solo la rama que combinaba listas existentes filtraba repeticiones.
+- **Solución:** Al crear listas nuevas durante la importación también se deduplican pistas por `uid` preservando el orden. Verificado en prueba automática aislada.
+- **Cómo comprobarlo:** Importar dos veces el mismo respaldo con repeticiones y verificar una entrada por canción en cada lista.
+- **Relacionados:** CASO-002 · [Auditoría, punto 14](auditorias/AUDITORIA-SONORA-2026-12-22.md).
+
+## ERR-013 — Versiones desalineadas
+
+- **Fecha:** 2026-12-22
+- **Estado:** Resuelto
+- **Dónde:** `package.json`, `js/config.js`, `android/app/src/main/assets/www/js/config.js`, `server/app.py`, `android/app/build.gradle.kts`, `tools/bump_version.py`
+- **Síntoma:** `package.json` indicaba `1.4.1` mientras interfaz, PC y Android indicaban `1.0.3`.
+- **Causa:** La herramienta de versiones no comprobaba ni actualizaba la copia embebida de Android.
+- **Solución:** Todas las versiones quedaron alineadas en `1.0.3` y `tools/bump_version.py` ahora incluye `android/app/src/main/assets/www/js/config.js` y el modo `--check` para detectar cualquier desajuste automáticamente. Verificado con `python tools/bump_version.py --check`.
+- **Cómo comprobarlo:** Detectar una discrepancia intencionada en copia aislada y comprobar después una entrega de prueba sin publicarla.
+- **Relacionados:** CASO-002 · [Auditoría, punto 15](auditorias/AUDITORIA-SONORA-2026-12-22.md).

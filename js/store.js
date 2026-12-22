@@ -10,7 +10,9 @@ const KEYS = {
   playlists: "playlists",
   history: "history",
   taste: "taste",
+  tasteResetPending: "taste_reset_pending",
   offline: "offline",
+  recentSearches: "recent_searches",
   cacheDiscover: "cache_discover",
   cacheForYou: "cache_foryou",
 };
@@ -116,7 +118,9 @@ function loadHistory() {
 export function normalizeArtistKey(artist) {
   return String(artist || "")
     .replace(/\s*[-–—]\s*topic$/i, "")
-    .replace(/\s*(?:official\s*(?:music|audio|video|channel)?|vevo|music)$/i, "")
+    .replace(/\s*[-–—]?\s*(?:official|oficial)\s*(?:music|audio|video|channel|canal)?$/i, "")
+    .replace(/^(?:official|oficial)\s*/i, "")
+    .replace(/\s*(?:vevo|music)$/i, "")
     .replace(/\s+/g, " ")
     .trim()
     .toLowerCase();
@@ -125,7 +129,9 @@ export function normalizeArtistKey(artist) {
 export function cleanArtistName(artist) {
   const cleaned = String(artist || "")
     .replace(/\s*[-–—]\s*topic$/i, "")
-    .replace(/\s*(?:official\s*(?:music|audio|video|channel)?|vevo)$/i, "")
+    .replace(/\s*[-–—]?\s*(?:official|oficial)\s*(?:music|audio|video|channel|canal)?$/i, "")
+    .replace(/^(?:official|oficial)\s*/i, "")
+    .replace(/\s*(?:vevo)$/i, "")
     .replace(/\s+/g, " ")
     .trim();
   return cleaned || String(artist || "").trim();
@@ -257,6 +263,15 @@ function loadOffline() {
   return map;
 }
 
+function loadRecentSearches() {
+  const raw = readJSON(KEYS.recentSearches, []);
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .filter((item) => typeof item === "string" && item.trim().length >= 2)
+    .map((item) => item.trim().slice(0, 80))
+    .slice(0, 8);
+}
+
 export const state = {
   view: "discover",
   settings: sanitizeSettings(readJSON(KEYS.settings, {})),
@@ -266,6 +281,8 @@ export const state = {
   taste: loadTaste(),
   offline: loadOffline(),
   offlineBusy: new Set(),
+  recentSearches: loadRecentSearches(),
+  home: { mood: "", moodTracks: [], moodLoading: false, moodError: null },
   discover: { genre: "", time: "week", tracks: [], loading: false, error: null },
   forYou: { tracks: [], pool: [], loading: false, error: null, basedOn: "", updatedAt: 0 },
   backend: { status: "unknown", info: null, error: null, checkedAt: 0 },
@@ -410,13 +427,8 @@ export function addHistory(track) {
 
 export function clearHistory() {
   state.history = [];
-  state.taste = emptyTaste();
-  state.forYou = { tracks: [], pool: [], loading: false, error: null, basedOn: "", updatedAt: 0 };
   writeJSON(KEYS.history, []);
-  writeJSON(KEYS.taste, state.taste);
-  removeKey(KEYS.cacheForYou);
   emit("historychange");
-  emit("tastechange");
 }
 
 /* ----------------------------- Perfil de gustos ----------------------------- */
@@ -434,7 +446,7 @@ export function recordTasteSignal(track, { type = "play" } = {}) {
     lastAt: now,
     track: { ...track },
   };
-  taste.tracks = pruneRecord(taste.tracks, 120);
+  taste.tracks = pruneRecord(taste.tracks, 500);
 
   const artistKey = normalizeArtistKey(track.artist);
   if (artistKey && artistKey !== "youtube" && artistKey !== "artista desconocido") {
@@ -445,7 +457,7 @@ export function recordTasteSignal(track, { type = "play" } = {}) {
       skips: prevArtist.skips + (isSkip ? 1 : 0),
       lastAt: now,
     };
-    taste.artists = pruneRecord(taste.artists, 80);
+    taste.artists = pruneRecord(taste.artists, 250);
 
     if (!isSkip) {
       const slot = currentTimeSlot();
@@ -453,9 +465,9 @@ export function recordTasteSignal(track, { type = "play" } = {}) {
       taste.timeSlots[slot] = taste.timeSlots[slot] || {};
       taste.timeSlots[slot][artistKey] = (taste.timeSlots[slot][artistKey] || 0) + 1;
       const slotEntries = Object.entries(taste.timeSlots[slot]);
-      if (slotEntries.length > 40) {
+      if (slotEntries.length > 80) {
         slotEntries.sort((a, b) => b[1] - a[1]);
-        taste.timeSlots[slot] = Object.fromEntries(slotEntries.slice(0, 40));
+        taste.timeSlots[slot] = Object.fromEntries(slotEntries.slice(0, 80));
       }
     }
   }
@@ -484,6 +496,7 @@ export function recordTasteSignal(track, { type = "play" } = {}) {
   }
 
   writeJSON(KEYS.taste, taste);
+  removeKey(KEYS.tasteResetPending);
   emit("tastechange", { type, track });
 }
 
@@ -566,6 +579,24 @@ export function dismissRecommendation(track) {
 export function getTrackPlays(uid) {
   if (!uid) return 0;
   return Number(state.taste?.tracks?.[uid]?.plays) || 0;
+}
+
+export function addRecentSearch(term) {
+  const clean = String(term || "").trim().replace(/\s+/g, " ").slice(0, 80);
+  if (clean.length < 2) return;
+  const key = clean.toLowerCase();
+  state.recentSearches = [
+    clean,
+    ...state.recentSearches.filter((item) => item.toLowerCase() !== key),
+  ].slice(0, 8);
+  writeJSON(KEYS.recentSearches, state.recentSearches);
+}
+
+export function removeRecentSearch(term) {
+  const key = String(term || "").trim().toLowerCase();
+  if (!key) return;
+  state.recentSearches = state.recentSearches.filter((item) => item.toLowerCase() !== key);
+  writeJSON(KEYS.recentSearches, state.recentSearches);
 }
 
 export function saveOfflineMeta() {
@@ -671,11 +702,35 @@ export function importBackupPayload(raw) {
     return { ok: false, error: "El archivo no parece un respaldo de Sonora." };
   }
 
+  // Snapshot previo para rollback atómico si el almacenamiento está lleno
+  const prevSettings = { ...state.settings };
+  const prevFavorites = [...state.favorites.values()];
+  const prevPlaylists = state.playlists.map((p) => ({ ...p, tracks: [...(p.tracks || [])] }));
+  const prevHistory = state.history.map((h) => ({ ...h }));
+  const prevTaste = JSON.parse(JSON.stringify(state.taste));
+
+  const rollback = () => {
+    state.settings = prevSettings;
+    state.favorites = new Map(prevFavorites.map((t) => [t.uid, t]));
+    state.playlists = prevPlaylists;
+    state.history = prevHistory;
+    state.taste = prevTaste;
+    writeJSON(KEYS.settings, prevSettings);
+    writeJSON(KEYS.favorites, prevFavorites);
+    writeJSON(KEYS.playlists, prevPlaylists);
+    writeJSON(KEYS.history, prevHistory);
+    writeJSON(KEYS.taste, prevTaste);
+    return {
+      ok: false,
+      error: "No hay espacio suficiente en el navegador para guardar el respaldo. Se conservó tu biblioteca anterior.",
+    };
+  };
+
   // 1. Ajustes (conservando la URL de backend del dispositivo actual)
   if (raw.settings && typeof raw.settings === "object") {
     const keepBackend = state.settings.backendUrl;
     state.settings = sanitizeSettings({ ...state.settings, ...raw.settings, backendUrl: keepBackend });
-    writeJSON(KEYS.settings, state.settings);
+    if (!writeJSON(KEYS.settings, state.settings)) return rollback();
   }
 
   // 2. Favoritos (combinar sin perder los existentes)
@@ -685,19 +740,20 @@ export function importBackupPayload(raw) {
         state.favorites.set(item.uid, { ...item, likedAt: Number(item.likedAt) || Date.now() });
       }
     }
-    writeJSON(KEYS.favorites, [...state.favorites.values()]);
+    if (!writeJSON(KEYS.favorites, [...state.favorites.values()])) return rollback();
   }
 
-  // 3. Listas (combinar por ID o nombre)
+  // 3. Listas (respetar ID único; solo emparejar por nombre si falta ID, y deduplicar pistas)
   if (Array.isArray(raw.playlists)) {
     for (const pl of raw.playlists) {
       if (!pl || typeof pl !== "object" || typeof pl.name !== "string") continue;
       const cleanName = pl.name.trim().slice(0, 60);
       if (!cleanName) continue;
       const incomingTracks = Array.isArray(pl.tracks) ? pl.tracks.filter(isTrackLike) : [];
-      const existing = state.playlists.find(
-        (p) => (pl.id && p.id === String(pl.id)) || p.name.toLowerCase() === cleanName.toLowerCase()
-      );
+      const incomingId = pl.id ? String(pl.id) : "";
+      const existing = incomingId
+        ? state.playlists.find((p) => p.id === incomingId)
+        : state.playlists.find((p) => p.name.toLowerCase() === cleanName.toLowerCase());
       if (existing) {
         const have = new Set(existing.tracks.map((t) => t.uid));
         for (const t of incomingTracks) {
@@ -707,15 +763,23 @@ export function importBackupPayload(raw) {
           }
         }
       } else {
+        const deduped = [];
+        const seenUids = new Set();
+        for (const t of incomingTracks) {
+          if (!seenUids.has(t.uid)) {
+            seenUids.add(t.uid);
+            deduped.push({ ...t });
+          }
+        }
         state.playlists.push({
-          id: pl.id ? String(pl.id) : newPlaylistId(),
+          id: incomingId || newPlaylistId(),
           name: cleanName,
           createdAt: Number(pl.createdAt) || Date.now(),
-          tracks: incomingTracks.map((t) => ({ ...t })),
+          tracks: deduped,
         });
       }
     }
-    savePlaylists();
+    if (!writeJSON(KEYS.playlists, state.playlists)) return rollback();
   }
 
   // 4. Historial (combinar y deduplicar por más reciente)
@@ -730,7 +794,7 @@ export function importBackupPayload(raw) {
       }
     }
     state.history = [...map.values()].sort((a, b) => b.at - a.at).slice(0, HISTORY_LIMIT);
-    writeJSON(KEYS.history, state.history);
+    if (!writeJSON(KEYS.history, state.history)) return rollback();
   }
 
   // 5. Perfil del algoritmo (taste)
@@ -747,7 +811,7 @@ export function importBackupPayload(raw) {
           track: isTrackLike(entry.track) ? entry.track : prev.track,
         };
       }
-      t.tracks = pruneRecord(t.tracks, 120);
+      t.tracks = pruneRecord(t.tracks, 500);
     }
     if (raw.taste.artists && typeof raw.taste.artists === "object") {
       for (const [key, entry] of Object.entries(raw.taste.artists)) {
@@ -760,7 +824,7 @@ export function importBackupPayload(raw) {
           lastAt: Math.max(prev.lastAt, Number(entry.lastAt) || 0),
         };
       }
-      t.artists = pruneRecord(t.artists, 80);
+      t.artists = pruneRecord(t.artists, 250);
     }
     if (raw.taste.genres && typeof raw.taste.genres === "object") {
       for (const [key, entry] of Object.entries(raw.taste.genres)) {
@@ -804,7 +868,8 @@ export function importBackupPayload(raw) {
         if (ts > 0) t.dismissed[uid] = Math.max(t.dismissed[uid] || 0, ts);
       }
     }
-    writeJSON(KEYS.taste, t);
+    if (!writeJSON(KEYS.taste, t)) return rollback();
+    removeKey(KEYS.tasteResetPending);
   }
 
   // 6. Lista de descargas sin conexión pendientes en este dispositivo
@@ -844,16 +909,72 @@ export function importBackupPayload(raw) {
 
 /* ---------------------------------- Reset ----------------------------------- */
 
-export function resetAllData() {
-  Object.values(KEYS).forEach((key) => removeKey(key));
+export function hasStoredTasteProfile() {
+  return (
+    Object.keys(state.taste.artists || {}).length > 0 ||
+    Object.keys(state.taste.tracks || {}).length > 0
+  );
+}
+
+export function restoreTasteSnapshot(rawTaste) {
+  if (!rawTaste || typeof rawTaste !== "object") return false;
+  const incomingArtists = Object.keys(rawTaste.artists || {}).length;
+  const incomingTracks = Object.keys(rawTaste.tracks || {}).length;
+  if (incomingArtists === 0 && incomingTracks === 0) return false;
+
+  const res = importBackupPayload({ taste: rawTaste });
+  return Boolean(res?.ok);
+}
+
+export function isTasteResetPending() {
+  return Boolean(readJSON(KEYS.tasteResetPending, false));
+}
+
+export function markTasteResetPending(pending) {
+  if (pending) writeJSON(KEYS.tasteResetPending, Date.now());
+  else removeKey(KEYS.tasteResetPending);
+}
+
+export function resetTasteOnly() {
+  removeKey(KEYS.taste);
+  removeKey(KEYS.cacheForYou);
+  markTasteResetPending(true);
+  state.taste = emptyTaste();
+  state.forYou = { tracks: [], pool: [], loading: false, error: null, basedOn: "", updatedAt: 0 };
+  emit("tastechange", { reason: "reset" });
+}
+
+export function resetAllData({ keepTaste = true, keepOffline = false } = {}) {
+  const savedTaste = keepTaste ? state.taste : null;
+  const savedOffline = keepOffline ? new Map(state.offline) : null;
+  Object.values(KEYS).forEach((key) => {
+    if (keepTaste && (key === KEYS.taste || key === KEYS.tasteResetPending)) return;
+    if (keepOffline && key === KEYS.offline) return;
+    removeKey(key);
+  });
   state.favorites.clear();
   state.playlists = [];
   state.history = [];
-  state.taste = emptyTaste();
-  state.offline.clear();
-  state.offlineBusy.clear();
-  if (typeof caches !== "undefined") {
-    caches.delete("sonora-offline-audio-v1").catch(() => {});
+  state.recentSearches = [];
+  state.search = {
+    query: "",
+    searchedQuery: "",
+    youtube: [],
+    youtubeError: null,
+    loading: false,
+    ran: false,
+  };
+  state.taste = keepTaste && savedTaste ? savedTaste : emptyTaste();
+  if (keepTaste) writeJSON(KEYS.taste, state.taste);
+  if (keepOffline && savedOffline) {
+    state.offline = savedOffline;
+    saveOfflineMeta();
+  } else {
+    state.offline.clear();
+    state.offlineBusy.clear();
+    if (typeof caches !== "undefined") {
+      caches.delete("sonora-offline-audio-v1").catch(() => {});
+    }
   }
   state.forYou = { tracks: [], pool: [], loading: false, error: null, basedOn: "", updatedAt: 0 };
   state.settings = sanitizeSettings({});
@@ -861,7 +982,7 @@ export function resetAllData() {
   emit("favoriteschange", { liked: false, track: null });
   emit("playlistschange", { reason: "reset" });
   emit("historychange");
-  emit("tastechange");
+  emit("tastechange", { reason: keepTaste ? "keep" : "reset" });
   emit("offlinechange");
   emit("settingschange", { settings: state.settings, previousBackendUrl: "" });
   return state.settings;

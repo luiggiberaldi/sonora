@@ -9,10 +9,14 @@ import {
   dismissRecommendation,
   favoriteTracks,
   getPlaylist,
+  hasStoredTasteProfile,
   isFavorite,
   isOfflineBusy,
   isOfflineSaved,
+  isTasteResetPending,
+  markTasteResetPending,
   offlineTracks,
+  restoreTasteSnapshot,
   toggleFavorite,
 } from "./store.js";
 import { downloadTrackOffline, formatBytes, removeOfflineTrack } from "./offline.js";
@@ -39,10 +43,12 @@ import {
   applyImportedBackup,
   initOverlays,
   openAddDialog,
+  openSleepTimerDialog,
+  openTrackMenu,
   toggleQueueDialog,
 } from "./overlays.js";
 import { toast } from "./ui.js";
-import { checkBackend, fetchBackupShare } from "./api.js";
+import { checkBackend, fetchBackupShare, getBackendBase, prefetchLocalTrack } from "./api.js";
 import { initUpdater } from "./updater.js";
 import { emit, on } from "./bus.js";
 
@@ -53,6 +59,7 @@ function resolveTrack(uid) {
   const current = currentTrack();
   if (current?.uid === uid) return current;
   const pools = [
+    state.home.moodTracks,
     state.forYou.tracks,
     state.discover.tracks,
     offlineTracks(),
@@ -71,6 +78,27 @@ function resolveTrack(uid) {
 
 function contextList(context) {
   if (!context) return [];
+  if (context === "quickpicks") {
+    if (state.home.mood && state.home.moodTracks.length) return state.home.moodTracks;
+    return state.forYou.tracks.length ? state.forYou.tracks : state.discover.tracks;
+  }
+  if (context === "listenagain") {
+    const seen = new Set();
+    const list = [];
+    for (const entry of state.history) {
+      if (entry?.track?.uid && !seen.has(entry.track.uid)) {
+        seen.add(entry.track.uid);
+        list.push(entry.track);
+      }
+    }
+    for (const track of offlineTracks()) {
+      if (track?.uid && !seen.has(track.uid)) {
+        seen.add(track.uid);
+        list.push(track);
+      }
+    }
+    return list.slice(0, 16);
+  }
   if (context === "foryou") return state.forYou.tracks;
   if (context === "offline") return offlineTracks();
   if (context === "discover") return state.discover.tracks;
@@ -86,7 +114,7 @@ function contextList(context) {
 
 /* --------------------------------- Acciones UI --------------------------------- */
 
-const MIX_CONTEXTS = new Set(["search", "discover", "foryou"]);
+const MIX_CONTEXTS = new Set(["search", "discover", "foryou", "quickpicks", "listenagain"]);
 
 function handlePlayClick(el) {
   const uid = el.dataset.uid || "";
@@ -187,6 +215,11 @@ function handleActionClick(event) {
       playTrackAsMix(track);
       toast(`Creando mix basado en «${track.title}»…`, "info", 2400);
     }
+  } else if (action === "track-menu") {
+    const track = resolveTrack(el.dataset.uid || "");
+    if (track) openTrackMenu(track);
+  } else if (action === "sleep-timer") {
+    openSleepTimerDialog();
   } else if (action === "add-to-playlist") {
     const track = resolveTrack(el.dataset.uid || "");
     if (track) openAddDialog(track);
@@ -390,14 +423,172 @@ function registerServiceWorker() {
 
 /* ---------------------------------- Arranque ----------------------------------- */
 
+let tasteSyncTimer = null;
+
+function scheduleTasteDiskBackup() {
+  if (isTasteResetPending() || !hasStoredTasteProfile()) return;
+  clearTimeout(tasteSyncTimer);
+  tasteSyncTimer = setTimeout(() => {
+    if (isTasteResetPending() || !hasStoredTasteProfile()) return;
+    fetch(`${getBackendBase()}/api/taste`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ taste: state.taste }),
+    }).catch(() => {});
+  }, 1500);
+}
+
+async function syncTastePersistence() {
+  if (isTasteResetPending()) {
+    try {
+      const res = await fetch(`${getBackendBase()}/api/taste/reset`, { method: "POST" });
+      if (res.ok) markTasteResetPending(false);
+    } catch {
+      // Se reintentará en el próximo arranque; nunca restaurar mientras esté pendiente.
+    }
+    return;
+  }
+  if (hasStoredTasteProfile()) {
+    scheduleTasteDiskBackup();
+    return;
+  }
+  try {
+    const res = await fetch(`${getBackendBase()}/api/taste`, { cache: "no-store" });
+    if (!res.ok) return;
+    const data = await res.json();
+    if (data?.ok && data.taste && !isTasteResetPending()) {
+      restoreTasteSnapshot(data.taste);
+    }
+  } catch {
+    // Backend local opcional
+  }
+}
+
+let hoverPrefetchTimer = null;
+let hoverPrefetchLastId = "";
+let homePrewarmDone = false;
+
+function extractPlayIdFromEvent(event) {
+  const target = event.target instanceof Element ? event.target.closest("[data-action='play'][data-uid]") : null;
+  if (!target) return "";
+  const uid = target.getAttribute("data-uid") || "";
+  return uid.startsWith("youtube:") ? uid.slice("youtube:".length) : "";
+}
+
+function bindHoverPrefetch() {
+  document.addEventListener("pointerover", (event) => {
+    if (event.pointerType === "touch") return;
+    if (state.player.buffering) return;
+    const id = extractPlayIdFromEvent(event);
+    if (!id || id === hoverPrefetchLastId) return;
+    clearTimeout(hoverPrefetchTimer);
+    hoverPrefetchTimer = setTimeout(() => {
+      if (state.player.buffering) return;
+      hoverPrefetchLastId = id;
+      prefetchLocalTrack("youtube", id);
+    }, 260);
+  });
+
+  document.addEventListener("pointerout", (event) => {
+    if (event.pointerType === "touch") return;
+    if (!hoverPrefetchTimer) return;
+    const leaving = extractPlayIdFromEvent(event);
+    if (leaving) {
+      clearTimeout(hoverPrefetchTimer);
+      hoverPrefetchTimer = null;
+    }
+  });
+
+  // Al presionar (antes de soltar el clic), dispara prefetch inmediato sin esperar.
+  document.addEventListener("pointerdown", (event) => {
+    const id = extractPlayIdFromEvent(event);
+    if (!id) return;
+    clearTimeout(hoverPrefetchTimer);
+    hoverPrefetchTimer = null;
+    hoverPrefetchLastId = id;
+    prefetchLocalTrack("youtube", id);
+  });
+}
+
+const PREWARM_MAX_TRACKED = 120;
+const prewarmedIds = new Set();
+let prewarmEpoch = 0;
+let prewarmAbort = null;
+
+function cancelObsoletePrewarm() {
+  prewarmEpoch += 1;
+  if (prewarmAbort) {
+    prewarmAbort.abort();
+    prewarmAbort = null;
+  }
+}
+
+function prewarmTrackList(tracks, maxCount = 1) {
+  if (state.player.buffering) return;
+  // Solo inspecciona las primeras maxCount pistas probables: nunca recorre todo el catálogo (P-005 #02).
+  const candidates = (tracks || []).slice(0, Math.max(0, maxCount));
+  const picks = [];
+  for (const t of candidates) {
+    if (t?.source === "youtube" && t?.id && !prewarmedIds.has(t.id)) {
+      if (prewarmedIds.size >= PREWARM_MAX_TRACKED) {
+        const oldest = prewarmedIds.values().next().value;
+        if (oldest !== undefined) prewarmedIds.delete(oldest);
+      }
+      prewarmedIds.add(t.id);
+      picks.push(t.id);
+    }
+  }
+  if (!picks.length) return;
+  cancelObsoletePrewarm();
+  const epoch = prewarmEpoch;
+  const controller = new AbortController();
+  prewarmAbort = controller;
+
+  (async () => {
+    for (const id of picks) {
+      if (epoch !== prewarmEpoch || controller.signal.aborted || state.player.buffering) break;
+      await prefetchLocalTrack("youtube", id, { signal: controller.signal });
+    }
+  })();
+}
+
+function prewarmVisibleView(view) {
+  if (state.player.buffering) return;
+  if (view === "discover") {
+    const primary = state.home.mood && state.home.moodTracks.length
+      ? state.home.moodTracks
+      : state.forYou.tracks.length
+        ? state.forYou.tracks
+        : state.discover.tracks;
+    prewarmTrackList(primary, 2);
+  } else if (view === "search") {
+    prewarmTrackList(getVisibleSearchResults(), 1);
+  } else if (view === "favorites") {
+    prewarmTrackList(favoriteTracks(), 1);
+  } else {
+    cancelObsoletePrewarm();
+  }
+}
+
 function registerBusHandlers() {
-  on("views:rendered", syncAllUI);
+  on("views:rendered", (info) => {
+    syncAllUI();
+    if (info?.view) prewarmVisibleView(info.view);
+  });
   on("trackchange", syncAllUI);
   on("playerstate", syncAllUI);
   on("favoriteschange", syncAllUI);
   on("offlinechange", syncAllUI);
   on("ui:refresh", syncAllUI);
   on("queuechange", syncAllUI);
+  on("tastechange", ({ reason } = {}) => {
+    if (reason === "reset") {
+      clearTimeout(tasteSyncTimer);
+      tasteSyncTimer = null;
+      return;
+    }
+    scheduleTasteDiskBackup();
+  });
 
   on("settingschange", () => {
     applyAccent();
@@ -432,13 +623,49 @@ function boot() {
   document.addEventListener("click", handleActionClick);
   document.addEventListener("keydown", handleKeydown);
   window.addEventListener("hashchange", syncFromHash);
+  bindHoverPrefetch();
 
   syncAllUI();
   syncFromHash();
   registerServiceWorker();
   checkBackend();
+  syncTastePersistence();
   checkIncomingBackupToken();
   initUpdater();
+
+  // Manejador de botón/gesto Atrás en Android: cierra paneles, listas o vuelve a Principal antes de salir.
+  window.__sonoraHandleBack = () => {
+    const cookiesMenu = document.getElementById("cookiesBrowserMenu");
+    if (cookiesMenu && !cookiesMenu.hidden) {
+      cookiesMenu.hidden = true;
+      document.getElementById("cookiesBrowserBtn")?.setAttribute("aria-expanded", "false");
+      return true;
+    }
+    const openDialogs = [...document.querySelectorAll("dialog[open]")];
+    if (openDialogs.length > 0) {
+      const topDialog = openDialogs[openDialogs.length - 1];
+      try {
+        topDialog.close();
+      } catch {
+        topDialog.removeAttribute("open");
+      }
+      return true;
+    }
+    if (state.view === "playlists" && state.playlistsUI?.openId) {
+      state.playlistsUI.openId = null;
+      state.playlistsUI.showForm = false;
+      showView("playlists");
+      return true;
+    }
+    if (state.view && state.view !== "discover") {
+      showView("discover");
+      if (location.hash !== "#discover") {
+        history.replaceState(null, "", `${location.pathname}${location.search}#discover`);
+      }
+      return true;
+    }
+    return false;
+  };
 
   // API minima de depuracion manual en la consola del navegador.
   window.__sonora = { state, emit, checkBackend };
@@ -452,9 +679,21 @@ async function checkIncomingBackupToken() {
   const cleanSearch = params.toString();
   const cleanUrl = `${location.pathname}${cleanSearch ? "?" + cleanSearch : ""}${location.hash}`;
   history.replaceState(null, "", cleanUrl);
-  toast("Importando respaldo desde QR…", "info", 2600);
+  toast("Leyendo respaldo desde QR…", "info", 2200);
   try {
     const backup = await fetchBackupShare(token);
+    const favCount = Array.isArray(backup?.favorites) ? backup.favorites.length : 0;
+    const plCount = Array.isArray(backup?.playlists) ? backup.playlists.length : 0;
+    const histCount = Array.isArray(backup?.history) ? backup.history.length : 0;
+    const artistCount = backup?.taste?.artists ? Object.keys(backup.taste.artists).length : 0;
+    const dlCount = Array.isArray(backup?.offlineList) ? backup.offlineList.length : 0;
+    const confirmed = window.confirm(
+      `¿Importar este respaldo recibido por QR?\n\n• ${favCount} favoritos\n• ${plCount} listas\n• ${histCount} canciones en historial\n• ${artistCount} artistas en el algoritmo\n• ${dlCount} canciones en lista de descargas\n\nSe combinará con tu biblioteca actual sin borrar tus datos existentes. Pulsa Cancelar para no importar nada.`
+    );
+    if (!confirmed) {
+      toast("Importación por QR cancelada.", "info", 2400);
+      return;
+    }
     await applyImportedBackup(backup);
   } catch (error) {
     toast(error?.message || "No se pudo importar el respaldo.", "error", 4200);

@@ -170,57 +170,91 @@ export function normalizeLocal(raw) {
   };
 }
 
+const searchInflight = new Map();
+
+function makeAbortError() {
+  const err = new Error("Operación cancelada.");
+  err.name = "AbortError";
+  return err;
+}
+
+function awaitWithAbort(promise, signal) {
+  if (!signal) return promise;
+  if (signal.aborted) return Promise.reject(makeAbortError());
+  return new Promise((resolve, reject) => {
+    const onAbort = () => reject(makeAbortError());
+    signal.addEventListener("abort", onAbort, { once: true });
+    promise.then(
+      (val) => {
+        signal.removeEventListener("abort", onAbort);
+        if (signal.aborted) reject(makeAbortError());
+        else resolve(val);
+      },
+      (err) => {
+        signal.removeEventListener("abort", onAbort);
+        if (signal.aborted) reject(makeAbortError());
+        else reject(err);
+      }
+    );
+  });
+}
+
 export async function searchLocal(source, query, { limit = 15, signal } = {}) {
   if (!isLocalSource(source)) throw new ApiError("Fuente local no válida.", "http");
-  const params = new URLSearchParams({ source, q: String(query || ""), limit: String(limit) });
+  const cleanQuery = String(query || "").trim().replace(/\s+/g, " ");
+  const key = `${source}|${cleanQuery.toLowerCase()}|${limit}`;
 
-  // yt-dlp puede tardar unos segundos; cortamos si el backend no responde.
-  const controller = new AbortController();
-  let timedOut = false;
-  const onOuterAbort = () => controller.abort();
-  if (signal) {
-    if (signal.aborted) controller.abort();
-    else signal.addEventListener("abort", onOuterAbort, { once: true });
-  }
-  const timer = setTimeout(() => {
-    timedOut = true;
-    controller.abort();
-  }, 25000);
+  // Comparte búsquedas idénticas ya en curso sin mezclar resultados antiguos si el llamador aborta (P-005 #08).
+  let task = searchInflight.get(key);
+  if (!task) {
+    const params = new URLSearchParams({ source, q: cleanQuery, limit: String(limit) });
+    task = (async () => {
+      const controller = new AbortController();
+      let timedOut = false;
+      const timer = setTimeout(() => {
+        timedOut = true;
+        controller.abort();
+      }, 25000);
 
-  let response;
-  try {
-    response = await fetch(`${getBackendBase()}/api/search?${params}`, {
-      signal: controller.signal,
-      headers: { Accept: "application/json" },
+      let response;
+      try {
+        response = await fetch(`${getBackendBase()}/api/search?${params}`, {
+          signal: controller.signal,
+          headers: { Accept: "application/json" },
+        });
+      } catch {
+        if (timedOut) {
+          throw new ApiError("La búsqueda en YouTube tardó demasiado. Pulsa Reintentar.", "network");
+        }
+        const reason = "El backend local no responde.";
+        markBackendOffline(reason);
+        throw new ApiError(reason, "backend_down");
+      } finally {
+        clearTimeout(timer);
+      }
+
+      markBackendOnline();
+      let data = null;
+      try {
+        data = await response.json();
+      } catch {
+        data = null;
+      }
+      if (!response.ok) {
+        const detail = typeof data?.detail === "string" ? data.detail : "";
+        if (response.status === 400 || response.status === 422) throw new ApiError(detail || "Petición no válida.", "http");
+        if (response.status >= 500) throw new ApiError(detail || `El backend local respondió ${response.status}.`, "ytdlp");
+        throw new ApiError(detail || `El backend local respondió ${response.status}.`, "http");
+      }
+      const list = Array.isArray(data?.results) ? data.results : [];
+      return list.map(normalizeLocal).filter((track) => track.id && track.streamUrl);
+    })().finally(() => {
+      if (searchInflight.get(key) === task) searchInflight.delete(key);
     });
-  } catch (error) {
-    if (signal?.aborted) throw error;
-    if (timedOut) {
-      throw new ApiError("La búsqueda en YouTube tardó demasiado. Pulsa Reintentar.", "network");
-    }
-    const reason = "El backend local no responde.";
-    markBackendOffline(reason);
-    throw new ApiError(reason, "backend_down");
-  } finally {
-    clearTimeout(timer);
-    signal?.removeEventListener("abort", onOuterAbort);
+    searchInflight.set(key, task);
   }
 
-  markBackendOnline();
-  let data = null;
-  try {
-    data = await response.json();
-  } catch {
-    data = null;
-  }
-  if (!response.ok) {
-    const detail = typeof data?.detail === "string" ? data.detail : "";
-    if (response.status === 400 || response.status === 422) throw new ApiError(detail || "Petición no válida.", "http");
-    if (response.status >= 500) throw new ApiError(detail || `El backend local respondió ${response.status}.`, "ytdlp");
-    throw new ApiError(detail || `El backend local respondió ${response.status}.`, "http");
-  }
-  const list = Array.isArray(data?.results) ? data.results : [];
-  return list.map(normalizeLocal).filter((track) => track.id && track.streamUrl);
+  return awaitWithAbort(task, signal);
 }
 
 export async function fetchLocalRelated(source, id, { limit = 20, signal } = {}) {
@@ -330,59 +364,147 @@ export async function fetchYouTubeDiscover({ genre = "", time = "week", region =
   return list.map(normalizeLocal).filter((track) => track.id && track.streamUrl);
 }
 
-const prefetchedYouTubeIds = new Set();
-const audioInfoCache = new Map();
+const PREFETCH_TTL_MS = 2 * 60 * 60 * 1000;
+const PREFETCH_MAX = 120;
+const AUDIO_INFO_TTL_MS = 2 * 60 * 60 * 1000;
+const AUDIO_INFO_MAX = 160;
 
-export function prefetchLocalTrack(source, id) {
-  if (source !== "youtube" || !id) return Promise.resolve(null);
-  if (state.backend.status === "offline") return Promise.resolve(null);
-  const key = `${source}:${id}`;
-  if (prefetchedYouTubeIds.has(id)) return Promise.resolve(audioInfoCache.get(key) || null);
-  prefetchedYouTubeIds.add(id);
-  if (prefetchedYouTubeIds.size > 120) prefetchedYouTubeIds.clear();
-  const params = new URLSearchParams({ source, id: String(id), prefer: preferredAudioFormat() });
-  return fetch(`${getBackendBase()}/api/prefetch?${params}`, {
-    headers: { Accept: "application/json" },
-    priority: "low",
-  })
+const prefetchedYouTubeIds = new Map(); // key -> expiresAt
+const audioInfoCache = new Map(); // key -> { audio, expiresAt, cacheState, resolveMs, verificationRetry }
+const audioInfoInflight = new Map(); // key -> Promise<entry|null>
+
+function audioCacheKey(source, id) {
+  const pref = source === "youtube" ? preferredAudioFormat() : "default";
+  return `${source}:${id}:${pref}`;
+}
+
+function pruneTimedMap(map, maxSize, now = Date.now()) {
+  for (const [k, val] of map.entries()) {
+    const exp = typeof val === "number" ? val : Number(val?.expiresAt) || 0;
+    if (exp <= now) map.delete(k);
+  }
+  while (map.size > maxSize) {
+    const oldest = map.keys().next().value;
+    if (oldest === undefined) break;
+    map.delete(oldest);
+  }
+}
+
+function getFreshAudioCache(key, now = Date.now()) {
+  const entry = audioInfoCache.get(key);
+  if (!entry) return null;
+  if (entry.expiresAt <= now) {
+    audioInfoCache.delete(key);
+    return null;
+  }
+  // LRU touch
+  audioInfoCache.delete(key);
+  audioInfoCache.set(key, entry);
+  return entry;
+}
+
+function setAudioCache(key, audio, meta = {}) {
+  const now = Date.now();
+  const entry = {
+    audio,
+    expiresAt: now + AUDIO_INFO_TTL_MS,
+    cacheState: String(meta.cacheState || (meta.cached ? "hit" : "miss")),
+    resolveMs: Math.max(0, Number(meta.resolveMs) || 0),
+    verificationRetry: Boolean(meta.verificationRetry),
+  };
+  audioInfoCache.delete(key);
+  audioInfoCache.set(key, entry);
+  if (audioInfoCache.size > AUDIO_INFO_MAX) pruneTimedMap(audioInfoCache, AUDIO_INFO_MAX, now);
+  return entry;
+}
+
+export function getLastAudioMeta(source, id) {
+  if (!isLocalSource(source) || !id) return null;
+  const entry = getFreshAudioCache(audioCacheKey(source, id));
+  if (!entry) return null;
+  return {
+    cacheState: entry.cacheState,
+    resolveMs: entry.resolveMs,
+    verificationRetry: entry.verificationRetry,
+  };
+}
+
+function raceWithAbort(promise, signal) {
+  if (!signal) return promise;
+  if (signal.aborted) return Promise.resolve(null);
+  return new Promise((resolve) => {
+    const onAbort = () => resolve(null);
+    signal.addEventListener("abort", onAbort, { once: true });
+    promise.then(
+      (val) => {
+        signal.removeEventListener("abort", onAbort);
+        resolve(signal.aborted ? null : val);
+      },
+      () => {
+        signal.removeEventListener("abort", onAbort);
+        resolve(null);
+      }
+    );
+  });
+}
+
+function sharedFetchAudioEntry(source, id, endpoint = "/api/audio-info", { priority } = {}) {
+  const key = audioCacheKey(source, id);
+  const cached = getFreshAudioCache(key);
+  if (cached) return Promise.resolve(cached);
+  const existing = audioInfoInflight.get(key);
+  if (existing) return existing;
+
+  const params = new URLSearchParams({ source, id: String(id) });
+  if (source === "youtube") params.set("prefer", preferredAudioFormat());
+  const opts = { headers: { Accept: "application/json" } };
+  if (priority) opts.priority = priority;
+
+  const task = fetch(`${getBackendBase()}${endpoint}?${params}`, opts)
     .then((r) => (r.ok ? r.json() : null))
     .then((data) => {
-      if (data?.audio) {
-        audioInfoCache.set(key, data.audio);
-        if (audioInfoCache.size > 160) audioInfoCache.clear();
-        return data.audio;
+      if (data?.ok && data.audio) {
+        return setAudioCache(key, data.audio, data);
       }
       return null;
     })
-    .catch(() => {
-      prefetchedYouTubeIds.delete(id);
-      return null;
+    .catch(() => null)
+    .finally(() => {
+      if (audioInfoInflight.get(key) === task) audioInfoInflight.delete(key);
     });
+
+  audioInfoInflight.set(key, task);
+  return task;
+}
+
+export function prefetchLocalTrack(source, id, { signal } = {}) {
+  if (source !== "youtube" || !id) return Promise.resolve(null);
+  if (signal?.aborted) return Promise.resolve(null);
+  if (state.backend.status === "offline") return Promise.resolve(null);
+  const now = Date.now();
+  const key = audioCacheKey(source, id);
+  const cached = getFreshAudioCache(key, now);
+  if (cached) return Promise.resolve(cached.audio);
+
+  const prevExp = prefetchedYouTubeIds.get(key) || 0;
+  if (prevExp > now && audioInfoInflight.has(key)) {
+    return raceWithAbort(audioInfoInflight.get(key), signal).then((entry) => entry?.audio || null);
+  }
+  prefetchedYouTubeIds.delete(key);
+  prefetchedYouTubeIds.set(key, now + PREFETCH_TTL_MS);
+  if (prefetchedYouTubeIds.size > PREFETCH_MAX) pruneTimedMap(prefetchedYouTubeIds, PREFETCH_MAX, now);
+
+  return raceWithAbort(sharedFetchAudioEntry(source, id, "/api/prefetch", { priority: "low" }), signal).then((entry) => {
+    if (!entry && !signal?.aborted) prefetchedYouTubeIds.delete(key);
+    return entry?.audio || null;
+  });
 }
 
 export async function fetchAudioInfo(source, id, { signal } = {}) {
   if (!isLocalSource(source) || !id) return null;
   if (state.backend.status === "offline") return null;
-  const key = `${source}:${id}`;
-  if (audioInfoCache.has(key)) return audioInfoCache.get(key);
-  const params = new URLSearchParams({ source, id: String(id) });
-  if (source === "youtube") params.set("prefer", preferredAudioFormat());
-  try {
-    const response = await fetch(`${getBackendBase()}/api/audio-info?${params}`, {
-      signal,
-      headers: { Accept: "application/json" },
-    });
-    if (!response.ok) return null;
-    const data = await response.json();
-    if (data?.ok && data.audio) {
-      audioInfoCache.set(key, data.audio);
-      if (audioInfoCache.size > 160) audioInfoCache.clear();
-      return data.audio;
-    }
-  } catch {
-    /* opcional */
-  }
-  return null;
+  const entry = await raceWithAbort(sharedFetchAudioEntry(source, id, "/api/audio-info"), signal);
+  return entry?.audio || null;
 }
 
 /* ---------------------------------- Letras ---------------------------------- */

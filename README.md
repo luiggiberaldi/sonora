@@ -1,34 +1,40 @@
 # Sonora
 
-Reproductor de música personal, sin anuncios y sin cuentas, con interfaz en español e instalable como PWA. Reúne en un solo sitio **Audius**, **YouTube** y **SoundCloud**, con letras (LRCLIB), ecualizador, cola, radio infinita, favoritos, listas e historial.
+Reproductor de música personal, sin anuncios y sin cuentas, con interfaz en español. Funciona en **navegador (PWA)**, como **app portable de escritorio en Windows (`.exe`)** y como **app autónoma en Android (`.apk`)**.
 
-No tiene paso de compilación: son archivos estáticos (`index.html`, `css/`, `js/`, `icons/`, `manifest.webmanifest`, `sw.js`) más un pequeño **backend local** opcional en Python que aporta YouTube y SoundCloud mediante `yt-dlp`.
+Reproduce música desde **YouTube** sin anuncios, con letras sincronizadas ([LRCLIB](https://lrclib.net)), ecualizador de **10 bandas** con 10 perfiles, modo puro, normalización de volumen, cola de reproducción, radio infinita, descargas para escuchar **sin internet**, motor de recomendaciones 100 % local, respaldos JSON y transferencia entre equipos por **código QR**.
 
-## Fuentes
+> **Documentación viva del proyecto:** [docs/ESTADO-ACTUAL.md](docs/ESTADO-ACTUAL.md) · [docs/sistema/INICIO.md](docs/sistema/INICIO.md) · [docs/RELEASES-Y-ACTUALIZACIONES.md](docs/RELEASES-Y-ACTUALIZACIONES.md)
 
-| Fuente | Cómo suena | Necesita |
+---
+
+## Plataformas y motores
+
+| Plataforma | Cómo funciona | Motor de audio |
 | --- | --- | --- |
-| **Audius** | Directo desde la API pública de Audius | Nada |
-| **YouTube** | A través de tu backend local (`yt-dlp`) | Backend encendido |
-| **SoundCloud** | A través de tu backend local (`yt-dlp` + `ffmpeg`) | Backend encendido |
+| **Web / PWA** | Archivos estáticos (`index.html`, `css/`, `js/`, `sw.js`) sin paso de compilación | Backend local Python (`server/app.py` con FastAPI + `yt-dlp`) |
+| **Windows (`.exe`)** | App portable (`desktop.py` + `construir-exe.bat`, Edge WebView2) | Mismo backend local embebido (`%LOCALAPPDATA%/Sonora/`) |
+| **Android (`.apk`)** | App autónoma (`android/`), no depende de la PC para sonar | Servidor local Kotlin (`LocalSonoraServer.kt` + `NewPipe`) |
 
-Las letras se buscan en [LRCLIB](https://lrclib.net). Si el backend está apagado, Sonora sigue funcionando con Audius; YouTube y SoundCloud avisarán de que el backend local no está disponible.
+---
 
-## Requisitos
+## Requisitos (modo PC / desarrollo)
 
 - **Python 3.10 o superior** (probado con 3.12) en el `PATH`.
-- **ffmpeg** en el `PATH` (necesario para el audio de SoundCloud; el backend lo detecta y lo indica en Ajustes).
-- Conexión a Internet.
+- **ffmpeg** opcional en el `PATH` (el backend lo detecta e informa en Ajustes).
+- Conexión a Internet para buscar y reproducir pistas no descargadas.
 
-## Arrancar
+---
+
+## Arrancar en PC
 
 ### Forma fácil (Windows)
 
 Haz doble clic en **`iniciar-sonora.bat`**. El script:
 
-1. Comprueba que `python` existe.
-2. Instala las dependencias de `server/requirements.txt` la primera vez si faltan.
-3. Arranca el backend en `http://127.0.0.1:8787` y abre Sonora en el navegador.
+1. Comprueba que `python` esté disponible.
+2. Instala las dependencias de `server/requirements.txt` si faltan.
+3. Arranca el servidor local en `http://127.0.0.1:8787` y abre Sonora en el navegador.
 
 Para detenerlo, cierra la ventana de la consola o pulsa `Ctrl+C`.
 
@@ -40,56 +46,63 @@ python -m pip install -r server/requirements.txt
 python server/app.py
 ```
 
-Después abre <http://127.0.0.1:8787>. El backend sirve la PWA y la API en el mismo origen, así que no hay líos de CORS ni de puertos.
+Después abre <http://127.0.0.1:8787>. El servidor sirve la interfaz y la API en el mismo origen.
 
-### Solo frontend (sin backend)
+### Desde el móvil en la misma Wi-Fi (sin instalar el APK)
 
-Puedes servir la carpeta con cualquier servidor estático (por ejemplo `python -m http.server 4173`) y abrirla en el navegador. Audius funciona; YouTube y SoundCloud mostrarán un aviso indicando que el backend local no está disponible. El backend local escucha por defecto en el puerto `8787` de tu equipo, así que si sirves la PWA en otro puerto, el frontend lo buscará ahí automáticamente (o puedes escribir su URL en **Ajustes → Backend local**).
+El servidor escucha en `0.0.0.0`, así que al arrancar verás en la consola una dirección tipo `http://192.168.1.50:8787/`. Puedes abrirla desde el navegador del teléfono o transferir tu biblioteca mediante el **código QR** desde Ajustes.
 
-### Desde el móvil (misma Wi-Fi)
+### App portable de Windows (`.exe`)
 
-El backend escucha en `0.0.0.0`, así que al arrancar verás en la consola una dirección tipo `http://192.168.1.50:8787/`. Ábrela en el móvil (acepta el aviso del firewall de Windows en redes privadas la primera vez) e instálala como app desde el navegador. En ese caso el backend se detecta solo, porque la página y la API comparten origen.
+Ejecuta `construir-exe.bat` (usa PyInstaller + Edge WebView2) para generar `dist/Sonora/Sonora.exe`.
 
-## Ajustes de Sonora
+---
 
-- **Backend local · YouTube y SoundCloud**: muestra el estado (`Conectado`, `Sin conexión`, `Comprobando…`) y la versión de `yt-dlp`/`ffmpeg`. El campo de URL es opcional: vacío usa la dirección automática; si lo rellenas, pulsa **Probar y guardar** para comprobar la conexión antes de usarla.
-- **Apariencia**: color de acento.
-- **Reproducción**: radio infinita.
-- **Ecualizador**: 5 bandas, presets y ajuste manual.
-- **Datos y privacidad**: borrar todos tus datos locales.
+## Pantallas y funciones principales
 
-## Caché y cookies del backend
+- **5 pantallas principales:** **Principal** (8 ambientes: *Relajación, Actívate, Concentración, Entrenamiento, Fiesta, Romance, Triste, Sueño* + mixes locales), **Buscar**, **Biblioteca**, **Favoritos** y **Mis listas** (con paginación en listas largas).
+- **Audio de alta fidelidad:** ecualizador de **10 bandas** (`32 Hz` a `16 kHz`) con 10 perfiles (*Plano, Estudio, Rock, Pop, Electrónica, Hip-Hop, Jazz, Voz, Graves +, Nocturno*), modo puro, normalización, limitador anti-saturación y transiciones suaves.
+- **Modo sin conexión:** guarda canciones en el dispositivo (`js/offline.js`) con validación real de formato e integridad para escuchar sin red.
+- **Respaldos e importación:** exportación/importación JSON, transferencia temporal por código QR (10 min, hasta 2 MB) e importador de Google Takeout (`tools/import_takeout.py`).
+- **Apariencia:** 4 colores de acento (*Lima, Coral, Cian, Orquídea*).
 
-- **Caché de audio**: SoundCloud (y los casos HLS) se descargan una vez a `server/cache/audio/` y luego se sirven desde disco con soporte de `Range` (puedes pausar, buscar y reanudar). YouTube se proxea directamente sin ocupar disco. La caché se poda automáticamente al superar **1500 MB** (configurable). Puedes borrar `server/cache/audio/` en cualquier momento con el servidor parado.
-- **Cookies de YouTube (opcional)**: si YouTube pide verificación ("confirma que no eres un robot"), exporta las cookies de tu navegador en formato Netscape a `server/cookies.txt` o indica otra ruta con `SONORA_COOKIES_FILE`. El estado se ve en `GET /api/health` (`cookies: true/false`).
-- **Actualizar yt-dlp**: si YouTube o SoundCloud dejan de funcionar tras un cambio de sus plataformas, actualiza con `python -m pip install -U yt-dlp` y reinicia el backend.
+---
+
+## Caché y cookies de YouTube (PC)
+
+- **Audio y caché:** YouTube se proxea directamente en bloques `Range`/`206` para adelantar/retroceder sin bloqueos de velocidad, con caché opcional en disco (`server/cache/audio/`, límite por defecto `1500 MB`).
+- **Cookies opcionales:** si YouTube pide verificación (*«confirm you're not a bot»*), puedes subir un archivo `cookies.txt` desde **Ajustes → Sesión de YouTube** (o guardarlo en `%LOCALAPPDATA%/Sonora/cookies.txt`, `server/cookies.txt` o `SONORA_COOKIES_FILE`), o seleccionar lectura directa desde Firefox.
+- **Actualizar `yt-dlp`:** si YouTube cambia algo, actualiza con `python -m pip install -U yt-dlp` y reinicia el servidor.
+
+---
 
 ## Variables de entorno
 
 | Variable | Por defecto | Uso |
 | --- | --- | --- |
-| `SONORA_HOST` | `0.0.0.0` | Interfaz en la que escucha el backend (`127.0.0.1` para limitarlo a tu PC) |
-| `SONORA_PORT` | `8787` | Puerto del backend |
-| `SONORA_NO_BROWSER` | (vacío) | `1` evita abrir el navegador automáticamente al arrancar |
-| `SONORA_CACHE_MAX_MB` | `1500` | Tamaño máximo de la caché de audio en disco |
-| `SONORA_COOKIES_FILE` | `server/cookies.txt` | Ruta a un `cookies.txt` para `yt-dlp` |
+| `SONORA_HOST` | `0.0.0.0` | Interfaz de red donde escucha el backend |
+| `SONORA_PORT` | `8787` | Puerto local del servidor |
+| `SONORA_NO_BROWSER` | *(vacío)* | `1` evita abrir el navegador al arrancar |
+| `SONORA_CACHE_MAX_MB` | `1500` | Límite máximo de caché de audio en disco |
+| `SONORA_COOKIES_FILE` | *(auto)* | Ruta manual a un archivo `cookies.txt` |
+| `SONORA_COOKIES_BROWSER` | *(vacío)* | Navegador para leer cookies (`firefox`, etc.) |
 
-Con `SONORA_PORT` distinto de `8787`, si sirves la PWA desde otro origen recuerda ajustar la URL del backend en Ajustes.
+---
 
-## API del backend
+## API del backend local
 
 | Método | Ruta | Descripción |
 | --- | --- | --- |
-| `GET` | `/api/health` | Estado, versión de `yt-dlp`, `ffmpeg`, cookies y estadísticas de caché |
-| `GET` | `/api/search?source=youtube\|soundcloud&q=...&limit=...` | Búsqueda normalizada (`source`, `id`, `title`, `artist`, `duration`, `artwork`, `pageUrl`) |
-| `GET`/`HEAD` | `/api/stream?source=youtube\|soundcloud&id=...` | Audio con `Range`/`206`. YouTube: proxy directo con reintento si la URL caduca. SoundCloud: descarga a caché y servicio desde disco |
+| `GET` | `/api/health` | Estado del servidor, versión, `yt-dlp`, `ffmpeg`, cookies y caché |
+| `GET` | `/api/discover` | Tendencias y ambientes por región/género |
+| `GET` | `/api/search` | Búsqueda en YouTube (1–30 resultados, caché en memoria y deduplicación en vuelo) |
+| `GET` | `/api/related` | Canciones relacionadas para mixes y radio infinita |
+| `GET` | `/api/prefetch` / `/api/audio-info` | Preparación compartida y metadatos reales de calidad de audio |
+| `GET`/`HEAD` | `/api/stream` | Streaming de audio con soporte `Range`/`206` |
+| `POST`/`GET` | `/api/backup` | Transferencia temporal de respaldo por código QR |
+| `GET`/`POST` | `/api/cookies/*` y `/api/taste` | Gestión de cookies y respaldo local del perfil de gustos (PC) |
 
-Detalles de comportamiento:
-
-- Límite de `limit` en búsqueda: 1–30 (por defecto 15); la respuesta se cachea en memoria 5 minutos.
-- Los **directos** de YouTube (radios 24 h) se excluyen de los resultados y, si se piden por id, devuelven `502` con un mensaje claro.
-- Validación estricta de `source`, `q` e `id` (`400` si no son válidos).
-- CORS abierto (`*`) para poder usar la PWA servida desde otro origen.
+---
 
 ## Atajos de teclado
 
@@ -106,40 +119,24 @@ Detalles de comportamiento:
 | `Q` | Abrir / cerrar la cola |
 | `Esc` | Cerrar diálogos |
 
+---
+
 ## Privacidad
 
-- Sonora no tiene cuentas ni servidores propios. Tus ajustes, favoritos, listas, historial y cola viven en `localStorage` de tu navegador (claves `sonora:v1:*`).
-- Las búsquedas de Audius van directamente desde tu navegador a su API; las letras van a LRCLIB; las carátulas se cargan desde sus CDN.
-- YouTube y SoundCloud se piden a tu backend local, que usa `yt-dlp` desde tu propio equipo.
-- El service worker solo cachea el shell de la app para abrirla sin conexión. Las llamadas a `/api/`, el audio y las APIs externas nunca se cachean.
+- Sonora no usa cuentas ni servidores externos propios. Tus favoritos, listas, historial, gustos y ajustes viven en tu dispositivo (`localStorage` con prefijo `sonora:v1:` y caché offline).
+- `sw.js` solo guarda la carcasa de la app para abrir sin internet; nunca cachea llamadas a `/api/` ni streams de audio.
+- Nunca subas `cookies.txt`, archivos personales de Takeout ni llaves de firma Android (`keystore.properties`, `*.keystore`, `*.jks`).
 
-## Estructura
+---
 
-```text
-sonora/
-├─ index.html                 Interfaz (PWA)
-├─ manifest.webmanifest
-├─ sw.js                      Service worker (shell offline; ignora /api/)
-├─ iniciar-sonora.bat         Lanzador para Windows
-├─ css/                       base, layout, components, player
-├─ js/                        config, bus, utils, icons, store, api, ui, audio, views, overlays, app
-├─ icons/
-├─ tools/make_icons.py        Genera los iconos PNG a partir del SVG
-└─ server/
-   ├─ app.py                  Backend FastAPI (yt-dlp + httpx)
-   ├─ requirements.txt
-   ├─ cache/audio/            Caché de audio (se crea sola)
-   └─ cookies.txt             Opcional
+## Comandos útiles de mantenimiento
+
+```bash
+python server/app.py                  # Arranca Sonora local (http://127.0.0.1:8787)
+npm run docs:check                    # Valida enlaces, casos, errores y mapa documental
+python tools/bump_version.py --check  # Comprueba que las versiones estén alineadas
+python tools/bump_version.py X.Y.Z    # Sube la versión en todos los componentes
 ```
-
-## Limitaciones y notas honestas
-
-- **YouTube y SoundCloud no usan API oficial**: `yt-dlp` extrae el audio de la web. Puede fallar temporalmente si las plataformas cambian algo o limitan tu IP; actualizar `yt-dlp` suele resolverlo. Úsalo para escucha personal y respeta las condiciones de cada servicio.
-- **SoundCloud descarga la pista entera la primera vez** (incluidos mixes largos), así que la primera reproducción puede tardar; después queda en caché local. La precarga automática está desactivada para fuentes locales precisamente por eso.
-- **YouTube en directo no se reproduce** (se filtra en búsqueda). Los vídeos `was_live` (directos ya terminados) sí funcionan.
-- La **radio infinita** con una semilla de YouTube o SoundCloud añade más resultados del mismo artista desde esa fuente; si no encuentra novedades o el backend no responde, recurre a las tendencias de Audius.
-- **Sin sincronización entre dispositivos**: cada navegador guarda sus propios datos. En el móvil, los datos son los del navegador del móvil.
-- **Docker / despliegue**: no se incluye configuración; el backend es un único proceso Python con `ffmpeg`, fácil de contenedorizar más adelante si hiciera falta.
 
 ## Licencia y uso
 

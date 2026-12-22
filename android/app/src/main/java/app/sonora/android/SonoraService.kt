@@ -5,46 +5,214 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ServiceInfo
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.media.AudioAttributes
+import android.media.AudioFocusRequest
+import android.media.AudioManager
 import android.os.Build
 import android.os.IBinder
+import android.support.v4.media.MediaMetadataCompat
+import android.support.v4.media.session.MediaSessionCompat
+import android.support.v4.media.session.PlaybackStateCompat
 import android.util.Log
 import androidx.core.app.NotificationCompat
+import androidx.media.app.NotificationCompat.MediaStyle
+import okhttp3.Request
+import java.util.concurrent.Executors
 
 class SonoraService : Service() {
 
     private var server: LocalSonoraServer? = null
+    private lateinit var mediaSession: MediaSessionCompat
+    private val artExecutor = Executors.newSingleThreadExecutor()
+    private var audioManager: AudioManager? = null
+    private var audioFocusRequest: AudioFocusRequest? = null
+    private var noisyReceiverRegistered = false
+
+    private val becomingNoisyReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action == AudioManager.ACTION_AUDIO_BECOMING_NOISY && currentPlaying) {
+                dispatchMediaAction("pause")
+            }
+        }
+    }
+
+    private val audioFocusChangeListener = AudioManager.OnAudioFocusChangeListener { focusChange ->
+        when (focusChange) {
+            AudioManager.AUDIOFOCUS_LOSS,
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT,
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
+                if (currentPlaying) dispatchMediaAction("pause")
+            }
+        }
+    }
+
+    private var currentTitle: String = "Sonora"
+    private var currentArtist: String = "Música sin anuncios"
+    private var currentArtworkUrl: String = ""
+    private var currentArtwork: Bitmap? = null
+    private var currentPlaying: Boolean = false
+    private var currentDurationMs: Long = 0L
+    private var currentPositionMs: Long = 0L
 
     override fun onCreate() {
         super.onCreate()
+        instance = this
         createChannel()
+        initMediaSession()
+        audioManager = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+        registerNoisyReceiver()
         val notification = buildNotification()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             startForeground(NOTIF_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK)
         } else {
             startForeground(NOTIF_ID, notification)
         }
-        startServerIfNeeded()
+        Thread { startServerIfNeeded() }.start()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        startServerIfNeeded()
+        when (intent?.action) {
+            ACTION_PREV -> dispatchMediaAction("prev")
+            ACTION_TOGGLE -> dispatchMediaAction("toggle")
+            ACTION_NEXT -> dispatchMediaAction("next")
+            else -> startServerIfNeeded()
+        }
         return START_STICKY
     }
 
     override fun onDestroy() {
         isRunning = false
+        instance = null
+        unregisterNoisyReceiver()
+        abandonAudioFocus()
+        try {
+            mediaSession.isActive = false
+            mediaSession.release()
+        } catch (_: Exception) {
+        }
         try {
             server?.stop()
         } catch (_: Exception) {
         }
+        artExecutor.shutdownNow()
         server = null
         super.onDestroy()
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
+    private fun initMediaSession() {
+        mediaSession = MediaSessionCompat(this, "SonoraMediaSession").apply {
+            setCallback(object : MediaSessionCompat.Callback() {
+                override fun onPlay() = dispatchMediaAction("play")
+                override fun onPause() = dispatchMediaAction("pause")
+                override fun onSkipToNext() = dispatchMediaAction("next")
+                override fun onSkipToPrevious() = dispatchMediaAction("prev")
+                override fun onSeekTo(pos: Long) = dispatchMediaAction("seek", (pos / 1000.0).toString())
+            })
+            isActive = true
+        }
+        syncPlaybackState()
+    }
+
+    fun updateMediaState(
+        title: String,
+        artist: String,
+        artworkUrl: String,
+        playing: Boolean,
+        durationMs: Long,
+        positionMs: Long
+    ) {
+        currentTitle = title.ifBlank { "Sonora" }
+        currentArtist = artist.ifBlank { "Sonora" }
+        val wasPlaying = currentPlaying
+        currentPlaying = playing
+        if (playing && !wasPlaying) requestAudioFocus()
+        else if (!playing && wasPlaying) abandonAudioFocus()
+        currentDurationMs = durationMs.coerceAtLeast(0L)
+        currentPositionMs = positionMs.coerceAtLeast(0L)
+
+        if (artworkUrl.isNotBlank() && artworkUrl != currentArtworkUrl) {
+            currentArtworkUrl = artworkUrl
+            fetchArtworkAsync(artworkUrl)
+        } else if (artworkUrl.isBlank()) {
+            currentArtworkUrl = ""
+            currentArtwork = null
+        }
+
+        syncMetadata()
+        syncPlaybackState()
+        refreshNotification()
+    }
+
+    private fun fetchArtworkAsync(url: String) {
+        artExecutor.execute {
+            try {
+                val req = Request.Builder()
+                    .url(url)
+                    .header("User-Agent", NewPipeDownloader.USER_AGENT)
+                    .build()
+                SonoraExtractor.downloader.client.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) return@execute
+                    val bytes = resp.body?.bytes() ?: return@execute
+                    val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return@execute
+                    if (currentArtworkUrl == url) {
+                        currentArtwork = bmp
+                        syncMetadata()
+                        refreshNotification()
+                    }
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "Artwork fetch failed: $url", e)
+            }
+        }
+    }
+
+    private fun syncMetadata() {
+        val builder = MediaMetadataCompat.Builder()
+            .putString(MediaMetadataCompat.METADATA_KEY_TITLE, currentTitle)
+            .putString(MediaMetadataCompat.METADATA_KEY_ARTIST, currentArtist)
+            .putString(MediaMetadataCompat.METADATA_KEY_ALBUM, "Sonora")
+            .putLong(MediaMetadataCompat.METADATA_KEY_DURATION, currentDurationMs)
+        currentArtwork?.let {
+            builder.putBitmap(MediaMetadataCompat.METADATA_KEY_ALBUM_ART, it)
+            builder.putBitmap(MediaMetadataCompat.METADATA_KEY_ART, it)
+        }
+        mediaSession.setMetadata(builder.build())
+    }
+
+    private fun syncPlaybackState() {
+        val state = if (currentPlaying) PlaybackStateCompat.STATE_PLAYING else PlaybackStateCompat.STATE_PAUSED
+        val actions = PlaybackStateCompat.ACTION_PLAY or
+            PlaybackStateCompat.ACTION_PAUSE or
+            PlaybackStateCompat.ACTION_PLAY_PAUSE or
+            PlaybackStateCompat.ACTION_SKIP_TO_NEXT or
+            PlaybackStateCompat.ACTION_SKIP_TO_PREVIOUS or
+            PlaybackStateCompat.ACTION_SEEK_TO
+        val playbackState = PlaybackStateCompat.Builder()
+            .setActions(actions)
+            .setState(state, currentPositionMs, if (currentPlaying) 1.0f else 0.0f)
+            .build()
+        mediaSession.setPlaybackState(playbackState)
+    }
+
+    private fun refreshNotification() {
+        try {
+            val nm = getSystemService(NotificationManager::class.java)
+            nm?.notify(NOTIF_ID, buildNotification())
+        } catch (e: Exception) {
+            Log.w(TAG, "Notification update failed", e)
+        }
+    }
+
+    @Synchronized
     private fun startServerIfNeeded() {
         if (server != null && server?.isAlive == true) {
             isRunning = true
@@ -57,7 +225,6 @@ class SonoraService : Service() {
             server = srv
             isRunning = true
             Log.i(TAG, "Sonora local server started on 127.0.0.1:${LocalSonoraServer.PORT}")
-            // Pre-calienta Descubrir en segundo plano para reducir la espera inicial en móvil.
             Thread {
                 try {
                     SonoraExtractor.discover("", "week", 26)
@@ -70,6 +237,73 @@ class SonoraService : Service() {
         }
     }
 
+    private fun registerNoisyReceiver() {
+        if (noisyReceiverRegistered) return
+        try {
+            val filter = IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                registerReceiver(becomingNoisyReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+            } else {
+                @Suppress("DEPRECATION")
+                registerReceiver(becomingNoisyReceiver, filter)
+            }
+            noisyReceiverRegistered = true
+        } catch (e: Exception) {
+            Log.w(TAG, "Noisy receiver registration failed", e)
+        }
+    }
+
+    private fun unregisterNoisyReceiver() {
+        if (!noisyReceiverRegistered) return
+        try {
+            unregisterReceiver(becomingNoisyReceiver)
+        } catch (_: Exception) {
+        } finally {
+            noisyReceiverRegistered = false
+        }
+    }
+
+    private fun requestAudioFocus() {
+        val am = audioManager ?: return
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val req = audioFocusRequest ?: AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+                    .setAudioAttributes(
+                        AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_MEDIA)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                            .build()
+                    )
+                    .setOnAudioFocusChangeListener(audioFocusChangeListener)
+                    .build()
+                    .also { audioFocusRequest = it }
+                am.requestAudioFocus(req)
+            } else {
+                @Suppress("DEPRECATION")
+                am.requestAudioFocus(
+                    audioFocusChangeListener,
+                    AudioManager.STREAM_MUSIC,
+                    AudioManager.AUDIOFOCUS_GAIN
+                )
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "AudioFocus request failed", e)
+        }
+    }
+
+    private fun abandonAudioFocus() {
+        val am = audioManager ?: return
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                audioFocusRequest?.let { am.abandonAudioFocusRequest(it) }
+            } else {
+                @Suppress("DEPRECATION")
+                am.abandonAudioFocus(audioFocusChangeListener)
+            }
+        } catch (_: Exception) {
+        }
+    }
+
     private fun createChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val channel = NotificationChannel(
@@ -77,12 +311,18 @@ class SonoraService : Service() {
                 "Sonora reproducción",
                 NotificationManager.IMPORTANCE_LOW
             ).apply {
-                description = "Mantiene activo el motor de música de Sonora en segundo plano."
+                description = "Controles de reproducción de Sonora y motor de audio."
                 setShowBadge(false)
             }
             val nm = getSystemService(NotificationManager::class.java)
             nm?.createNotificationChannel(channel)
         }
+    }
+
+    private fun servicePendingIntent(action: String, reqCode: Int): PendingIntent {
+        val intent = Intent(this, SonoraService::class.java).apply { this.action = action }
+        val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        return PendingIntent.getService(this, reqCode, intent, flags)
     }
 
     private fun buildNotification(): Notification {
@@ -92,14 +332,28 @@ class SonoraService : Service() {
         val piFlags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         val pendingIntent = PendingIntent.getActivity(this, 0, openIntent, piFlags)
 
-        return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setContentTitle("Sonora")
-            .setContentText("Motor de música activo en segundo plano")
+        val playPauseIcon = if (currentPlaying) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play
+        val playPauseLabel = if (currentPlaying) "Pausar" else "Reproducir"
+
+        val builder = NotificationCompat.Builder(this, CHANNEL_ID)
+            .setContentTitle(currentTitle)
+            .setContentText(currentArtist)
             .setSmallIcon(R.mipmap.ic_launcher)
             .setContentIntent(pendingIntent)
-            .setOngoing(true)
+            .setOngoing(currentPlaying)
             .setSilent(true)
-            .build()
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .addAction(android.R.drawable.ic_media_previous, "Anterior", servicePendingIntent(ACTION_PREV, 1))
+            .addAction(playPauseIcon, playPauseLabel, servicePendingIntent(ACTION_TOGGLE, 2))
+            .addAction(android.R.drawable.ic_media_next, "Siguiente", servicePendingIntent(ACTION_NEXT, 3))
+            .setStyle(
+                MediaStyle()
+                    .setMediaSession(mediaSession.sessionToken)
+                    .setShowActionsInCompactView(0, 1, 2)
+            )
+
+        currentArtwork?.let { builder.setLargeIcon(it) }
+        return builder.build()
     }
 
     companion object {
@@ -107,8 +361,23 @@ class SonoraService : Service() {
         private const val CHANNEL_ID = "sonora_playback"
         private const val NOTIF_ID = 1001
 
+        private const val ACTION_PREV = "app.sonora.android.PREV"
+        private const val ACTION_TOGGLE = "app.sonora.android.TOGGLE"
+        private const val ACTION_NEXT = "app.sonora.android.NEXT"
+
         @Volatile
         var isRunning: Boolean = false
             private set
+
+        @Volatile
+        var instance: SonoraService? = null
+            private set
+
+        @Volatile
+        var mediaActionListener: ((String, String?) -> Unit)? = null
+
+        private fun dispatchMediaAction(action: String, arg: String? = null) {
+            mediaActionListener?.invoke(action, arg)
+        }
     }
 }

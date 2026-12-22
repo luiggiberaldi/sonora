@@ -32,14 +32,14 @@
         <span class="brand-mark" data-icon="logo" data-icon-class="ic--logo"></span>
         <span class="brand-text">
           <span class="brand-name">Sonora</span>
-          <span class="brand-tag">Música libre</span>
+          <span class="brand-tag">Música libre · <span data-app-version>v1.0.2</span></span>
         </span>
       </a>
 
       <nav class="nav" aria-label="Secciones">
         <p class="nav-label">Explorar</p>
         <a class="nav-item" href="#discover" data-nav="discover">
-          <span class="nav-icon" data-icon="compass"></span><span>Descubrir</span>
+          <span class="nav-icon" data-icon="home"></span><span>Principal</span>
         </a>
         <a class="nav-item" href="#search" data-nav="search">
           <span class="nav-icon" data-icon="search"></span><span>Buscar</span>
@@ -72,6 +72,7 @@
       <a class="brand brand--compact" href="#discover" data-nav="discover" aria-label="Sonora — Inicio">
         <span class="brand-mark" data-icon="logo" data-icon-class="ic--logo"></span>
         <span class="brand-name">Sonora</span>
+        <span class="brand-tag" data-app-version style="font-size:0.68rem;opacity:0.6;margin-left:4px">v1.0.2</span>
       </a>
       <button class="icon-btn mobile-settings" type="button" data-open-settings aria-label="Abrir ajustes">
         <span data-icon="settings"></span>
@@ -84,73 +85,57 @@
         <p class="noscript">Sonora necesita JavaScript para reproducir música. Actívalo en tu navegador y recarga la página.</p>
       </noscript>
 
-      <!-- Descubrir -->
-      <section class="view" data-view="discover" id="view-discover" aria-labelledby="discoverTitle">
-        <header class="view-head">
-          <div class="view-head-text">
-            <p class="eyebrow"><span class="source-dot youtube"></span> YouTube · Tendencias</p>
-            <h1 id="discoverTitle">Descubrir</h1>
-            <p class="view-sub">Lo que más suena en YouTube, actualizado al momento. Sin anuncios y sin límites.</p>
-          </div>
-          <div class="view-head-actions">
-            <div class="segmented" id="discoverModeSeg" role="group" aria-label="Modo de Descubrir">
-              <button class="seg-btn" type="button" data-discover-mode="personalized" aria-pressed="true">Para ti</button>
-              <button class="seg-btn" type="button" data-discover-mode="global" aria-pressed="false">Global</button>
+      <!-- Principal (estilo YouTube Music) -->
+      <section class="view view--home" data-view="discover" id="view-discover" aria-label="Principal">
+        <div class="mood-bar" id="homeMoods" role="group" aria-label="Estados de ánimo"></div>
+
+        <section class="ytm-section" id="quickPicksSection" aria-labelledby="quickPicksTitle">
+          <div class="ytm-section-head">
+            <div class="ytm-section-titles">
+              <p class="eyebrow" id="quickPicksEyebrow">Para tu momento</p>
+              <h2 id="quickPicksTitle">Canciones del momento para ti</h2>
             </div>
-            <button class="btn btn-primary" id="playFeaturedBtn" type="button" data-action="play" data-context="discover" disabled>
-              <span class="ic-play" data-icon="play"></span><span class="ic-pause" data-icon="pause"></span>
-              <span>Reproducir destacada</span>
+            <button class="btn btn-ghost btn-sm ytm-pill-btn" id="playQuickPicksBtn" type="button" data-action="play-quick-picks" disabled>
+              Reproducir todo
             </button>
           </div>
-        </header>
-
-        <div id="featureWrap" class="feature-wrap" data-context="discover" aria-live="polite"></div>
-
-        <section class="section" id="forYouSection" aria-labelledby="forYouTitle" hidden>
-          <div class="section-head">
-            <div>
-              <p class="eyebrow" id="forYouEyebrow">Recomendado para ti</p>
-              <h2 id="forYouTitle">Para ti</h2>
-            </div>
-            <div class="toolbar-actions">
-              <button class="btn btn-primary btn-sm" id="playForYouBtn" type="button" data-action="play-for-you" disabled>
-                <span data-icon="play"></span><span>Reproducir mezcla</span>
-              </button>
-              <button class="btn btn-ghost btn-sm" id="refreshForYouBtn" type="button" data-action="refresh-for-you">
-                <span data-icon="sparkle"></span><span>Actualizar</span>
-              </button>
-            </div>
-          </div>
-          <div id="forYouGrid" class="card-grid" data-context="foryou" aria-live="polite"></div>
+          <div id="quickPicksGrid" class="ytm-shelf" data-context="quickpicks" aria-live="polite"></div>
         </section>
 
-        <section class="section" aria-labelledby="trendsTitle">
-          <div class="section-head">
-            <div>
-              <p class="eyebrow">Más populares</p>
-              <h2 id="trendsTitle">Tendencias</h2>
+        <section class="ytm-section" id="listenAgainSection" aria-labelledby="listenAgainTitle" hidden>
+          <div class="ytm-section-head">
+            <div class="ytm-section-titles">
+              <p class="eyebrow">Tu rotación</p>
+              <h2 id="listenAgainTitle">Volver a escuchar</h2>
             </div>
-            <div class="segmented" id="audiusTimeSeg" role="group" aria-label="Periodo de tendencias"></div>
+            <button class="btn btn-ghost btn-sm ytm-pill-btn" id="playListenAgainBtn" type="button" data-action="play-listen-again">
+              Reproducir todo
+            </button>
           </div>
-          <div class="chip-row chip-row--wrap" id="audiusGenres" role="group" aria-label="Filtrar tendencias por género"></div>
-          <div id="discoverGrid" class="card-grid" data-context="discover" aria-live="polite"></div>
+          <div id="listenAgainGrid" class="ytm-carousel" data-context="listenagain" aria-live="polite"></div>
+        </section>
+
+        <section class="ytm-section" id="mixesSection" aria-labelledby="mixesTitle">
+          <div class="ytm-section-head">
+            <div class="ytm-section-titles">
+              <p class="eyebrow" id="mixesEyebrow">Mixes personalizados</p>
+              <h2 id="mixesTitle">Mixes de canciones</h2>
+            </div>
+            <button class="btn btn-ghost btn-sm ytm-pill-btn" id="playMixesBtn" type="button" data-action="play-mixes" disabled>
+              Reproducir todo
+            </button>
+          </div>
+          <div id="mixesGrid" class="ytm-shelf" data-context="discover" aria-live="polite"></div>
         </section>
       </section>
 
-      <!-- Buscar -->
-      <section class="view" data-view="search" id="view-search" aria-labelledby="searchTitle" hidden>
-        <header class="view-head">
-          <div class="view-head-text">
-            <p class="eyebrow"><span class="source-dot youtube"></span> YouTube</p>
-            <h1 id="searchTitle">Buscar</h1>
-            <p class="view-sub">Encuentra canciones, artistas y géneros en YouTube, sin anuncios y con audio de alta fidelidad.</p>
-          </div>
-        </header>
-
-        <form id="searchForm" class="search-bar" role="search" autocomplete="off">
+      <!-- Buscar (estilo YouTube Music) -->
+      <section class="view view--search" data-view="search" id="view-search" aria-labelledby="searchTitle" hidden>
+        <h1 id="searchTitle" class="sr-only">Buscar</h1>
+        <form id="searchForm" class="search-bar search-bar--ytm" role="search" autocomplete="off">
           <span class="search-icon" data-icon="search" aria-hidden="true"></span>
-          <label class="sr-only" for="searchInput">Buscar música</label>
-          <input id="searchInput" name="q" type="search" placeholder="Canciones, artistas, géneros…" maxlength="80" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="search">
+          <label class="sr-only" for="searchInput">Buscar canciones, artistas o álbumes</label>
+          <input id="searchInput" name="q" type="search" placeholder="Buscar canciones, artistas, álbumes…" maxlength="80" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="search">
           <button id="searchClear" class="search-clear" type="button" data-action="clear-search" aria-label="Limpiar búsqueda" hidden>
             <span data-icon="close"></span>
           </button>
@@ -165,20 +150,26 @@
         <div id="searchResults" data-context="search" aria-live="polite"></div>
       </section>
 
-      <!-- Biblioteca -->
-      <section class="view" data-view="library" id="view-library" aria-labelledby="libraryTitle" hidden>
-        <header class="view-head">
+      <!-- Biblioteca (estilo YouTube Music) -->
+      <section class="view view--library" data-view="library" id="view-library" aria-labelledby="libraryTitle" hidden>
+        <header class="view-head view-head--compact">
           <div class="view-head-text">
-            <p class="eyebrow">Sin conexión · Más reproducidas primero</p>
             <h1 id="libraryTitle">Biblioteca</h1>
-            <p class="view-sub">Todas tus canciones descargadas en este dispositivo, ordenadas por las que más escuchas.</p>
           </div>
         </header>
+
+        <div class="mood-bar library-tabs" id="libraryTabs" role="group" aria-label="Filtrar biblioteca">
+          <button class="mood-chip" type="button" data-library-tab="downloads" aria-pressed="true">Descargas</button>
+          <button class="mood-chip" type="button" data-library-tab="favorites" aria-pressed="false">Favoritos</button>
+          <button class="mood-chip" type="button" data-library-tab="playlists" aria-pressed="false">Listas</button>
+          <button class="mood-chip" type="button" data-library-tab="artists" aria-pressed="false">Artistas</button>
+          <button class="mood-chip" type="button" data-library-tab="history" aria-pressed="false">Historial</button>
+        </div>
 
         <form id="librarySearchForm" class="search-bar search-bar--library" role="search" autocomplete="off">
           <span class="search-icon" data-icon="search" aria-hidden="true"></span>
           <label class="sr-only" for="librarySearchInput">Buscar en tu biblioteca</label>
-          <input id="librarySearchInput" name="q" type="search" placeholder="Buscar en tu biblioteca por título, artista o fuente…" maxlength="80" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="search">
+          <input id="librarySearchInput" name="q" type="search" placeholder="Buscar en tu biblioteca…" maxlength="80" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="search">
           <button id="librarySearchClear" class="search-clear" type="button" data-action="clear-library-search" aria-label="Limpiar búsqueda de biblioteca" hidden>
             <span data-icon="close"></span>
           </button>
@@ -213,22 +204,16 @@
       </section>
     </main>
 
-    <!-- Navegación inferior (móvil) -->
+    <!-- Navegación inferior (móvil: 3 pestañas limpias estilo YouTube Music) -->
     <nav class="bottom-nav" aria-label="Navegación inferior">
       <a class="bottom-nav-item" href="#discover" data-nav="discover">
-        <span data-icon="compass"></span><span>Descubrir</span>
+        <span data-icon="home"></span><span>Principal</span>
       </a>
       <a class="bottom-nav-item" href="#search" data-nav="search">
         <span data-icon="search"></span><span>Buscar</span>
       </a>
       <a class="bottom-nav-item" href="#library" data-nav="library">
         <span data-icon="download"></span><span>Biblioteca</span>
-      </a>
-      <a class="bottom-nav-item" href="#favorites" data-nav="favorites">
-        <span data-icon="heart"></span><span>Favoritos</span>
-      </a>
-      <a class="bottom-nav-item" href="#playlists" data-nav="playlists">
-        <span data-icon="list"></span><span>Listas</span>
       </a>
     </nav>
 
@@ -238,7 +223,7 @@
 
       <div class="pb-track">
         <button class="pb-art art-box no-art" id="pbArt" type="button" data-player="nowplaying" aria-label="Abrir pantalla completa" title="Pantalla completa"></button>
-        <div class="pb-text">
+        <div class="pb-text" data-player="nowplaying" role="button" tabindex="0" aria-label="Abrir pantalla completa">
           <span class="pb-title" id="pbTitle">Elige una canción</span>
           <span class="pb-artist" id="pbArtist">Sonora</span>
         </div>
@@ -318,6 +303,11 @@
           </button>
         </div>
       </header>
+      <div class="radio-tuner" id="queueTuner" role="group" aria-label="Afinar radio de la cola">
+        <button class="tuner-chip" type="button" data-radio-tune="balanced" aria-pressed="true">Equilibrado</button>
+        <button class="tuner-chip" type="button" data-radio-tune="discover" aria-pressed="false">Descubrir más</button>
+        <button class="tuner-chip" type="button" data-radio-tune="artist" aria-pressed="false">Este artista</button>
+      </div>
       <div class="drawer-body" id="queueList"></div>
       <footer class="drawer-foot">
         <label class="switch-row" for="queueInfiniteToggle">
@@ -363,7 +353,7 @@
     <div class="modal-card modal-card--settings">
       <header class="modal-head">
         <div>
-          <p class="eyebrow">Personaliza Sonora</p>
+          <p class="eyebrow">Personaliza Sonora · <span data-app-version>v1.0.2</span></p>
           <h2 id="settingsTitle">Ajustes</h2>
         </div>
         <button class="icon-btn" type="button" data-close-dialog="settingsDialog" aria-label="Cerrar ajustes">
@@ -372,21 +362,36 @@
       </header>
 
       <div class="settings-body">
-        <section class="settings-section" aria-labelledby="setBackendTitle">
+        <section class="settings-section" id="settingsCookiesSection" aria-labelledby="setCookiesTitle">
           <div class="settings-section-head">
-            <h3 id="setBackendTitle">Backend local · YouTube</h3>
-            <span class="status-badge" id="settingBackendStatus">Sin comprobar</span>
+            <h3 id="setCookiesTitle">Sesión de YouTube · Cookies</h3>
+            <span class="status-badge" id="settingCookiesStatus">Sin cookies</span>
           </div>
-          <p class="settings-help">YouTube suena a través de un pequeño servidor local con yt-dlp. Arráncalo con <code>iniciar-sonora.bat</code> o <code>python server/app.py</code>. Si abres Sonora desde otro puerto o desde el móvil, escribe aquí la dirección de tu PC.</p>
-          <form id="backendForm" class="settings-client-form" autocomplete="off" novalidate>
-            <label class="sr-only" for="settingBackendUrl">URL del backend local</label>
-            <input id="settingBackendUrl" name="backendUrl" type="text" inputmode="url" placeholder="Automático" spellcheck="false" autocapitalize="off">
-            <button class="btn btn-primary btn-sm" type="submit" id="settingBackendApply">
-              <span data-icon="radio"></span> Probar y guardar
+          <p class="settings-help">Si YouTube pide confirmar que no eres un bot, conecta tu sesión subiendo un archivo <code>cookies.txt</code> (exportado desde youtube.com) o leyendo directamente las cookies de tu navegador.</p>
+          <div class="settings-actions">
+            <button class="btn btn-primary btn-sm" type="button" id="uploadCookiesBtn">
+              <span data-icon="plus"></span> Subir cookies.txt
             </button>
-          </form>
-          <p class="form-error" id="settingBackendError" role="alert" hidden></p>
-          <p class="settings-detail" id="settingBackendDetail" aria-live="polite"></p>
+            <input id="uploadCookiesInput" type="file" accept=".txt,text/plain" hidden>
+            <div class="sonora-dropdown" id="cookiesBrowserDropdown" data-value="">
+              <button class="btn btn-ghost btn-sm sonora-dropdown-trigger" type="button" id="cookiesBrowserBtn" aria-haspopup="listbox" aria-expanded="false" aria-label="Leer cookies del navegador">
+                <span id="cookiesBrowserLabel">Desde navegador: Ninguno</span>
+                <span class="sonora-dropdown-chevron" data-icon="chevronDown" aria-hidden="true"></span>
+              </button>
+              <div class="sonora-dropdown-menu" id="cookiesBrowserMenu" role="listbox" aria-label="Leer cookies del navegador" hidden>
+                <button class="sonora-dropdown-option is-selected" type="button" role="option" aria-selected="true" data-dropdown-value="">
+                  <span>Ninguno (modo anónimo)</span>
+                </button>
+                <button class="sonora-dropdown-option" type="button" role="option" aria-selected="false" data-dropdown-value="firefox">
+                  <span>Firefox (automático)</span>
+                </button>
+              </div>
+            </div>
+            <button class="btn btn-ghost btn-sm" type="button" id="clearCookiesBtn" hidden>
+              <span data-icon="close"></span> Desconectar
+            </button>
+          </div>
+          <p class="settings-detail" id="settingCookiesDetail" aria-live="polite"></p>
         </section>
 
         <section class="settings-section" aria-labelledby="setAppearanceTitle">
@@ -492,7 +497,7 @@
         <section class="settings-section" id="settingsUpdateSection" aria-labelledby="setUpdateTitle">
           <div class="settings-section-head">
             <h3 id="setUpdateTitle">Actualizaciones</h3>
-            <span class="status-badge" id="settingUpdateVersion">v1.4.1</span>
+            <span class="status-badge" id="settingUpdateVersion" data-app-version>v1.0.2</span>
           </div>
           <p class="settings-help" id="settingUpdateStatus" aria-live="polite">Pulsa para comprobar si hay una nueva versión disponible.</p>
           <div class="update-progress" id="settingUpdateProgress" hidden>
@@ -510,7 +515,7 @@
 
         <section class="settings-section settings-section--danger" aria-labelledby="setDataTitle">
           <h3 id="setDataTitle">Datos y privacidad</h3>
-          <p class="settings-help">Sonora no tiene cuentas ni servidores propios: tu algoritmo, favoritos, listas, descargas e historial viven solo en este navegador. Puedes exportarlos o pasarlos a otro dispositivo por código QR en tu misma Wi-Fi.</p>
+          <p class="settings-help" id="settingDataHelp">Sonora guarda una copia persistente de tu algoritmo en este PC para que nunca se pierda al limpiar el navegador. Solo se elimina si pulsas «Eliminar algoritmo».</p>
           <div class="settings-actions">
             <button class="btn btn-primary btn-sm" type="button" id="shareQrBtn">
               <span data-icon="sparkle"></span> Compartir por QR
@@ -533,9 +538,14 @@
               </div>
             </div>
           </div>
-          <button class="btn btn-ghost btn-sm btn-danger" type="button" id="resetDataBtn">
-            <span data-icon="trash"></span> Borrar todos mis datos
-          </button>
+          <div class="settings-actions">
+            <button class="btn btn-ghost btn-sm btn-danger" type="button" id="resetDataBtn">
+              <span data-icon="trash"></span> Borrar datos de la app
+            </button>
+            <button class="btn btn-ghost btn-sm btn-danger" type="button" id="resetTasteBtn">
+              <span data-icon="trash"></span> Eliminar algoritmo
+            </button>
+          </div>
         </section>
       </div>
     </div>
@@ -570,7 +580,9 @@
 
   <!-- Pantalla completa (Now Playing) -->
   <dialog id="nowPlaying" class="now-playing" aria-labelledby="npTitle">
+    <div class="np-backdrop" id="npBackdrop" aria-hidden="true"></div>
     <div class="np-shell">
+      <div class="np-drag-pill" aria-hidden="true"></div>
       <header class="np-head">
         <button class="icon-btn" type="button" data-close-dialog="nowPlaying" aria-label="Cerrar pantalla completa">
           <span data-icon="chevronDown"></span>
@@ -609,6 +621,10 @@
                 <span class="ic-dl" data-icon="download"></span>
                 <span class="ic-saved" data-icon="check"></span>
                 <span class="spinner spinner--xs" aria-hidden="true"></span>
+              </button>
+              <button class="icon-btn sleep-btn" id="npSleepBtn" type="button" data-action="sleep-timer" aria-label="Temporizador de sueño" aria-pressed="false" title="Temporizador de sueño">
+                <span data-icon="clock"></span>
+                <span class="sleep-badge" id="npSleepBadge" hidden></span>
               </button>
               <a class="icon-btn" id="npExternal" href="#" target="_blank" rel="noopener noreferrer" aria-label="Abrir en la fuente" title="Abrir en la fuente" hidden>
                 <span data-icon="external"></span>
@@ -659,6 +675,11 @@
 
           <div class="np-tab-panel" id="npUpNextPanel" role="tabpanel" aria-labelledby="npTabUpNext">
             <div class="np-upnext-meta" id="npUpNextMeta"></div>
+            <div class="radio-tuner radio-tuner--inline" id="npUpNextTuner" role="group" aria-label="Afinar radio">
+              <button class="tuner-chip" type="button" data-radio-tune="balanced" aria-pressed="true">Equilibrado</button>
+              <button class="tuner-chip" type="button" data-radio-tune="discover" aria-pressed="false">Descubrir más</button>
+              <button class="tuner-chip" type="button" data-radio-tune="artist" aria-pressed="false">Este artista</button>
+            </div>
             <div class="np-upnext-list" id="npUpNextList" tabindex="0"></div>
           </div>
 
@@ -671,7 +692,73 @@
     </div>
   </dialog>
 
+  <!-- Menú contextual de canción (Bottom Sheet estilo YouTube Music) -->
+  <dialog id="trackMenuDialog" class="sheet-dialog" aria-labelledby="trackMenuTitle">
+    <div class="sheet-card">
+      <div class="sheet-handle" aria-hidden="true"></div>
+      <div class="sheet-track" id="trackMenuHead">
+        <span class="sheet-track-art art-box no-art" id="trackMenuArt"></span>
+        <div class="sheet-track-text">
+          <h2 id="trackMenuTitle">Canción</h2>
+          <p id="trackMenuArtist"></p>
+        </div>
+        <button class="icon-btn" type="button" data-close-dialog="trackMenuDialog" aria-label="Cerrar menú">
+          <span data-icon="close"></span>
+        </button>
+      </div>
+      <div class="sheet-actions" id="trackMenuActions"></div>
+    </div>
+  </dialog>
+
+  <!-- Temporizador de sueño (Sleep Timer) -->
+  <dialog id="sleepTimerDialog" class="sheet-dialog" aria-labelledby="sleepTimerTitle">
+    <div class="sheet-card">
+      <div class="sheet-handle" aria-hidden="true"></div>
+      <header class="sheet-head">
+        <div>
+          <p class="eyebrow" id="sleepTimerStatus">Desactivado</p>
+          <h2 id="sleepTimerTitle">Temporizador de sueño</h2>
+        </div>
+        <button class="icon-btn" type="button" data-close-dialog="sleepTimerDialog" aria-label="Cerrar temporizador">
+          <span data-icon="close"></span>
+        </button>
+      </header>
+      <div class="sheet-actions">
+        <button class="sheet-item" type="button" data-sleep-option="15"><span data-icon="clock"></span><span>15 minutos</span></button>
+        <button class="sheet-item" type="button" data-sleep-option="30"><span data-icon="clock"></span><span>30 minutos</span></button>
+        <button class="sheet-item" type="button" data-sleep-option="45"><span data-icon="clock"></span><span>45 minutos</span></button>
+        <button class="sheet-item" type="button" data-sleep-option="60"><span data-icon="clock"></span><span>1 hora</span></button>
+        <button class="sheet-item" type="button" data-sleep-option="end"><span data-icon="music"></span><span>Al terminar esta canción</span></button>
+        <button class="sheet-item sheet-item--danger" id="sleepTimerOffBtn" type="button" data-sleep-option="0" hidden><span data-icon="close"></span><span>Desactivar temporizador</span></button>
+      </div>
+    </div>
+  </dialog>
+
   <div id="toasts" class="toasts" aria-live="polite" aria-atomic="false"></div>
+
+  <!-- Confirmación de descarga al importar respaldo -->
+  <dialog id="importDownloadDialog" class="modal" aria-labelledby="importDownloadTitle">
+    <div class="modal-card">
+      <header class="modal-head">
+        <div>
+          <p class="eyebrow">Respaldo importado</p>
+          <h2 id="importDownloadTitle">¿Descargar canciones sin conexión?</h2>
+        </div>
+        <button class="icon-btn" type="button" data-close-dialog="importDownloadDialog" aria-label="Cerrar">
+          <span data-icon="close"></span>
+        </button>
+      </header>
+      <div class="settings-body">
+        <p class="settings-help" id="importDownloadText"></p>
+        <div class="settings-actions">
+          <button class="btn btn-ghost btn-sm" type="button" id="importDownloadCancelBtn">Ahora no</button>
+          <button class="btn btn-primary btn-sm" type="button" id="importDownloadConfirmBtn">
+            <span data-icon="download"></span> Descargar
+          </button>
+        </div>
+      </div>
+    </div>
+  </dialog>
 
   <script type="module" src="./js/app.js"></script>
 </body>

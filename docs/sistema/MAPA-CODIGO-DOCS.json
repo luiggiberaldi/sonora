@@ -1,0 +1,61 @@
+{
+  "descripcion": "Mapa que conecta archivos de código de Sonora con los documentos que los describen. Lo lee scripts/docs-check.mjs para avisar qué documentos revisar cuando cambia el código. Un patrón que termina en / o * coincide por prefijo; los demás deben coincidir exactos. Un archivo puede estar en varias reglas.",
+  "reglas": [
+    {
+      "modulo": "Reproductor y audio",
+      "docs": ["docs/sistema/modulos/REPRODUCTOR-Y-AUDIO.md"],
+      "codigo": [
+        "js/audio.js",
+        "js/offline.js",
+        "css/player.css"
+      ]
+    },
+    {
+      "modulo": "Interfaz y recomendador",
+      "docs": ["docs/sistema/modulos/INTERFAZ-Y-RECOMENDADOR.md"],
+      "codigo": [
+        "index.html",
+        "sw.js",
+        "js/app.js",
+        "js/views.js",
+        "js/overlays.js",
+        "js/ui.js",
+        "js/store.js",
+        "js/recommender.js",
+        "js/api.js",
+        "js/config.js",
+        "js/icons.js",
+        "css/base.css",
+        "css/layout.css",
+        "css/components.css"
+      ]
+    },
+    {
+      "modulo": "Backend local y escritorio Windows",
+      "docs": ["docs/sistema/modulos/BACKEND-LOCAL.md"],
+      "codigo": [
+        "server/",
+        "desktop.py",
+        "construir-exe.bat",
+        "iniciar-sonora.bat",
+        "tools/import_takeout.py"
+      ]
+    },
+    {
+      "modulo": "Android y actualizaciones",
+      "docs": ["docs/sistema/modulos/ANDROID-Y-ACTUALIZACIONES.md"],
+      "codigo": [
+        "android/",
+        "js/updater.js",
+        "tools/bump_version.py",
+        ".github/workflows/release.yml"
+      ]
+    },
+    {
+      "modulo": "General",
+      "docs": ["docs/sistema/INICIO.md"],
+      "porDefecto": true,
+      "codigo": ["js/", "css/", "server/", "android/", "tools/"]
+    }
+  ]
+}

@@ -20,6 +20,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import glob
+import json
 import logging
 import os
 import re
@@ -43,13 +44,27 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
+IS_FROZEN = bool(getattr(sys, "frozen", False))
 SERVER_DIR = Path(__file__).resolve().parent
-ROOT_DIR = SERVER_DIR.parent
-CACHE_DIR = SERVER_DIR / "cache"
+ROOT_DIR = Path(getattr(sys, "_MEIPASS", SERVER_DIR.parent)).resolve() if IS_FROZEN else SERVER_DIR.parent
+
+
+def _resolve_data_dir() -> Path:
+    override = (os.environ.get("SONORA_DATA_DIR") or "").strip()
+    if override:
+        return Path(override).expanduser()
+    if IS_FROZEN:
+        base = os.environ.get("LOCALAPPDATA") or os.environ.get("APPDATA") or str(Path.home())
+        return Path(base) / "Sonora"
+    return SERVER_DIR
+
+
+DATA_DIR = _resolve_data_dir()
+CACHE_DIR = DATA_DIR / "cache"
 AUDIO_CACHE_DIR = CACHE_DIR / "audio"
 YTDLP_CACHE_DIR = CACHE_DIR / "ytdlp"
 
-APP_VERSION = "1.3.0"
+APP_VERSION = "1.0.4"
 SOURCES = ("youtube",)
 YT_ID_RE = re.compile(r"^[A-Za-z0-9_-]{6,20}$")
 ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
@@ -110,22 +125,47 @@ class Resolved:
     asr: int = 0
     ext: str = ""
     loudness_db: Optional[float] = None
+    resolve_ms: int = 0
+    verification_retry: bool = False
 
+
+RESOLVE_CACHE_MAX = 200
+_BOT_CHECK_RE = re.compile(r"not a bot|sign in to confirm|confirm you.?re not a bot", re.IGNORECASE)
 
 _search_cache: dict[tuple[str, str, int], tuple[float, list[dict[str, Any]]]] = {}
+_search_inflight: dict[tuple[str, str, int], asyncio.Task[list[dict[str, Any]]]] = {}
 _discover_cache: dict[tuple[str, str, str, int], tuple[float, list[dict[str, Any]]]] = {}
 _related_cache: dict[tuple[str, str, int], tuple[float, list[dict[str, Any]]]] = {}
 _backup_store: dict[str, tuple[float, dict[str, Any]]] = {}
 _resolve_cache: dict[tuple[str, str, str], Resolved] = {}
-_key_locks: dict[tuple[str, str, str], asyncio.Lock] = {}
+_resolve_inflight: dict[tuple[str, str, str], asyncio.Task[Resolved]] = {}
 
 
-def _get_lock(key: tuple[str, str, str]) -> asyncio.Lock:
-    lock = _key_locks.get(key)
-    if lock is None:
-        lock = asyncio.Lock()
-        _key_locks[key] = lock
-    return lock
+def _is_fresh_resolved(entry: Optional[Resolved], now: Optional[float] = None) -> bool:
+    if entry is None:
+        return False
+    ts = time.time() if now is None else now
+    if entry.kind == "direct":
+        return bool(entry.url) and entry.expires > ts
+    return bool(entry.path and entry.path.is_file())
+
+
+def _prune_resolve_cache(now: Optional[float] = None) -> None:
+    ts = time.time() if now is None else now
+    expired_keys = [k for k, v in _resolve_cache.items() if not _is_fresh_resolved(v, ts)]
+    for k in expired_keys:
+        _resolve_cache.pop(k, None)
+    while len(_resolve_cache) > RESOLVE_CACHE_MAX:
+        oldest_key = next(iter(_resolve_cache))
+        _resolve_cache.pop(oldest_key, None)
+
+
+def _touch_resolve_cache(key: tuple[str, str, str], entry: Resolved) -> None:
+    # Mantiene orden LRU en O(1) (dict preserva orden de inserción en Python 3.7+).
+    _resolve_cache.pop(key, None)
+    _resolve_cache[key] = entry
+    if len(_resolve_cache) > RESOLVE_CACHE_MAX:
+        _prune_resolve_cache()
 
 
 def _cache_key(source: str, ident: str) -> str:
@@ -152,6 +192,8 @@ def _cache_stats() -> dict[str, Any]:
                     size += entry.stat().st_size
     return {
         "resolved": len(_resolve_cache),
+        "resolved_max": RESOLVE_CACHE_MAX,
+        "resolved_inflight": len(_resolve_inflight),
         "search_entries": len(_search_cache),
         "discover_entries": len(_discover_cache),
         "related_entries": len(_related_cache),
@@ -165,15 +207,89 @@ def _cache_stats() -> dict[str, Any]:
 # --------------------------------------------------------------------------- #
 
 
+SUPPORTED_COOKIE_BROWSERS = ("firefox", "edge", "chrome", "brave", "opera", "vivaldi")
+COOKIES_CONFIG_PATH = DATA_DIR / "cookies_config.json"
+TASTE_PROFILE_PATH = DATA_DIR / "taste_profile.json"
+
+
 def _cookies_file() -> Optional[str]:
-    """Archivo cookies.txt opcional (SONORA_COOKIES_FILE o server/cookies.txt)."""
+    """Archivo cookies.txt opcional (SONORA_COOKIES_FILE, %LOCALAPPDATA%/Sonora o junto al .exe)."""
     env = (os.environ.get("SONORA_COOKIES_FILE") or "").strip()
     if env:
         candidate = Path(env).expanduser()
         if candidate.is_file():
             return str(candidate)
-    default = SERVER_DIR / "cookies.txt"
-    return str(default) if default.is_file() else None
+    candidates = [DATA_DIR / "cookies.txt", SERVER_DIR / "cookies.txt"]
+    if IS_FROZEN:
+        candidates.insert(0, Path(sys.executable).resolve().parent / "cookies.txt")
+    for path in candidates:
+        if path.is_file():
+            return str(path)
+    return None
+
+
+def _read_cookies_browser() -> str:
+    env = (os.environ.get("SONORA_COOKIES_BROWSER") or "").strip().lower()
+    if env in SUPPORTED_COOKIE_BROWSERS:
+        return env
+    if COOKIES_CONFIG_PATH.is_file():
+        with contextlib.suppress(OSError, ValueError, TypeError):
+            data = json.loads(COOKIES_CONFIG_PATH.read_text(encoding="utf-8"))
+            br = str(data.get("browser") or "").strip().lower()
+            if br in SUPPORTED_COOKIE_BROWSERS:
+                return br
+    return ""
+
+
+def _write_cookies_browser(browser: str) -> None:
+    clean = (browser or "").strip().lower()
+    if clean and clean not in SUPPORTED_COOKIE_BROWSERS:
+        raise ValueError("Navegador no soportado.")
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    COOKIES_CONFIG_PATH.write_text(
+        json.dumps({"browser": clean, "updated_at": int(time.time() * 1000)}, ensure_ascii=False),
+        encoding="utf-8",
+    )
+
+
+def _count_cookies_in_file(path: str) -> int:
+    count = 0
+    with contextlib.suppress(OSError):
+        for line in Path(path).read_text(encoding="utf-8", errors="replace").splitlines():
+            s = line.strip()
+            if not s or (s.startswith("#") and not s.startswith("#HttpOnly_")):
+                continue
+            if len(s.split("\t")) >= 7:
+                count += 1
+    return count
+
+
+def _cookies_status() -> dict[str, Any]:
+    file_path = _cookies_file()
+    browser = _read_cookies_browser()
+    if file_path:
+        return {
+            "active": True,
+            "mode": "file",
+            "browser": browser,
+            "cookie_count": _count_cookies_in_file(file_path),
+            "file_exists": True,
+        }
+    if browser:
+        return {
+            "active": True,
+            "mode": "browser",
+            "browser": browser,
+            "cookie_count": 0,
+            "file_exists": False,
+        }
+    return {
+        "active": False,
+        "mode": "none",
+        "browser": "",
+        "cookie_count": 0,
+        "file_exists": False,
+    }
 
 
 def _ydl_opts(**extra: Any) -> dict[str, Any]:
@@ -191,6 +307,10 @@ def _ydl_opts(**extra: Any) -> dict[str, Any]:
     cookies = _cookies_file()
     if cookies:
         opts["cookiefile"] = cookies
+    else:
+        browser = _read_cookies_browser()
+        if browser:
+            opts["cookiesfrombrowser"] = (browser,)
     opts.update(extra)
     return opts
 
@@ -757,9 +877,29 @@ def _resolve_youtube_direct(ident: str, prefer: str = "opus") -> Optional[Resolv
             "bestaudio[protocol^=http][ext=m4a]/bestaudio[protocol^=http][ext=mp3]/"
             "bestaudio[protocol^=http][ext=webm]/bestaudio[protocol^=http]/bestaudio/best"
         )
-    opts = _ydl_opts(skip_download=True, format=selector)
-    with yt_dlp.YoutubeDL(opts) as ydl:
-        info = ydl.extract_info(_watch_url("youtube", ident), download=False)
+    # Intento rápido con 'android_music' (audio puro Opus/M4A sin video, ~40% más rápido que el modo default).
+    # Si no devuelve audio-only directo, reintenta con el conjunto completo por defecto.
+    fast_opts = _ydl_opts(
+        skip_download=True,
+        format=selector,
+        extractor_args={"youtube": {"player_client": ["android_music"]}},
+    )
+    info = None
+    verification_retry = False
+    try:
+        with yt_dlp.YoutubeDL(fast_opts) as ydl:
+            cand = ydl.extract_info(_watch_url("youtube", ident), download=False)
+            if isinstance(cand, dict) and cand.get("url") and str(cand.get("vcodec") or "none") == "none":
+                info = cand
+    except yt_dlp.utils.DownloadError as exc:
+        if _BOT_CHECK_RE.search(str(exc)):
+            verification_retry = True
+        info = None
+
+    if not isinstance(info, dict) or not info.get("url"):
+        opts = _ydl_opts(skip_download=True, format=selector)
+        with yt_dlp.YoutubeDL(opts) as ydl:
+            info = ydl.extract_info(_watch_url("youtube", ident), download=False)
     if not isinstance(info, dict):
         raise ResolveError("yt-dlp no devolvió información del audio.")
     if info.get("is_live") or str(info.get("live_status") or "") in ("is_live", "is_upcoming"):
@@ -771,7 +911,9 @@ def _resolve_youtube_direct(ident: str, prefer: str = "opus") -> Optional[Resolv
     ext = str(info.get("ext") or ("webm" if pref == "opus" else "m4a"))
     if stream_url and protocol.startswith("http"):
         meta = _extract_audio_meta(info, ext, info)
-        return _direct_resolved(stream_url, headers, ext, now, meta)
+        resolved = _direct_resolved(stream_url, headers, ext, now, meta)
+        resolved.verification_retry = verification_retry
+        return resolved
     # Algunos vídeos solo ofrecen HLS/DASH: probamos a mano entre sus formatos.
     return _pick_progressive_format(info, now, pref)
 
@@ -876,41 +1018,75 @@ def _find_cached_audio_file(source: str, ident: str) -> Optional[Resolved]:
 
 
 def _resolve_sync(source: str, ident: str, prefer: str = "opus") -> Resolved:
+    started = time.perf_counter()
     if source == "youtube":
         direct = _resolve_youtube_direct(ident, prefer)
         if direct is not None:
+            direct.resolve_ms = max(0, int(round((time.perf_counter() - started) * 1000)))
             return direct
     cached_file = _find_cached_audio_file(source, ident)
     if cached_file is not None:
+        cached_file.resolve_ms = max(0, int(round((time.perf_counter() - started) * 1000)))
         return cached_file
-    return _download_audio_file(source, ident)
+    downloaded = _download_audio_file(source, ident)
+    downloaded.resolve_ms = max(0, int(round((time.perf_counter() - started) * 1000)))
+    return downloaded
 
 
-async def _get_resolved(source: str, ident: str, *, prefer: str = "opus", force_refresh: bool = False) -> Resolved:
+async def _get_resolved_with_meta(
+    source: str,
+    ident: str,
+    *,
+    prefer: str = "opus",
+    force_refresh: bool = False,
+) -> tuple[Resolved, str, int]:
+    """Resuelve compartiendo tareas en vuelo (single-flight) sin cancelar el trabajo al abortar un cliente."""
     pref = _normalize_prefer(prefer) if source == "youtube" else "default"
     key = (source, ident, pref)
     now = time.time()
 
-    def _fresh(entry: Optional[Resolved]) -> bool:
-        if entry is None:
-            return False
-        if entry.kind == "direct":
-            return bool(entry.url) and entry.expires > now
-        return bool(entry.path and entry.path.is_file())
-
-    entry = _resolve_cache.get(key)
-    if not force_refresh and _fresh(entry):
-        return entry  # type: ignore[return-value]
-
-    async with _get_lock(key):
+    if not force_refresh:
         entry = _resolve_cache.get(key)
-        if not force_refresh and _fresh(entry):
-            return entry  # type: ignore[return-value]
-        if force_refresh:
+        if _is_fresh_resolved(entry, now):
+            _touch_resolve_cache(key, entry)  # type: ignore[arg-type]
+            return entry, "hit", 0  # type: ignore[return-value]
+        if entry is not None:
             _resolve_cache.pop(key, None)
+    else:
+        _resolve_cache.pop(key, None)
+
+    wait_started = time.perf_counter()
+    existing_task = None if force_refresh else _resolve_inflight.get(key)
+    if existing_task is not None and not existing_task.done():
+        entry = await asyncio.shield(existing_task)
+        wait_ms = max(0, int(round((time.perf_counter() - wait_started) * 1000)))
+        return entry, "inflight", wait_ms
+
+    async def _run_and_cache() -> Resolved:
         fresh = await asyncio.to_thread(_resolve_sync, source, ident, pref)
-        _resolve_cache[key] = fresh
+        _touch_resolve_cache(key, fresh)
         return fresh
+
+    task = asyncio.create_task(_run_and_cache())
+    _resolve_inflight[key] = task
+
+    def _cleanup_inflight(done_task: asyncio.Task[Resolved]) -> None:
+        if _resolve_inflight.get(key) is done_task:
+            _resolve_inflight.pop(key, None)
+        with contextlib.suppress(BaseException):
+            done_task.exception()
+
+    task.add_done_callback(_cleanup_inflight)
+    entry = await asyncio.shield(task)
+    wait_ms = max(0, int(round((time.perf_counter() - wait_started) * 1000)))
+    return entry, "miss", wait_ms
+
+
+async def _get_resolved(source: str, ident: str, *, prefer: str = "opus", force_refresh: bool = False) -> Resolved:
+    entry, _cache_state, _wait_ms = await _get_resolved_with_meta(
+        source, ident, prefer=prefer, force_refresh=force_refresh
+    )
+    return entry
 
 
 # --------------------------------------------------------------------------- #
@@ -1244,21 +1420,160 @@ app.add_middleware(
         "X-Sonora-Bitrate",
         "X-Sonora-SampleRate",
         "X-Sonora-Loudness",
+        "X-Sonora-Cache",
+        "X-Sonora-Resolve-Ms",
+        "X-Sonora-Verification",
     ],
 )
 
 
 @app.get("/api/health")
 async def api_health() -> dict[str, Any]:
+    ck = _cookies_status()
     return {
         "ok": True,
         "version": APP_VERSION,
         "yt_dlp": getattr(yt_dlp.version, "__version__", "desconocida"),
         "ffmpeg": _ffmpeg_available(),
-        "cookies": bool(_cookies_file()),
+        "cookies": ck["active"],
+        "cookies_mode": ck["mode"],
+        "cookies_browser": ck["browser"],
+        "cookies_count": ck["cookie_count"],
         "sources": list(SOURCES),
         "cache": _cache_stats(),
     }
+
+
+@app.get("/api/cookies/status")
+async def api_cookies_status() -> dict[str, Any]:
+    return {"ok": True, **_cookies_status()}
+
+
+@app.post("/api/cookies/upload")
+async def api_cookies_upload(request: Request) -> dict[str, Any]:
+    raw = await request.body()
+    if len(raw) > 2 * 1024 * 1024:
+        raise HTTPException(status_code=413, detail="El archivo cookies.txt supera el límite de 2 MB.")
+    try:
+        payload = json.loads(raw.decode("utf-8"))
+        content = str(payload.get("content") or "")
+    except Exception:
+        content = raw.decode("utf-8", errors="replace")
+
+    lines = [
+        ln.strip()
+        for ln in content.splitlines()
+        if ln.strip() and (not ln.strip().startswith("#") or ln.strip().startswith("#HttpOnly_"))
+    ]
+    valid_rows = [ln for ln in lines if len(ln.split("\t")) >= 7]
+    yt_rows = [ln for ln in valid_rows if "youtube.com" in ln.lower() or "google.com" in ln.lower()]
+    if not valid_rows:
+        raise HTTPException(
+            status_code=422,
+            detail="El archivo no parece un cookies.txt en formato Netscape válido.",
+        )
+    if not yt_rows:
+        raise HTTPException(
+            status_code=422,
+            detail="El archivo no contiene cookies de youtube.com o google.com.",
+        )
+
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    target = DATA_DIR / "cookies.txt"
+    header = "# Netscape HTTP Cookie File\n"
+    clean_text = content if content.lstrip().startswith("#") else header + content
+    target.write_text(clean_text, encoding="utf-8")
+    _resolve_cache.clear()
+    return {"ok": True, **_cookies_status()}
+
+
+@app.post("/api/cookies/browser")
+async def api_cookies_browser(request: Request) -> dict[str, Any]:
+    try:
+        payload = json.loads((await request.body()).decode("utf-8"))
+        browser = str(payload.get("browser") or "").strip().lower()
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail="Petición JSON no válida.") from exc
+    if browser and browser not in SUPPORTED_COOKIE_BROWSERS:
+        raise HTTPException(status_code=422, detail=f"Navegador no soportado: {browser}")
+
+    # Validar que yt-dlp realmente puede leer cookies de ese navegador en Windows
+    # antes de activarlo (Chrome/Edge suelen bloquear su SQLite si están abiertos).
+    if browser:
+        def _probe_browser() -> None:
+            from yt_dlp.cookies import extract_cookies_from_browser
+            extract_cookies_from_browser(browser)
+
+        try:
+            await asyncio.to_thread(_probe_browser)
+        except Exception as exc:
+            msg = _clean_error(exc, 180)
+            raise HTTPException(
+                status_code=422,
+                detail=f"No se pudieron leer cookies de {browser} (cierra {browser} o usa Firefox / sube cookies.txt). Detalle: {msg}",
+            ) from exc
+
+        with contextlib.suppress(OSError):
+            (DATA_DIR / "cookies.txt").unlink(missing_ok=True)
+    _write_cookies_browser(browser)
+    _resolve_cache.clear()
+    return {"ok": True, **_cookies_status()}
+
+
+@app.post("/api/cookies/clear")
+async def api_cookies_clear() -> dict[str, Any]:
+    with contextlib.suppress(OSError):
+        (DATA_DIR / "cookies.txt").unlink(missing_ok=True)
+    with contextlib.suppress(OSError):
+        (SERVER_DIR / "cookies.txt").unlink(missing_ok=True)
+    _write_cookies_browser("")
+    _resolve_cache.clear()
+    return {"ok": True, **_cookies_status()}
+
+
+@app.get("/api/taste")
+async def api_taste_get() -> dict[str, Any]:
+    if not TASTE_PROFILE_PATH.is_file():
+        return {"ok": True, "taste": None}
+    try:
+        data = json.loads(TASTE_PROFILE_PATH.read_text(encoding="utf-8"))
+        taste = data.get("taste") if isinstance(data, dict) else None
+        return {"ok": True, "taste": taste if isinstance(taste, dict) else None}
+    except Exception:
+        return {"ok": True, "taste": None}
+
+
+@app.post("/api/taste")
+async def api_taste_save(request: Request) -> dict[str, Any]:
+    raw = await request.body()
+    if len(raw) > 5 * 1024 * 1024:
+        raise HTTPException(status_code=413, detail="El perfil de gustos supera el límite de 5 MB.")
+    try:
+        payload = json.loads(raw.decode("utf-8"))
+        taste = payload.get("taste") if isinstance(payload, dict) else None
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail="Petición JSON no válida.") from exc
+    if not isinstance(taste, dict):
+        raise HTTPException(status_code=422, detail="Falta el objeto taste.")
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    tmp = TASTE_PROFILE_PATH.with_suffix(".json.tmp")
+    tmp.write_text(
+        json.dumps({"version": 1, "updatedAt": int(time.time() * 1000), "taste": taste}, ensure_ascii=False),
+        encoding="utf-8",
+    )
+    os.replace(tmp, TASTE_PROFILE_PATH)
+    return {
+        "ok": True,
+        "artists": len(taste.get("artists") or {}),
+        "tracks": len(taste.get("tracks") or {}),
+    }
+
+
+@app.post("/api/taste/reset")
+async def api_taste_reset() -> dict[str, Any]:
+    with contextlib.suppress(OSError):
+        TASTE_PROFILE_PATH.unlink(missing_ok=True)
+    return {"ok": True}
 
 
 @app.get("/api/search")
@@ -1281,8 +1596,41 @@ async def api_search(
     if cached and now - cached[0] < SEARCH_TTL:
         return {"source": src, "query": query, "cached": True, "results": cached[1]}
 
+    existing_task = _search_inflight.get(cache_key)
+    if existing_task is not None and not existing_task.done():
+        try:
+            results = await asyncio.shield(existing_task)
+            return {"source": src, "query": query, "cached": True, "results": results}
+        except yt_dlp.utils.DownloadError as exc:
+            detail = _clean_error(exc)
+            log.warning("Búsqueda fallida (%s) %r: %s", src, query, detail)
+            raise HTTPException(status_code=502, detail=f"yt-dlp no pudo buscar: {detail}") from exc
+        except Exception as exc:  # noqa: BLE001
+            log.exception("Error inesperado buscando %s %r", src, query)
+            raise HTTPException(status_code=500, detail="Error interno del backend al buscar.") from exc
+
+    async def _run_and_cache_search() -> list[dict[str, Any]]:
+        res = await asyncio.to_thread(_run_search, src, query, count)
+        _search_cache[cache_key] = (time.time(), res)
+        if len(_search_cache) > SEARCH_CACHE_MAX:
+            oldest = sorted(_search_cache.items(), key=lambda item: item[1][0])[: len(_search_cache) - SEARCH_CACHE_MAX]
+            for key, _ in oldest:
+                _search_cache.pop(key, None)
+        return res
+
+    task = asyncio.create_task(_run_and_cache_search())
+    _search_inflight[cache_key] = task
+
+    def _cleanup_search(done_task: asyncio.Task[list[dict[str, Any]]]) -> None:
+        if _search_inflight.get(cache_key) is done_task:
+            _search_inflight.pop(cache_key, None)
+        with contextlib.suppress(BaseException):
+            done_task.exception()
+
+    task.add_done_callback(_cleanup_search)
+
     try:
-        results = await asyncio.to_thread(_run_search, src, query, count)
+        results = await asyncio.shield(task)
     except yt_dlp.utils.DownloadError as exc:
         detail = _clean_error(exc)
         log.warning("Búsqueda fallida (%s) %r: %s", src, query, detail)
@@ -1291,11 +1639,6 @@ async def api_search(
         log.exception("Error inesperado buscando %s %r", src, query)
         raise HTTPException(status_code=500, detail="Error interno del backend al buscar.") from exc
 
-    _search_cache[cache_key] = (now, results)
-    if len(_search_cache) > SEARCH_CACHE_MAX:
-        oldest = sorted(_search_cache.items(), key=lambda item: item[1][0])[: len(_search_cache) - SEARCH_CACHE_MAX]
-        for key, _ in oldest:
-            _search_cache.pop(key, None)
     return {"source": src, "query": query, "cached": False, "results": results}
 
 
@@ -1372,7 +1715,7 @@ async def _handle_stream(source: str, ident: str, request: Request, prefer: str 
     src, track_id = _validate_source_id(source, ident)
     pref = _normalize_prefer(prefer)
     try:
-        entry = await _get_resolved(src, track_id, prefer=pref)
+        entry, cache_state, wait_ms = await _get_resolved_with_meta(src, track_id, prefer=pref)
     except ResolveError as exc:
         log.info("Pista no reproducible %s:%s: %s", src, track_id, exc)
         raise HTTPException(status_code=502, detail=str(exc)) from exc
@@ -1386,11 +1729,18 @@ async def _handle_stream(source: str, ident: str, request: Request, prefer: str 
         log.exception("Error inesperado resolviendo %s:%s", src, track_id)
         raise HTTPException(status_code=500, detail="Error interno del backend al preparar el audio.") from exc
 
+    resp: Optional[Response] = None
     if entry.kind == "file" and entry.path and entry.path.is_file():
-        return _serve_file(entry.path, request, entry)
-    if entry.kind == "direct" and entry.url:
-        return await _proxy_direct(src, track_id, entry, request, prefer=pref)
-    raise HTTPException(status_code=502, detail="El backend no pudo preparar el audio.")
+        resp = _serve_file(entry.path, request, entry)
+    elif entry.kind == "direct" and entry.url:
+        resp = await _proxy_direct(src, track_id, entry, request, prefer=pref)
+    if resp is None:
+        raise HTTPException(status_code=502, detail="El backend no pudo preparar el audio.")
+    resp.headers["X-Sonora-Cache"] = cache_state
+    resp.headers["X-Sonora-Resolve-Ms"] = str(wait_ms)
+    if entry.verification_retry:
+        resp.headers["X-Sonora-Verification"] = "1"
+    return resp
 
 
 def _audio_info_payload(entry: Resolved) -> dict[str, Any]:
@@ -1413,13 +1763,19 @@ async def api_prefetch(
     if src != "youtube":
         return {"ok": False, "skipped": True, "reason": "Solo se pre-resuelve YouTube en memoria."}
     pref = _normalize_prefer(prefer)
-    already = (src, track_id, pref) in _resolve_cache
     try:
-        entry = await _get_resolved(src, track_id, prefer=pref)
+        entry, cache_state, wait_ms = await _get_resolved_with_meta(src, track_id, prefer=pref)
     except Exception as exc:  # noqa: BLE001
         log.debug("Prefetch omitido %s:%s: %s", src, track_id, exc)
         return {"ok": False, "cached": False}
-    return {"ok": True, "cached": already, "audio": _audio_info_payload(entry)}
+    return {
+        "ok": True,
+        "cached": cache_state == "hit",
+        "cacheState": cache_state,
+        "resolveMs": wait_ms,
+        "verificationRetry": bool(entry.verification_retry),
+        "audio": _audio_info_payload(entry),
+    }
 
 
 @app.get("/api/audio-info")
@@ -1430,14 +1786,19 @@ async def api_audio_info(
 ) -> dict[str, Any]:
     src, track_id = _validate_source_id(source, id)
     pref = _normalize_prefer(prefer) if src == "youtube" else "default"
-    entry = _resolve_cache.get((src, track_id, pref))
-    if entry is None:
-        try:
-            entry = await _get_resolved(src, track_id, prefer=pref)
-        except Exception as exc:  # noqa: BLE001
-            log.debug("Audio-info no disponible %s:%s: %s", src, track_id, exc)
-            return {"ok": False, "audio": None}
-    return {"ok": True, "audio": _audio_info_payload(entry)}
+    try:
+        entry, cache_state, wait_ms = await _get_resolved_with_meta(src, track_id, prefer=pref)
+    except Exception as exc:  # noqa: BLE001
+        log.debug("Audio-info no disponible %s:%s: %s", src, track_id, exc)
+        return {"ok": False, "audio": None}
+    return {
+        "ok": True,
+        "cached": cache_state == "hit",
+        "cacheState": cache_state,
+        "resolveMs": wait_ms,
+        "verificationRetry": bool(entry.verification_retry),
+        "audio": _audio_info_payload(entry),
+    }
 
 
 def _make_qr_svg(text: str) -> str:

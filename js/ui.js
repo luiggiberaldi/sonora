@@ -120,13 +120,42 @@ export function trackRow(track, opts = {}) {
     removePlaylistId = "",
     hideAdd = false,
     subSuffix = "",
+    queueMode = false,
+    index = 0,
+    total = 0,
   } = opts;
   const uid = escapeHtml(track.uid);
   const title = escapeHtml(track.title);
   const artist = escapeHtml(track.artist);
   const album = track.album ? `<span class="dot-sep">·</span><span class="row-album">${escapeHtml(track.album)}</span>` : "";
-  const genre = escapeHtml(track.genre || SOURCE_LABEL[track.source] || "");
+  const rawGenre = String(track.genre || "").trim();
+  const sourceLabel = String(SOURCE_LABEL[track.source] || "").trim();
+  const genre = rawGenre && rawGenre.toLowerCase() !== sourceLabel.toLowerCase() ? escapeHtml(rawGenre) : "";
   const subSuffixHtml = subSuffix ? `<span class="dot-sep">·</span><span class="row-extra">${escapeHtml(subSuffix)}</span>` : "";
+
+  if (queueMode) {
+    const isFirst = index <= 0;
+    const isLast = total > 0 && index >= total - 1;
+    return `
+  <li class="track-row track-row--queue" data-row-uid="${uid}" data-queue-index="${index}">
+    <button class="queue-handle" type="button" data-queue-drag="${index}" aria-label="Arrastrar para cambiar posición de ${title}" title="Arrastrar para reordenar">${icon("grip")}</button>
+    <button class="row-art art-box${track.artwork ? "" : " no-art"}" type="button" data-action="play" data-uid="${uid}" aria-label="Reproducir ${title}" aria-pressed="false">
+      ${track.artwork ? `<img src="${escapeHtml(track.artwork)}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer">` : ""}
+      <span class="row-art-overlay">${playStateIcons()}</span>
+    </button>
+    <button class="row-text" type="button" data-action="play" data-uid="${uid}">
+      <span class="row-title" title="${title}">${title}</span>
+      <span class="row-sub"><span class="row-artist">${artist}</span>${album}${subSuffixHtml}</span>
+    </button>
+    <span class="row-dur">${fmtTime(track.duration)}</span>
+    <div class="row-actions row-actions--queue">
+      <button class="icon-btn queue-move-btn" type="button" data-action="queue-move-up" data-queue-index="${index}" aria-label="Subir en la cola" title="Subir"${isFirst ? " disabled" : ""}>${icon("chevronUp")}</button>
+      <button class="icon-btn queue-move-btn" type="button" data-action="queue-move-down" data-queue-index="${index}" aria-label="Bajar en la cola" title="Bajar"${isLast ? " disabled" : ""}>${icon("chevronDown")}</button>
+      <button class="icon-btn row-remove" type="button" data-action="queue-remove" data-queue-index="${index}" aria-label="Quitar de la cola" title="Quitar de la cola">${icon("close")}</button>
+    </div>
+  </li>`;
+  }
+
   const addBtn = hideAdd
     ? ""
     : `<button class="icon-btn" type="button" data-action="add-to-playlist" data-uid="${uid}" aria-label="Añadir a una lista" title="Añadir a una lista">${icon("playlistAdd")}</button>`;
@@ -152,12 +181,14 @@ export function trackRow(track, opts = {}) {
       ${removeBtn}
       ${addBtn}
       ${downloadBtn}
+      <button class="icon-btn row-more" type="button" data-action="track-menu" data-uid="${uid}" aria-label="Más opciones para ${title}" title="Más opciones">${icon("more")}</button>
     </div>
   </li>`;
 }
 
 export function trackList(tracks, opts = {}) {
-  return `<ul class="track-list" role="list">${tracks.map((t) => trackRow(t, opts)).join("")}</ul>`;
+  const total = tracks.length;
+  return `<ul class="track-list${opts.queueMode ? " track-list--queue" : ""}" role="list">${tracks.map((t, index) => trackRow(t, { ...opts, index, total })).join("")}</ul>`;
 }
 
 export function skeletonCards(count = 8) {

@@ -1,7 +1,7 @@
 // Sonora — constantes y configuración estática.
 
 export const APP_NAME = "Sonora";
-export const APP_VERSION = "1.4.1";
+export const APP_VERSION = "1.0.4";
 export const GITHUB_REPO = "luiggiberaldi/sonora";
 export const RELEASES_API_URL = `https://api.github.com/repos/${GITHUB_REPO}/releases/latest`;
 export const RELEASES_PAGE_URL = `https://github.com/${GITHUB_REPO}/releases/latest`;
@@ -122,12 +122,23 @@ export const ACCENTS = [
   { id: "orchid", label: "Orquídea", color: "#d9a2ff" },
 ];
 
+export const HOME_MOODS = [
+  { id: "relax", label: "Relajación", query: "chill relax music official audio" },
+  { id: "energize", label: "Actívate", query: "upbeat energy hits music" },
+  { id: "focus", label: "Concentración", query: "lofi focus study beats" },
+  { id: "workout", label: "Entrenamiento", query: "workout gym motivation music" },
+  { id: "party", label: "Fiesta", query: "party dance reggaeton hits" },
+  { id: "romance", label: "Romance", query: "romantic love songs official audio" },
+  { id: "sad", label: "Triste", query: "sad emotional songs official audio" },
+  { id: "sleep", label: "Sueño", query: "ambient sleep calm music" },
+];
+
 export const SEARCH_SUGGESTIONS = ["Lo-Fi", "House", "Jazz", "Piano", "Hip-Hop", "Chill", "Rock", "Electrónica"];
 
 export const VIEWS = ["discover", "search", "library", "favorites", "playlists"];
 
 export const VIEW_TITLES = {
-  discover: "Descubrir",
+  discover: "Principal",
   search: "Buscar",
   library: "Biblioteca",
   favorites: "Favoritos",

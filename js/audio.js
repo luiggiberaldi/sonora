@@ -7,7 +7,7 @@ import { EQ_BANDS, isLocalSource } from "./config.js";
 import { clamp } from "./utils.js";
 import { state, saveSettings, addHistory, recordTasteSignal, isOfflineSaved } from "./store.js";
 import { emit } from "./bus.js";
-import { fetchAudioInfo, prefetchLocalTrack, streamUrlFor } from "./api.js";
+import { fetchAudioInfo, fetchYouTubeDiscover, getLastAudioMeta, prefetchLocalTrack, searchLocal, streamUrlFor } from "./api.js";
 import { getRadioRecommendations, warmUpRelated } from "./recommender.js";
 import { getOfflineObjectUrl } from "./offline.js";
 import { SOURCE_LABEL, toast } from "./ui.js";
@@ -38,6 +38,109 @@ let limiterNode = null;
 let masterVolumeNode = null;
 
 let errorStreak = 0;
+
+/* ------------------------- Diagnóstico local ligero (P-005 #12) ----------------- */
+
+const PERF_STORAGE_KEY = "sonora:v1:perf_diag";
+const PERF_MAX_RECORDS = 60;
+let perfDiagEnabled = false;
+try {
+  perfDiagEnabled = typeof localStorage !== "undefined" && localStorage.getItem(PERF_STORAGE_KEY) === "1";
+} catch {
+  perfDiagEnabled = false;
+}
+let perfSeq = 0;
+let perfActiveRun = null;
+const perfRecords = [];
+
+function perfNow() {
+  return typeof performance !== "undefined" && typeof performance.now === "function"
+    ? performance.now()
+    : Date.now();
+}
+
+function perfStartRun(track, { offline = false, fromStandby = false } = {}) {
+  if (!perfDiagEnabled || !track) {
+    perfActiveRun = null;
+    return;
+  }
+  const run = {
+    runId: ++perfSeq,
+    source: String(track.source || ""),
+    offline: Boolean(offline),
+    fromStandby: Boolean(fromStandby),
+    orderedAt: perfNow(),
+    metadataMs: null,
+    canplayMs: null,
+    playingMs: null,
+    firstAdvanceMs: null,
+    stalls: 0,
+    error: false,
+    audioInfoResolveMs: null,
+    audioInfoCacheState: null,
+    verificationRetry: false,
+  };
+  perfActiveRun = run;
+  perfRecords.push(run);
+  if (perfRecords.length > PERF_MAX_RECORDS) perfRecords.shift();
+}
+
+function perfMark(field) {
+  if (!perfDiagEnabled || !perfActiveRun) return;
+  if (perfActiveRun[field] !== null) return;
+  perfActiveRun[field] = Math.max(0, Math.round(perfNow() - perfActiveRun.orderedAt));
+}
+
+function perfIncStall() {
+  if (!perfDiagEnabled || !perfActiveRun || perfActiveRun.playingMs === null) return;
+  perfActiveRun.stalls += 1;
+}
+
+function perfMarkError() {
+  if (!perfDiagEnabled || !perfActiveRun) return;
+  perfActiveRun.error = true;
+}
+
+function perfAttachAudioMeta(source, id) {
+  if (!perfDiagEnabled || !perfActiveRun) return;
+  const meta = getLastAudioMeta(source, id);
+  if (!meta) return;
+  perfActiveRun.audioInfoResolveMs = meta.resolveMs;
+  perfActiveRun.audioInfoCacheState = meta.cacheState;
+  perfActiveRun.verificationRetry = Boolean(meta.verificationRetry);
+}
+
+function perfPercentile(values, p) {
+  if (!values.length) return null;
+  const sorted = [...values].sort((a, b) => a - b);
+  const idx = Math.min(sorted.length - 1, Math.max(0, Math.ceil((p / 100) * sorted.length) - 1));
+  return sorted[idx];
+}
+
+function perfSummary() {
+  const summarize = (list) => {
+    const playing = list.map((r) => r.playingMs).filter((v) => typeof v === "number");
+    const advance = list.map((r) => r.firstAdvanceMs).filter((v) => typeof v === "number");
+    const resolve = list.map((r) => r.audioInfoResolveMs).filter((v) => typeof v === "number");
+    return {
+      count: list.length,
+      errors: list.filter((r) => r.error).length,
+      stalls: list.reduce((acc, r) => acc + (r.stalls || 0), 0),
+      playingMedianMs: perfPercentile(playing, 50),
+      playingP95Ms: perfPercentile(playing, 95),
+      firstAdvanceMedianMs: perfPercentile(advance, 50),
+      resolveMedianMs: perfPercentile(resolve, 50),
+    };
+  };
+  return {
+    enabled: perfDiagEnabled,
+    all: summarize(perfRecords),
+    withoutVerification: summarize(perfRecords.filter((r) => !r.verificationRetry && !r.offline)),
+    withVerification: summarize(perfRecords.filter((r) => r.verificationRetry && !r.offline)),
+    offline: summarize(perfRecords.filter((r) => r.offline)),
+    cacheHits: summarize(perfRecords.filter((r) => r.audioInfoCacheState === "hit")),
+  };
+}
 let pendingErrorTimer = null;
 let volumeSaveTimer = null;
 let initialized = false;
@@ -407,6 +510,17 @@ function loadTrackAudioInfo(track, { offline = false } = {}) {
     setAudioInfo({ codec: "STREAM", abr: 0, asr: 0, loudnessDb: null, offline });
     return;
   }
+  if (offline) {
+    const savedInfo = state.offline.get(track.uid)?.audioInfo;
+    if (savedInfo && (savedInfo.codec || Number(savedInfo.abr) > 0)) {
+      setAudioInfo({ ...savedInfo, offline: true });
+      return;
+    }
+    if (state.backend.status === "offline" || (typeof navigator !== "undefined" && navigator.onLine === false)) {
+      setAudioInfo({ codec: "OFFLINE", abr: 0, asr: 0, loudnessDb: null, offline: true });
+      return;
+    }
+  }
   const controller = new AbortController();
   audioInfoAbort = controller;
   const uid = track.uid;
@@ -414,6 +528,7 @@ function loadTrackAudioInfo(track, { offline = false } = {}) {
     if (controller.signal.aborted) return;
     if (currentTrack()?.uid !== uid) return;
     if (info) {
+      perfAttachAudioMeta(track.source, track.id);
       setAudioInfo({ ...info, offline });
     } else if (offline) {
       setAudioInfo({ codec: "OFFLINE", abr: 0, asr: 0, loudnessDb: null, offline: true });
@@ -423,7 +538,28 @@ function loadTrackAudioInfo(track, { offline = false } = {}) {
 
 /* ---------------------------------- Media Session ------------------------------ */
 
+function syncNativeAndroidMedia(track = currentTrack()) {
+  const bridge = typeof window !== "undefined" ? window.SonoraAndroid : null;
+  if (!bridge || typeof bridge.updateMedia !== "function") return;
+  try {
+    const p = state.player;
+    const duration = Number.isFinite(activeDeck.duration) && activeDeck.duration > 0 ? activeDeck.duration : p.duration || 0;
+    const position = Number.isFinite(activeDeck.currentTime) ? activeDeck.currentTime : p.currentTime || 0;
+    bridge.updateMedia(
+      track?.title || "Sonora",
+      track?.artist || "Sonora",
+      track?.artworkLarge || track?.artwork || "",
+      Boolean(p.playing),
+      Number(duration) || 0,
+      Number(position) || 0
+    );
+  } catch {
+    /* puente nativo opcional */
+  }
+}
+
 function updateMediaSession(track) {
+  syncNativeAndroidMedia(track);
   if (!("mediaSession" in navigator)) return;
   try {
     const artwork = [];
@@ -472,6 +608,7 @@ function playerStateDetail() {
 }
 
 function emitPlayerState() {
+  syncNativeAndroidMedia();
   if ("mediaSession" in navigator) {
     try {
       navigator.mediaSession.playbackState = state.player.playing ? "playing" : "paused";
@@ -552,14 +689,44 @@ function prepareStandbyDeck(index) {
   loadIntoStandby(streamUrlFor(track), false);
 }
 
+let queuePrefetchToken = 0;
+
+function prefetchQueueAhead(startIndex, count = 4) {
+  const token = ++queuePrefetchToken;
+  const p = state.player;
+  if (!p.queue.length || startIndex < 0) return;
+
+  const upcoming = [];
+  for (let offset = 1; offset <= count; offset += 1) {
+    const idx = startIndex + offset;
+    if (idx >= p.queue.length) break;
+    const tr = p.queue[idx];
+    if (tr?.source === "youtube" && tr.id && !isOfflineSaved(tr.uid)) {
+      upcoming.push(tr.id);
+    }
+  }
+  if (!upcoming.length) return;
+
+  (async () => {
+    for (const id of upcoming) {
+      if (token !== queuePrefetchToken) return;
+      await new Promise((resolve) => setTimeout(resolve, 700));
+      if (token !== queuePrefetchToken) return;
+      await prefetchLocalTrack("youtube", id);
+    }
+  })();
+}
+
 function prefetchNext() {
   const nextIndex = computeNextIndex({ allowWrap: false });
   plannedNextIndex = nextIndex;
   if (nextIndex < 0) {
+    queuePrefetchToken += 1;
     resetStandby();
     return;
   }
   prepareStandbyDeck(nextIndex);
+  prefetchQueueAhead(nextIndex, 4);
 }
 
 /* ---------------------------------- Crossfade / Gapless ------------------------- */
@@ -712,10 +879,12 @@ export function loadIndex(index, { autoplay = true, fromError = false } = {}) {
   emitPlayerState();
 
   const offline = isOfflineSaved(track.uid);
+  const fromStandby = Boolean(autoplay && standbyMeta.uid === track.uid && standbyDeck.readyState >= 2);
+  perfStartRun(track, { offline, fromStandby });
   loadTrackAudioInfo(track, { offline });
 
   // Si standbyDeck ya tiene esta pista lista y precargada, la promovemos al instante.
-  if (autoplay && standbyMeta.uid === track.uid && standbyDeck.readyState >= 2) {
+  if (fromStandby) {
     const outgoing = activeDeck;
     activeDeck = standbyDeck;
     standbyDeck = outgoing;
@@ -775,6 +944,43 @@ export function playList(list, startIndex = 0) {
   loadIndex(safeStart, { autoplay: true });
 }
 
+function waitForPlaybackStable(expectedUid, expectedMixToken, { maxWaitMs = 4000, settleMs = 200 } = {}) {
+  if (expectedMixToken !== mixToken) return Promise.resolve(false);
+  if (currentTrack()?.uid === expectedUid && !activeDeck.paused && activeDeck.readyState >= 3) {
+    return Promise.resolve(true);
+  }
+  return new Promise((resolve) => {
+    let settled = false;
+    let settleTimer = null;
+    const deck = activeDeck;
+    const cleanup = () => {
+      clearTimeout(maxTimer);
+      clearTimeout(settleTimer);
+      deck.removeEventListener("playing", onPlaying);
+      deck.removeEventListener("error", onDone);
+    };
+    const finish = (ok) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve(ok && expectedMixToken === mixToken);
+    };
+    const onPlaying = () => {
+      if (expectedMixToken !== mixToken) {
+        finish(false);
+        return;
+      }
+      if (!settleTimer) {
+        settleTimer = setTimeout(() => finish(true), settleMs);
+      }
+    };
+    const onDone = () => finish(true);
+    const maxTimer = setTimeout(() => finish(true), maxWaitMs);
+    deck.addEventListener("playing", onPlaying, { once: true });
+    deck.addEventListener("error", onDone, { once: true });
+  });
+}
+
 /**
  * Estilo YouTube Music: reproduce la canción elegida de inmediato y arma
  * automáticamente una lista de ~20 canciones recomendadas basadas en ella.
@@ -791,6 +997,10 @@ export async function playTrackAsMix(track) {
   clearPendingError();
   emit("queuechange", { reason: "mix-start", seed: p.mixSeed });
   loadIndex(0, { autoplay: true });
+
+  // Aplazamos las recomendaciones hasta que la pista elegida arranque estable (P-005 #04).
+  const keepGoing = await waitForPlaybackStable(track.uid, token);
+  if (!keepGoing || token !== mixToken) return;
 
   try {
     const existing = new Set([track.uid]);
@@ -831,6 +1041,230 @@ export function playShuffled(list) {
   setShuffle(true);
   const start = Math.floor(Math.random() * list.length);
   playList(list, start);
+}
+
+export function moveQueueItem(fromIndex, toIndex) {
+  const p = state.player;
+  const len = p.queue.length;
+  const from = Math.trunc(Number(fromIndex));
+  const to = Math.trunc(Number(toIndex));
+  if (!Number.isFinite(from) || !Number.isFinite(to)) return false;
+  if (from < 0 || from >= len || to < 0 || to >= len || from === to) return false;
+
+  const [moved] = p.queue.splice(from, 1);
+  p.queue.splice(to, 0, moved);
+
+  if (p.index === from) {
+    p.index = to;
+  } else if (from < p.index && to >= p.index) {
+    p.index -= 1;
+  } else if (from > p.index && to <= p.index) {
+    p.index += 1;
+  }
+
+  resetStandby();
+  prefetchNext();
+  emit("queuechange", { reason: "reorder", from, to });
+  return true;
+}
+
+export function removeFromQueue(index) {
+  const p = state.player;
+  const len = p.queue.length;
+  const i = Math.trunc(Number(index));
+  if (!Number.isFinite(i) || i < 0 || i >= len) return null;
+
+  const wasPlaying = p.playing;
+  const isCurrent = i === p.index;
+  const [removed] = p.queue.splice(i, 1);
+
+  if (!p.queue.length) {
+    cancelCrossfade();
+    clearPendingError();
+    resetStandby();
+    clearDeck(activeDeck);
+    clearDeck(standbyDeck);
+    p.index = -1;
+    p.playing = false;
+    p.buffering = false;
+    p.currentTime = 0;
+    p.duration = 0;
+    p.mixSeed = null;
+    p.mixLoading = false;
+    setAudioInfo(null);
+    emit("queuechange", { reason: "remove", index: i, track: removed });
+    emit("trackchange", { track: null, index: -1 });
+    emitProgress();
+    emitPlayerState();
+    return removed;
+  }
+
+  if (isCurrent) {
+    const nextIdx = Math.min(i, p.queue.length - 1);
+    emit("queuechange", { reason: "remove", index: i, track: removed });
+    loadIndex(nextIdx, { autoplay: wasPlaying });
+    return removed;
+  }
+
+  if (i < p.index) {
+    p.index -= 1;
+  }
+  resetStandby();
+  prefetchNext();
+  emit("queuechange", { reason: "remove", index: i, track: removed });
+  return removed;
+}
+
+export function playNext(track) {
+  if (!track?.uid) return false;
+  const p = state.player;
+  if (!p.queue.length || p.index < 0) {
+    playList([track], 0);
+    return true;
+  }
+  const existingIdx = p.queue.findIndex((t, idx) => idx > p.index && t?.uid === track.uid);
+  if (existingIdx >= 0) {
+    p.queue.splice(existingIdx, 1);
+  }
+  const insertAt = Math.min(p.index + 1, p.queue.length);
+  p.queue.splice(insertAt, 0, { ...track });
+  resetStandby();
+  prefetchNext();
+  emit("queuechange", { reason: "play-next", track });
+  return true;
+}
+
+export function addToQueue(track) {
+  if (!track?.uid) return false;
+  const p = state.player;
+  if (!p.queue.length || p.index < 0) {
+    playList([track], 0);
+    return true;
+  }
+  p.queue.push({ ...track });
+  prefetchNext();
+  emit("queuechange", { reason: "add-end", track });
+  return true;
+}
+
+/* ---------------------------------- Temporizador de sueño ---------------------- */
+
+let sleepTimerState = { mode: "off", endAt: 0, interval: null };
+
+export function getSleepTimerState() {
+  if (sleepTimerState.mode === "minutes") {
+    const remainingSec = Math.max(0, Math.ceil((sleepTimerState.endAt - Date.now()) / 1000));
+    return { active: remainingSec > 0, mode: "minutes", remainingSec };
+  }
+  if (sleepTimerState.mode === "end") {
+    return { active: true, mode: "end", remainingSec: 0 };
+  }
+  return { active: false, mode: "off", remainingSec: 0 };
+}
+
+function clearSleepTimerInternal() {
+  if (sleepTimerState.interval) {
+    clearInterval(sleepTimerState.interval);
+    sleepTimerState.interval = null;
+  }
+  sleepTimerState.mode = "off";
+  sleepTimerState.endAt = 0;
+}
+
+function triggerSleepPause() {
+  clearSleepTimerInternal();
+  emit("sleeptimer", getSleepTimerState());
+  if (activeDeck.paused) return;
+  // Fade-out suave de 2.5 s antes de pausar
+  const startGain = masterVolumeNode ? masterVolumeNode.gain.value : activeDeck.volume;
+  if (audioContext && masterVolumeNode) {
+    const now = audioContext.currentTime;
+    try {
+      masterVolumeNode.gain.cancelScheduledValues(now);
+      masterVolumeNode.gain.setValueAtTime(startGain, now);
+      masterVolumeNode.gain.linearRampToValueAtTime(0.0001, now + 2.5);
+    } catch {
+      /* noop */
+    }
+    setTimeout(() => {
+      activeDeck.pause();
+      applyMasterVolume({ immediate: true });
+      toast("Temporizador finalizado · Reproducción pausada", "info", 3200);
+    }, 2550);
+  } else {
+    activeDeck.pause();
+    toast("Temporizador finalizado · Reproducción pausada", "info", 3200);
+  }
+}
+
+export function setSleepTimer(option) {
+  clearSleepTimerInternal();
+  if (option === "end") {
+    sleepTimerState.mode = "end";
+    emit("sleeptimer", getSleepTimerState());
+    return getSleepTimerState();
+  }
+  const mins = Number(option);
+  if (Number.isFinite(mins) && mins > 0) {
+    sleepTimerState.mode = "minutes";
+    sleepTimerState.endAt = Date.now() + mins * 60 * 1000;
+    sleepTimerState.interval = setInterval(() => {
+      if (Date.now() >= sleepTimerState.endAt) {
+        triggerSleepPause();
+      } else {
+        emit("sleeptimer", getSleepTimerState());
+      }
+    }, 1000);
+  }
+  emit("sleeptimer", getSleepTimerState());
+  return getSleepTimerState();
+}
+
+/* ---------------------------------- Afinador de radio -------------------------- */
+
+let activeRadioTune = "balanced";
+
+export function getRadioTune() {
+  return activeRadioTune;
+}
+
+export async function tuneQueue(mode = "balanced") {
+  const p = state.player;
+  const seed = currentTrack();
+  if (!seed) return false;
+  activeRadioTune = mode;
+  p.mixLoading = true;
+  emit("queuechange", { reason: "tune-start", mode });
+
+  try {
+    const kept = p.queue.slice(0, p.index + 1);
+    const exclude = new Set(kept.map((t) => t.uid));
+    let nextTracks = [];
+
+    if (mode === "artist" && seed.artist) {
+      const cleanArtist = seed.artist.replace(/\s*-\s*Topic$/i, "").trim();
+      const found = await searchLocal("youtube", cleanArtist, { limit: 18 });
+      nextTracks = found.filter((t) => t?.uid && !exclude.has(t.uid));
+    } else if (mode === "discover") {
+      const fresh = await fetchYouTubeDiscover({ time: "week", limit: 20 });
+      nextTracks = fresh.filter((t) => t?.uid && !exclude.has(t.uid));
+    } else {
+      nextTracks = await getRadioRecommendations(seed, exclude, { limit: 18 });
+    }
+
+    if (nextTracks.length) {
+      p.queue = [...kept, ...nextTracks.slice(0, 18)];
+      resetStandby();
+      prefetchNext();
+    }
+    return nextTracks.length > 0;
+  } catch (err) {
+    console.warn("[audio] Error afinando radio:", err);
+    return false;
+  } finally {
+    p.mixLoading = false;
+    emit("queuechange", { reason: "tune-ready", mode });
+  }
 }
 
 export function togglePlay() {
@@ -965,6 +1399,14 @@ export async function next({ auto = false } = {}) {
   if (!len) return;
   clearPendingError();
 
+  if (auto && sleepTimerState.mode === "end") {
+    clearSleepTimerInternal();
+    emit("sleeptimer", getSleepTimerState());
+    activeDeck.pause();
+    toast("Temporizador: fin de canción alcanzado", "info", 3000);
+    return;
+  }
+
   if (auto && p.repeat === "one") {
     activeDeck.currentTime = 0;
     playAudio();
@@ -1031,8 +1473,15 @@ function scheduleTrackError() {
   if (!track) return;
   const len = p.queue.length;
   errorStreak += 1;
-  if (len <= 1 || errorStreak > Math.min(len, 8)) {
-    toast("No se pudo continuar la reproducción de esta lista.", "error");
+  const maxStreak = Math.min(len, 3);
+  if (len <= 1 || errorStreak >= maxStreak) {
+    toast(
+      errorStreak >= 3
+        ? "Varias canciones fallaron seguidas. Revisa tu conexión o las cookies en Ajustes; tu cola se ha conservado."
+        : "No se pudo reproducir esta canción.",
+      "error",
+      5000
+    );
     finishQueue({ error: true });
     return;
   }
@@ -1067,6 +1516,7 @@ function bindDeckEvents(deck) {
 
   deck.addEventListener("playing", () => {
     if (deck !== activeDeck) return;
+    perfMark("playingMs");
     const p = state.player;
     p.playing = true;
     p.buffering = false;
@@ -1077,6 +1527,7 @@ function bindDeckEvents(deck) {
 
   deck.addEventListener("waiting", () => {
     if (deck !== activeDeck) return;
+    perfIncStall();
     const p = state.player;
     if (!p.buffering) {
       p.buffering = true;
@@ -1091,6 +1542,7 @@ function bindDeckEvents(deck) {
       return;
     }
     if (deck !== activeDeck) return;
+    perfMark("canplayMs");
     const p = state.player;
     if (p.buffering && !deck.paused) {
       p.buffering = false;
@@ -1100,6 +1552,7 @@ function bindDeckEvents(deck) {
 
   const updateDuration = () => {
     if (deck !== activeDeck) return;
+    perfMark("metadataMs");
     const p = state.player;
     if (Number.isFinite(deck.duration) && deck.duration > 0) {
       p.duration = deck.duration;
@@ -1114,6 +1567,7 @@ function bindDeckEvents(deck) {
     if (deck !== activeDeck) return;
     const p = state.player;
     const nowTime = Number.isFinite(deck.currentTime) ? deck.currentTime : 0;
+    if (!deck.paused && nowTime >= 0.1) perfMark("firstAdvanceMs");
     p.currentTime = nowTime;
     if (Number.isFinite(deck.duration) && deck.duration > 0) p.duration = deck.duration;
 
@@ -1162,6 +1616,7 @@ function bindDeckEvents(deck) {
     }
     if (deck !== activeDeck) return;
     if (!deck.getAttribute("src")) return;
+    perfMarkError();
     scheduleTrackError();
   });
 }
@@ -1201,6 +1656,54 @@ export function initAudio() {
     });
     safe("seekbackward", (details) => seekBy(-(details?.seekOffset || 10)));
     safe("seekforward", (details) => seekBy(details?.seekOffset || 10));
+  }
+
+  if (typeof window !== "undefined") {
+    window.__sonoraPerf = {
+      isEnabled: () => perfDiagEnabled,
+      setEnabled: (flag) => {
+        perfDiagEnabled = Boolean(flag);
+        try {
+          if (perfDiagEnabled) localStorage.setItem(PERF_STORAGE_KEY, "1");
+          else localStorage.removeItem(PERF_STORAGE_KEY);
+        } catch {
+          /* noop */
+        }
+        return perfDiagEnabled;
+      },
+      records: () => perfRecords.map((r) => ({ ...r })),
+      summary: () => perfSummary(),
+      reset: () => {
+        perfRecords.length = 0;
+        perfActiveRun = null;
+      },
+    };
+    window.__sonoraNativeMedia = (action, arg) => {
+      switch (action) {
+        case "play":
+          if (activeDeck.paused) togglePlay();
+          break;
+        case "pause":
+          if (!activeDeck.paused) activeDeck.pause();
+          break;
+        case "toggle":
+          togglePlay();
+          break;
+        case "next":
+          next({ auto: false });
+          break;
+        case "prev":
+          prev();
+          break;
+        case "seek": {
+          const sec = Number(arg);
+          if (Number.isFinite(sec)) seekTo(sec);
+          break;
+        }
+        default:
+          break;
+      }
+    };
   }
 
   emitPlayerState();

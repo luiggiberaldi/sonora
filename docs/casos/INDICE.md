@@ -1,0 +1,20 @@
+# Registro de casos de cambio
+
+Un caso es un trabajo grande (varios archivos, visible para el usuario, o que toca audio, backend, Android o datos del usuario). Reglas: [LEY-DOCUMENTACION.md](../LEY-DOCUMENTACION.md). Errores: [ERRORES.md](../ERRORES.md). Historia: [bitácora](../../bitacora.md).
+
+## Convención
+
+- **ID:** `CASO-NNN` correlativo de 3 dígitos. Nunca se reutiliza.
+- **Archivo:** `CASO-NNN-slug-corto.md`.
+- **Estados:** `Propuesto` · `En curso` · `Aplicado` · `Verificado` · `Revertido` · `Descartado`.
+- **Fecha:** de registro (`AAAA-MM-DD`). Si es anterior, `"(reconstruido)"`.
+- Un caso = un objetivo. Si un cambio posterior modifica uno anterior, se crea un caso nuevo y se enlaza.
+- La fila nueva va al final de la tabla.
+
+## Casos
+
+| ID | Título | Fecha | Estado | Resumen |
+|---|---|---|---|---|
+| [CASO-001](CASO-001-sistema-documentacion.md) | Adopción del sistema de documentación de Precios al Día LAN | 2026-12-22 | Verificado | `AGENT.md`, Memoria Viva, ley, bitácora, errores, casos, pendientes, manual de módulos y guardia `docs:check`. |
+| [CASO-002](CASO-002-auditoria-sonora.md) | Auditoría de Sonora | 2026-12-22 | Verificado | Informe archivado y propuesta pendiente de decisión en P-004. |
+| [CASO-003](CASO-003-velocidad-audio.md) | Velocidad y calidad de audio | 2026-12-22 | Verificado | Mediciones archivadas y propuesta P-005 por decidir. |

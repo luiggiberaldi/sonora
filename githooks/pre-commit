@@ -1,0 +1,19 @@
+#!/bin/sh
+# ─────────────────────────────────────────────────────────────────────
+# Gate pre-commit — Ley de documentación de Sonora (modo estricto).
+#
+# Activar este gate:      git config core.hooksPath githooks
+# Bypass en emergencias:  git commit --no-verify
+# Desactivar el gate:     git config --unset core.hooksPath
+# ─────────────────────────────────────────────────────────────────────
+
+echo "[pre-commit] Ley de documentación (modo estricto para errores graves)..."
+if ! node scripts/docs-check.mjs --staged --strict; then
+    echo ""
+    echo "❌ [pre-commit] Hay problemas de documentación (enlaces rotos, IDs repetidos o fichas incompletas). Abortado."
+    echo "   Corrige los errores arriba (o justifica un bypass con 'git commit --no-verify')."
+    exit 1
+fi
+
+echo "✅ [pre-commit] Documentación OK."
+exit 0

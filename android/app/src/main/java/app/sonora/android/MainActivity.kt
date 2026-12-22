@@ -10,6 +10,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.provider.Settings
 import android.util.Log
 import android.webkit.ConsoleMessage
 import android.webkit.JavascriptInterface
@@ -22,36 +23,203 @@ import androidx.activity.OnBackPressedCallback
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
+import okhttp3.Request
 import org.json.JSONObject
+import java.io.File
+import java.io.FileOutputStream
 
 class MainActivity : AppCompatActivity() {
 
     private lateinit var webView: WebView
-    private lateinit var appUpdater: AppUpdater
     private val handler = Handler(Looper.getMainLooper())
     private var loaded = false
+    @Volatile
+    private var updateDownloading = false
+
+    inner class SonoraBridge {
+        @JavascriptInterface
+        fun getVersionName(): String = BuildConfig.VERSION_NAME
+
+        @JavascriptInterface
+        fun openExternalUrl(url: String?) {
+            val clean = url?.trim().orEmpty()
+            if (clean.isEmpty()) return
+            handler.post {
+                try {
+                    startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(clean)))
+                } catch (e: Exception) {
+                    Log.w("SonoraBridge", "openExternalUrl failed: $clean", e)
+                }
+            }
+        }
+
+        @JavascriptInterface
+        fun downloadAndInstallApk(url: String?, version: String?) {
+            val cleanUrl = url?.trim().orEmpty()
+            if (cleanUrl.isEmpty() || updateDownloading) return
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !packageManager.canRequestPackageInstalls()) {
+                dispatchUpdateEvent(
+                    status = "permission-required",
+                    percent = 0,
+                    message = "Activa «Permitir desde esta fuente» en Android y vuelve a pulsar Actualizar."
+                )
+                handler.post {
+                    try {
+                        val settingsIntent = Intent(
+                            Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                            Uri.parse("package:$packageName")
+                        )
+                        startActivity(settingsIntent)
+                    } catch (e: Exception) {
+                        Log.w("SonoraBridge", "Cannot open unknown sources settings", e)
+                    }
+                }
+                return
+            }
+
+            updateDownloading = true
+            Thread {
+                try {
+                    dispatchUpdateEvent(status = "downloading", percent = 0)
+                    val updatesDir = File(cacheDir, "updates").apply { mkdirs() }
+                    val safeVer = (version ?: "latest").replace(Regex("[^A-Za-z0-9._-]"), "")
+                    val apkFile = File(updatesDir, "Sonora-$safeVer.apk")
+                    if (apkFile.exists()) apkFile.delete()
+
+                    val req = Request.Builder()
+                        .url(cleanUrl)
+                        .header("User-Agent", NewPipeDownloader.USER_AGENT)
+                        .build()
+
+                    SonoraExtractor.downloader.streamClient.newCall(req).execute().use { resp ->
+                        if (!resp.isSuccessful) {
+                            throw IllegalStateException("El servidor respondió HTTP ${resp.code}")
+                        }
+                        val body = resp.body ?: throw IllegalStateException("Descarga vacía")
+                        val total = body.contentLength()
+                        var downloaded = 0L
+                        var lastPct = -1
+
+                        body.byteStream().use { input ->
+                            FileOutputStream(apkFile).use { output ->
+                                val buf = ByteArray(32 * 1024)
+                                while (true) {
+                                    val n = input.read(buf)
+                                    if (n <= 0) break
+                                    output.write(buf, 0, n)
+                                    downloaded += n
+                                    if (total > 0) {
+                                        val pct = ((downloaded * 100L) / total).toInt().coerceIn(0, 100)
+                                        if (pct != lastPct) {
+                                            lastPct = pct
+                                            dispatchUpdateEvent(status = "downloading", percent = pct)
+                                        }
+                                    }
+                                }
+                                output.flush()
+                            }
+                        }
+                    }
+
+                    if (!apkFile.exists() || apkFile.length() < 100_000L) {
+                        throw IllegalStateException("El archivo APK descargado está incompleto.")
+                    }
+
+                    dispatchUpdateEvent(status = "installing", percent = 100)
+                    val contentUri = FileProvider.getUriForFile(
+                        this@MainActivity,
+                        "${BuildConfig.APPLICATION_ID}.fileprovider",
+                        apkFile
+                    )
+                    val installIntent = Intent(Intent.ACTION_VIEW).apply {
+                        setDataAndType(contentUri, "application/vnd.android.package-archive")
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    handler.post {
+                        try {
+                            startActivity(installIntent)
+                        } catch (e: Exception) {
+                            dispatchUpdateEvent(
+                                status = "error",
+                                percent = 0,
+                                message = "No se pudo abrir el instalador: ${e.message}"
+                            )
+                        }
+                    }
+                } catch (e: Exception) {
+                    Log.e("SonoraUpdater", "Update failed", e)
+                    dispatchUpdateEvent(
+                        status = "error",
+                        percent = 0,
+                        message = "Error al actualizar: ${e.message ?: "fallo de red"}"
+                    )
+                } finally {
+                    updateDownloading = false
+                }
+            }.start()
+        }
+
+        @JavascriptInterface
+        fun updateMedia(
+            title: String?,
+            artist: String?,
+            artworkUrl: String?,
+            playing: Boolean,
+            durationSec: Double,
+            positionSec: Double
+        ) {
+            val durMs = if (durationSec.isFinite() && durationSec > 0) (durationSec * 1000).toLong() else 0L
+            val posMs = if (positionSec.isFinite() && positionSec > 0) (positionSec * 1000).toLong() else 0L
+            SonoraService.instance?.updateMediaState(
+                title = title ?: "Sonora",
+                artist = artist ?: "Sonora",
+                artworkUrl = artworkUrl ?: "",
+                playing = playing,
+                durationMs = durMs,
+                positionMs = posMs
+            )
+        }
+    }
+
+    private fun dispatchUpdateEvent(status: String, percent: Int, message: String = "") {
+        val payload = JSONObject().apply {
+            put("status", status)
+            put("percent", percent)
+            if (message.isNotEmpty()) put("message", message)
+        }.toString()
+        handler.post {
+            if (::webView.isInitialized) {
+                webView.evaluateJavascript(
+                    "window.dispatchEvent(new CustomEvent('sonora:update-progress', { detail: $payload }));",
+                    null
+                )
+            }
+        }
+    }
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        appUpdater = AppUpdater(applicationContext)
         requestNotificationPermissionIfNeeded()
-        startSonoraService()
 
         webView = WebView(this).apply {
             setBackgroundColor(Color.parseColor("#0A0B0E"))
             settings.apply {
                 javaScriptEnabled = true
                 domStorageEnabled = true
-                databaseEnabled = true
                 mediaPlaybackRequiresUserGesture = false
                 cacheMode = WebSettings.LOAD_DEFAULT
                 mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
                 allowFileAccess = false
                 setSupportZoom(false)
             }
-            addJavascriptInterface(SonoraAndroidBridge(), "SonoraAndroid")
+            addJavascriptInterface(SonoraBridge(), "SonoraAndroid")
             webChromeClient = object : WebChromeClient() {
                 override fun onConsoleMessage(consoleMessage: ConsoleMessage?): Boolean {
                     consoleMessage?.let {
@@ -78,17 +246,44 @@ class MainActivity : AppCompatActivity() {
 
         setContentView(webView)
 
+        // Respeta barra de estado y barra de gestos en Android 15+ (edge-to-edge) sin tapar la interfaz.
+        ViewCompat.setOnApplyWindowInsetsListener(webView) { view, insets ->
+            val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
+            view.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+            insets
+        }
+
+        SonoraService.mediaActionListener = { action, arg ->
+            handler.post {
+                val safeArg = arg?.replace("'", "") ?: ""
+                val js = "window.__sonoraNativeMedia && window.__sonoraNativeMedia('$action', '$safeArg');"
+                webView.evaluateJavascript(js, null)
+            }
+        }
+
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
-                if (webView.canGoBack()) {
-                    webView.goBack()
-                } else {
+                if (!::webView.isInitialized) {
                     moveTaskToBack(true)
+                    return
+                }
+                webView.evaluateJavascript(
+                    "(function(){ return window.__sonoraHandleBack ? window.__sonoraHandleBack() : false; })()"
+                ) { result ->
+                    if (result == "true") return@evaluateJavascript
+                    if (webView.canGoBack()) {
+                        webView.goBack()
+                    } else {
+                        moveTaskToBack(true)
+                    }
                 }
             }
         })
 
-        waitForServerAndLoad()
+        handler.post {
+            startSonoraService()
+            waitForServerAndLoad()
+        }
     }
 
     private fun startSonoraService() {
@@ -112,54 +307,15 @@ class MainActivity : AppCompatActivity() {
         if (loaded) return
         if (SonoraService.isRunning || attempts >= 20) {
             loaded = true
-            webView.loadUrl("http://127.0.0.1:${LocalSonoraServer.PORT}/#discover")
+            // localhost es Secure Context en Android WebView (habilita Cache API para descargas offline).
+            webView.loadUrl("http://localhost:${LocalSonoraServer.PORT}/#discover")
         } else {
             handler.postDelayed({ waitForServerAndLoad(attempts + 1) }, 150)
         }
     }
 
-    private fun emitUpdateEvent(status: String, percent: Int, message: String?) {
-        val payload = JSONObject().apply {
-            put("status", status)
-            put("percent", percent)
-            if (message != null) put("message", message)
-        }
-        val script = "window.dispatchEvent(new CustomEvent('sonora:update-progress', { detail: $payload }));"
-        handler.post {
-            if (!isFinishing && !isDestroyed) {
-                webView.evaluateJavascript(script, null)
-            }
-        }
-    }
-
-    inner class SonoraAndroidBridge {
-        @JavascriptInterface
-        fun getVersionName(): String = BuildConfig.VERSION_NAME
-
-        @JavascriptInterface
-        fun getVersionCode(): Int = BuildConfig.VERSION_CODE
-
-        @JavascriptInterface
-        fun downloadAndInstallApk(apkUrl: String, version: String) {
-            if (apkUrl.isBlank()) return
-            appUpdater.downloadAndInstall(apkUrl) { status, percent, message ->
-                emitUpdateEvent(status, percent, message)
-            }
-        }
-
-        @JavascriptInterface
-        fun openExternalUrl(url: String) {
-            if (url.isBlank()) return
-            handler.post {
-                try {
-                    startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
-                } catch (_: Exception) {
-                }
-            }
-        }
-    }
-
     override fun onDestroy() {
+        SonoraService.mediaActionListener = null
         handler.removeCallbacksAndMessages(null)
         super.onDestroy()
     }

@@ -2,6 +2,8 @@
 server/__pycache__/
 server/cache/
 server/cookies.txt
+server/cookies_config.json
+server/taste_profile.json
 *.pyc
 .venv/
 venv/
@@ -12,6 +14,7 @@ android/.kotlin/
 android/build/
 android/app/build/
 android/local.properties
+android/keystore.properties
 android/app/src/main/assets/www/
 *.apk
 *.aab
@@ -33,3 +36,6 @@ Thumbs.db
 *.log
 .env
 .env.*
+
+# PyInstaller temp build output
+build/

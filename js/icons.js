@@ -23,7 +23,9 @@ const PATHS = {
   search: { body: `<circle cx="11" cy="11" r="7"/><path d="m20 20-3.6-3.6"/>` },
   settings: { body: `<path d="M4 6h9"/><path d="M17 6h3"/><circle cx="15" cy="6" r="2"/><path d="M4 12h3"/><path d="M11 12h9"/><circle cx="9" cy="12" r="2"/><path d="M4 18h8"/><path d="M16 18h4"/><circle cx="14" cy="18" r="2"/>` },
   close: { body: `<path d="M6 6l12 12"/><path d="M18 6 6 18"/>` },
+  chevronUp: { body: `<path d="m18 15-6-6-6 6"/>` },
   chevronDown: { body: `<path d="m6 9 6 6 6-6"/>` },
+  grip: { body: `<path d="M5 9h14"/><path d="M5 15h14"/>` },
   chevronLeft: { body: `<path d="m15 6-6 6 6 6"/>` },
   chevronRight: { body: `<path d="m9 6 6 6-6 6"/>` },
   home: { body: `<path d="m3 10 9-7 9 7v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-9Z"/><path d="M9 21v-7h6v7"/>` },
@@ -43,6 +45,8 @@ const PATHS = {
   wave: { body: `<path d="M3 12h2"/><path d="M7 8v8"/><path d="M11 5v14"/><path d="M15 9v6"/><path d="M19 7v10"/><path d="M21.5 12h.5"/>` },
   video: { body: `<rect x="3" y="5" width="18" height="14" rx="3.5"/><path d="m10 9.2 5 2.8-5 2.8V9.2Z" fill="currentColor" stroke="none"/>` },
   cloud: { body: `<path d="M7.2 18.5h9.6a3.7 3.7 0 0 0 .7-7.33A5.4 5.4 0 0 0 7.1 9.9a4.3 4.3 0 0 0 .1 8.6Z"/>` },
+  more: { body: `<circle cx="12" cy="5.5" r="1.4" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.4" fill="currentColor" stroke="none"/><circle cx="12" cy="18.5" r="1.4" fill="currentColor" stroke="none"/>` },
+  playNext: { body: `<path d="M4 6h11"/><path d="M4 11h11"/><path d="M4 16h7"/><path d="M16 14.5v5l4-2.5-4-2.5Z" fill="currentColor" stroke="none"/>` },
 };
 
 export function icon(name, className = "") {

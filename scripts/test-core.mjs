@@ -1,0 +1,169 @@
+#!/usr/bin/env node
+// Sonora — pruebas rápidas de regresión (integridad de datos, descargas y versiones).
+// Uso: npm test  o  node scripts/test-core.mjs
+
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+
+let failWrites = false;
+const mem = new Map();
+const cacheStore = new Map();
+const mockCaches = {
+  open: async () => ({
+    put: async (k, v) => cacheStore.set(k, v),
+    delete: async (k) => cacheStore.delete(k),
+    match: async (k) => cacheStore.get(k) || null,
+  }),
+  delete: async () => {
+    cacheStore.clear();
+    return true;
+  },
+};
+
+globalThis.caches = mockCaches;
+globalThis.window = {
+  location: {
+    href: "http://127.0.0.1:8787/",
+    protocol: "http:",
+    hostname: "127.0.0.1",
+    port: "8787",
+    origin: "http://127.0.0.1:8787",
+  },
+  caches: mockCaches,
+};
+globalThis.location = globalThis.window.location;
+globalThis.localStorage = {
+  getItem: (k) => (mem.has(k) ? mem.get(k) : null),
+  setItem: (k, v) => {
+    if (failWrites) throw new Error("QuotaExceededError");
+    mem.set(k, String(v));
+  },
+  removeItem: (k) => mem.delete(k),
+};
+
+const store = await import(pathToFileURL(path.join(ROOT, "js/store.js")).href);
+const offline = await import(pathToFileURL(path.join(ROOT, "js/offline.js")).href);
+
+const mk = (id, title) => ({
+  uid: "youtube:" + id,
+  source: "youtube",
+  id,
+  title,
+  artist: "Artista Prueba",
+  streamUrl: "http://127.0.0.1:8787/api/stream?source=youtube&id=" + id,
+});
+
+let passed = 0;
+let failed = 0;
+function check(name, cond, detail = "") {
+  if (cond) {
+    passed += 1;
+    console.log(`PASS | ${name}`);
+  } else {
+    failed += 1;
+    console.error(`FAIL | ${name}${detail ? " — " + detail : ""}`);
+  }
+}
+
+// 01: Guardado sin espacio -> rollback atómico
+store.toggleFavorite(mk("aaaaaaaaaaa", "FavPrev"));
+failWrites = true;
+const r01 = store.importBackupPayload({ favorites: [mk("bbbbbbbbbbb", "FavNew")] });
+failWrites = false;
+check(
+  "01 Rollback atómico sin espacio",
+  r01.ok === false && store.state.favorites.size === 1 && store.state.favorites.has("youtube:aaaaaaaaaaa")
+);
+
+// 02 + 14: Listas homónimas con distinto ID + sin duplicados en lista nueva
+const r02 = store.importBackupPayload({
+  playlists: [
+    { id: "pl-1", name: "X", tracks: [mk("ccccccccccc", "T1"), mk("ccccccccccc", "T1")] },
+    { id: "pl-2", name: "X", tracks: [mk("ddddddddddd", "T2")] },
+  ],
+});
+check("02 Listas homónimas con distinto ID no se fusionan", r02.ok && store.state.playlists.length === 2);
+check("14 Sin duplicados al crear lista nueva", store.state.playlists[0].tracks.length === 1);
+
+// 03a: Rechaza text/html
+globalThis.fetch = async () =>
+  new Response("<html>" + "x".repeat(2048) + "</html>", {
+    status: 200,
+    headers: { "content-type": "text/html", "content-length": "2061" },
+  });
+const r03a = await offline.downloadTrackOffline(mk("eeeeeeeeeee", "HtmlFake"));
+check("03a Rechaza descarga text/html", r03a.ok === false && !store.state.offline.has("youtube:eeeeeeeeeee"));
+
+// 03b: Rechaza octet-stream sin firma binaria de audio
+globalThis.fetch = async () =>
+  new Response("NOT_AUDIO_DATA_".repeat(200), {
+    status: 200,
+    headers: { "content-type": "application/octet-stream" },
+  });
+const r03b = await offline.downloadTrackOffline(mk("fffffffffff", "OctetFake"));
+check("03b Rechaza octet-stream sin firma audio", r03b.ok === false && !store.state.offline.has("youtube:fffffffffff"));
+
+// 03c: Acepta WebM válido (EBML 1A 45 DF A3)
+const webmBytes = new Uint8Array(2048);
+webmBytes.set([0x1a, 0x45, 0xdf, 0xa3], 0);
+globalThis.fetch = async () =>
+  new Response(webmBytes, {
+    status: 200,
+    headers: { "content-type": "audio/webm", "content-length": "2048" },
+  });
+const r03c = await offline.downloadTrackOffline(mk("ggggggggggg", "WebmReal"));
+check("03c Acepta audio/webm válido", r03c.ok === true && store.state.offline.has("youtube:ggggggggggg"));
+
+// 05: Reset aborta descarga en vuelo y no reaparece
+globalThis.fetch = async (_u, opts) =>
+  new Promise((resolve, reject) => {
+    opts?.signal?.addEventListener("abort", () =>
+      reject(Object.assign(new Error("aborted"), { name: "AbortError" }))
+    );
+    setTimeout(() => resolve(new Response(webmBytes, { status: 200, headers: { "content-type": "audio/webm" } })), 150);
+  });
+const p05 = offline.downloadTrackOffline(mk("hhhhhhhhhhh", "InFlight"));
+await new Promise((r) => setTimeout(r, 20));
+await offline.clearAllOffline();
+const r05 = await p05;
+check(
+  "05 Reset aborta descarga en vuelo",
+  r05.ok === false && r05.reason === "cancelled" && !store.state.offline.has("youtube:hhhhhhhhhhh")
+);
+
+// 13: Cancelación contada como cancelled, 0 failed
+const p13 = offline.downloadTracksBatch([mk("iiiiiiiiiii", "BatchCancel")], { concurrency: 1, delayMs: 0 });
+await new Promise((r) => setTimeout(r, 20));
+await offline.clearAllOffline();
+const r13 = await p13;
+check(
+  "13 Cancelación separada de fallos",
+  r13.cancelled === 1 && r13.failed === 0 && r13.downloaded === 0
+);
+
+// 08: Búsquedas recientes limpias tras resetAllData
+store.addRecentSearch("Demo");
+store.resetAllData({ keepTaste: true });
+store.addRecentSearch("Otro");
+check("08 Búsquedas recientes limpias tras reset", JSON.stringify(store.state.recentSearches) === JSON.stringify(["Otro"]));
+
+// 06: resetTasteOnly activa tasteResetPending
+store.resetTasteOnly();
+check("06 tasteResetPending activo tras resetTasteOnly", store.isTasteResetPending() === true);
+
+// 15: Versiones alineadas en package.json, js/config.js, server/app.py y Android
+const vPkg = JSON.parse(fs.readFileSync(path.join(ROOT, "package.json"), "utf8")).version;
+const vCfg = fs.readFileSync(path.join(ROOT, "js/config.js"), "utf8").match(/APP_VERSION = "([^"]+)"/)?.[1];
+const vSrv = fs.readFileSync(path.join(ROOT, "server/app.py"), "utf8").match(/APP_VERSION = "([^"]+)"/)?.[1];
+const vAnd = fs.readFileSync(path.join(ROOT, "android/app/build.gradle.kts"), "utf8").match(/versionName = "([^"]+)"/)?.[1];
+check(
+  "15 Versiones alineadas en todos los módulos",
+  Boolean(vPkg) && vPkg === vCfg && vPkg === vSrv && vPkg === vAnd,
+  JSON.stringify({ vPkg, vCfg, vSrv, vAnd })
+);
+
+console.log(`\nResultado: ${passed}/${passed + failed} pruebas en verde.`);
+if (failed > 0) process.exit(1);

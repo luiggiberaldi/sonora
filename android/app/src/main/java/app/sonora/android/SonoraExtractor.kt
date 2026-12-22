@@ -16,7 +16,9 @@ import org.schabi.newpipe.extractor.stream.DeliveryMethod
 import org.schabi.newpipe.extractor.stream.StreamInfo
 import org.schabi.newpipe.extractor.stream.StreamInfoItem
 import org.schabi.newpipe.extractor.stream.StreamType
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.ExecutionException
 
 data class TrackItem(
     val source: String,
@@ -56,6 +58,18 @@ object SonoraExtractor {
     private const val SEARCH_TTL_MS = 5 * 60 * 1000L
     private const val DISCOVER_TTL_MS = 30 * 60 * 1000L
     private const val STREAM_TTL_MS = 2 * 60 * 60 * 1000L
+    private const val STREAM_CACHE_MAX = 150
+
+    data class StreamResolveResult(
+        val streams: List<ResolvedStream>,
+        val cacheState: String,
+        val resolveMs: Long
+    )
+
+    private data class CachedStreams(
+        val storedAtMs: Long,
+        val streams: List<ResolvedStream>
+    )
 
     @Volatile
     private var initialized = false
@@ -63,10 +77,23 @@ object SonoraExtractor {
     val downloader: NewPipeDownloader = NewPipeDownloader()
 
     private val searchCache = ConcurrentHashMap<String, Pair<Long, List<TrackItem>>>()
+    private val searchInflight = ConcurrentHashMap<String, CompletableFuture<List<TrackItem>>>()
     private val discoverCache = ConcurrentHashMap<String, Pair<Long, List<TrackItem>>>()
     private val relatedCache = ConcurrentHashMap<String, Pair<Long, List<TrackItem>>>()
-    private val streamCache = ConcurrentHashMap<String, ResolvedStream>()
+    private val streamCache = ConcurrentHashMap<String, CachedStreams>()
+    private val streamInflight = ConcurrentHashMap<String, CompletableFuture<List<ResolvedStream>>>()
     private val soundcloudUrlMap = ConcurrentHashMap<String, String>()
+
+    private fun pruneStreamCache(now: Long) {
+        streamCache.entries.removeIf { (_, entry) -> entry.streams.none { it.expiresAtMs > now } }
+        val excess = streamCache.size - STREAM_CACHE_MAX
+        if (excess > 0) {
+            streamCache.entries
+                .sortedBy { it.value.storedAtMs }
+                .take(excess)
+                .forEach { streamCache.remove(it.key) }
+        }
+    }
 
     private val ytChartPlaylists = mapOf(
         "week" to "https://www.youtube.com/playlist?list=PL4fGSI1pDJn6puJdseH2Rt9sMvt9E2M4i",
@@ -178,23 +205,49 @@ object SonoraExtractor {
             if (now - ts < SEARCH_TTL_MS) return true to items
         }
 
-        val service: StreamingService = if (src == "soundcloud") ServiceList.SoundCloud else ServiceList.YouTube
-        val qh = service.searchQHFactory.fromQuery(cleanQuery)
-        val info = SearchInfo.getInfo(service, qh)
-
-        val results = mutableListOf<TrackItem>()
-        val seen = HashSet<String>()
-        for (raw in info.relatedItems) {
-            if (raw !is StreamInfoItem) continue
-            val item = normalizeItem(src, raw) ?: continue
-            if (seen.add(item.id)) {
-                results.add(item)
-                if (results.size >= count) break
+        searchInflight[key]?.let { existing ->
+            val items = try {
+                existing.get()
+            } catch (e: ExecutionException) {
+                throw (e.cause ?: e)
             }
+            return true to items
         }
 
-        searchCache[key] = now to results
-        return false to results
+        val mine = CompletableFuture<List<TrackItem>>()
+        val previous = searchInflight.putIfAbsent(key, mine)
+        if (previous != null) {
+            val items = try {
+                previous.get()
+            } catch (e: ExecutionException) {
+                throw (e.cause ?: e)
+            }
+            return true to items
+        }
+
+        try {
+            val service: StreamingService = if (src == "soundcloud") ServiceList.SoundCloud else ServiceList.YouTube
+            val qh = service.searchQHFactory.fromQuery(cleanQuery)
+            val info = SearchInfo.getInfo(service, qh)
+            val results = mutableListOf<TrackItem>()
+            val seen = HashSet<String>()
+            for (raw in info.relatedItems) {
+                if (raw !is StreamInfoItem) continue
+                val item = normalizeItem(src, raw) ?: continue
+                if (seen.add(item.id)) {
+                    results.add(item)
+                    if (results.size >= count) break
+                }
+            }
+            searchCache[key] = System.currentTimeMillis() to results
+            mine.complete(results)
+            return false to results
+        } catch (t: Throwable) {
+            mine.completeExceptionally(t)
+            throw t
+        } finally {
+            searchInflight.remove(key, mine)
+        }
     }
 
     fun discover(genre: String, period: String, limit: Int): Pair<Boolean, List<TrackItem>> {
@@ -270,7 +323,7 @@ object SonoraExtractor {
         return results
     }
 
-    fun resolveAudioStream(source: String, id: String, forceRefresh: Boolean = false): ResolvedStream {
+    fun resolveAudioStreamsWithMeta(source: String, id: String, forceRefresh: Boolean = false): StreamResolveResult {
         ensureInitialized()
         val src = source.lowercase()
         val cacheKey = "$src:$id"
@@ -278,10 +331,60 @@ object SonoraExtractor {
 
         if (!forceRefresh) {
             streamCache[cacheKey]?.let { cached ->
-                if (cached.expiresAtMs > now) return cached
+                val valid = cached.streams.filter { it.expiresAtMs > now }
+                if (valid.isNotEmpty()) {
+                    streamCache[cacheKey] = CachedStreams(now, valid)
+                    return StreamResolveResult(valid, "hit", 0L)
+                }
+                streamCache.remove(cacheKey)
+            }
+        } else {
+            streamCache.remove(cacheKey)
+        }
+
+        val startedNs = System.nanoTime()
+        if (!forceRefresh) {
+            streamInflight[cacheKey]?.let { existing ->
+                val list = awaitFuture(existing)
+                val waitMs = ((System.nanoTime() - startedNs) / 1_000_000L).coerceAtLeast(0L)
+                return StreamResolveResult(list, "inflight", waitMs)
             }
         }
 
+        val mine = CompletableFuture<List<ResolvedStream>>()
+        val previous = if (forceRefresh) null else streamInflight.putIfAbsent(cacheKey, mine)
+        if (previous != null) {
+            val list = awaitFuture(previous)
+            val waitMs = ((System.nanoTime() - startedNs) / 1_000_000L).coerceAtLeast(0L)
+            return StreamResolveResult(list, "inflight", waitMs)
+        }
+
+        try {
+            val resolved = extractAudioStreamsNow(src, id)
+            val doneAt = System.currentTimeMillis()
+            streamCache[cacheKey] = CachedStreams(doneAt, resolved)
+            pruneStreamCache(doneAt)
+            mine.complete(resolved)
+            val waitMs = ((System.nanoTime() - startedNs) / 1_000_000L).coerceAtLeast(0L)
+            return StreamResolveResult(resolved, "miss", waitMs)
+        } catch (t: Throwable) {
+            mine.completeExceptionally(t)
+            throw t
+        } finally {
+            streamInflight.remove(cacheKey, mine)
+        }
+    }
+
+    private fun awaitFuture(future: CompletableFuture<List<ResolvedStream>>): List<ResolvedStream> {
+        return try {
+            future.get()
+        } catch (e: ExecutionException) {
+            throw (e.cause ?: e)
+        }
+    }
+
+    private fun extractAudioStreamsNow(src: String, id: String): List<ResolvedStream> {
+        val now = System.currentTimeMillis()
         val service: StreamingService
         val watchUrl: String
         if (src == "soundcloud") {
@@ -294,16 +397,44 @@ object SonoraExtractor {
         }
 
         val info = StreamInfo.getInfo(service, watchUrl)
-        val best = pickBestAudio(info.audioStreams)
-            ?: throw IllegalStateException("No se encontró un flujo de audio reproducible.")
+        val ranked = rankAudioStreams(info.audioStreams).map { stream ->
+            ResolvedStream(
+                url = stream.content,
+                mimeType = stream.format?.mimeType ?: "audio/mp4",
+                expiresAtMs = now + STREAM_TTL_MS,
+                ext = stream.format?.suffix ?: "m4a",
+                bitrate = if (stream.averageBitrate > 0) stream.averageBitrate else 128
+            )
+        }
+        val muxedFallback = if (ranked.isEmpty()) {
+            info.videoStreams
+                .filter { it.isUrl && !it.content.isNullOrBlank() && it.deliveryMethod == DeliveryMethod.PROGRESSIVE_HTTP }
+                .map { stream ->
+                    ResolvedStream(
+                        url = stream.content,
+                        mimeType = stream.format?.mimeType ?: "video/mp4",
+                        expiresAtMs = now + STREAM_TTL_MS,
+                        ext = stream.format?.suffix ?: "mp4",
+                        bitrate = 128
+                    )
+                }
+        } else {
+            emptyList()
+        }
 
-        val streamUrl = best.content
-        val mime = best.format?.mimeType ?: "audio/mp4"
-        val ext = best.format?.suffix ?: "m4a"
-        val abr = if (best.averageBitrate > 0) best.averageBitrate else 128
-        val resolved = ResolvedStream(streamUrl, mime, now + STREAM_TTL_MS, ext, abr)
-        streamCache[cacheKey] = resolved
-        return resolved
+        val all = (ranked + muxedFallback).distinctBy { it.url }
+        if (all.isEmpty()) {
+            throw IllegalStateException("No se encontró un flujo de audio reproducible.")
+        }
+        return all
+    }
+
+    fun resolveAudioStreams(source: String, id: String, forceRefresh: Boolean = false): List<ResolvedStream> {
+        return resolveAudioStreamsWithMeta(source, id, forceRefresh).streams
+    }
+
+    fun resolveAudioStream(source: String, id: String, forceRefresh: Boolean = false): ResolvedStream {
+        return resolveAudioStreams(source, id, forceRefresh).first()
     }
 
     fun related(source: String, id: String, limit: Int): Pair<Boolean, List<TrackItem>> {
@@ -347,14 +478,14 @@ object SonoraExtractor {
         streamCache.remove("${source.lowercase()}:$id")
     }
 
-    private fun pickBestAudio(streams: List<AudioStream>): AudioStream? {
+    private fun rankAudioStreams(streams: List<AudioStream>): List<AudioStream> {
         val candidates = streams.filter { it.isUrl && !it.content.isNullOrBlank() }
-        if (candidates.isEmpty()) return null
+        if (candidates.isEmpty()) return emptyList()
 
         val progressive = candidates.filter { it.deliveryMethod == DeliveryMethod.PROGRESSIVE_HTTP }
         val pool = progressive.ifEmpty { candidates }
 
-        return pool.maxByOrNull { stream ->
+        return pool.sortedByDescending { stream ->
             var score = stream.averageBitrate.coerceAtLeast(0)
             score += when (stream.format) {
                 MediaFormat.M4A -> 400

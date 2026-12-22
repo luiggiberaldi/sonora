@@ -1,7 +1,7 @@
 // Sonora — capas superpuestas: reproductor (barra + pantalla completa), cola,
 // letras (LRCLIB), anadir a listas y ajustes (ecualizador, backend local, tema).
 
-import { ACCENTS, EQ_BANDS, EQ_PRESETS, defaultBackendBase } from "./config.js";
+import { ACCENTS, APP_VERSION, EQ_BANDS, EQ_PRESETS, defaultBackendBase } from "./config.js";
 import { clamp, escapeHtml, fmtTime } from "./utils.js";
 import { icon } from "./icons.js";
 import {
@@ -10,22 +10,34 @@ import {
   createPlaylist,
   exportBackupPayload,
   importBackupPayload,
+  isFavorite,
+  isOfflineSaved,
+  markTasteResetPending,
   resetAllData,
+  resetTasteOnly,
   saveSettings,
 } from "./store.js";
-import { downloadTracksBatch } from "./offline.js";
+import { clearAllOffline, downloadTracksBatch, formatBytes, totalOfflineBytes } from "./offline.js";
 import { navigateTo } from "./views.js";
 import {
+  addToQueue,
   applyEQ,
   currentTrack,
   cycleRepeat,
+  getRadioTune,
+  getSleepTimerState,
+  moveQueueItem,
   next as nextTrack,
+  playNext,
   prev as prevTrack,
+  removeFromQueue,
   seekTo,
+  setSleepTimer,
   setVolume,
   toggleMute,
   togglePlay,
   toggleShuffle,
+  tuneQueue,
 } from "./audio.js";
 import {
   apiErrorMessage,
@@ -146,6 +158,69 @@ function bindDialogs() {
       return;
     }
 
+    const tuneBtn = target.closest("[data-radio-tune]");
+    if (tuneBtn) {
+      const mode = tuneBtn.dataset.radioTune || "balanced";
+      syncRadioTunerUI(mode);
+      tuneQueue(mode).then((ok) => {
+        if (ok) {
+          const labels = { balanced: "Equilibrado", discover: "Descubrir más", artist: "Solo este artista" };
+          toast(`Cola afinada: ${labels[mode] || mode}`, "info", 2200);
+        }
+      });
+      return;
+    }
+
+    const sleepOpt = target.closest("[data-sleep-option]");
+    if (sleepOpt) {
+      const val = sleepOpt.dataset.sleepOption || "0";
+      const st = setSleepTimer(val === "end" ? "end" : Number(val));
+      closeDialog(dom.sleepTimerDialog);
+      if (!st.active) toast("Temporizador desactivado", "info", 2000);
+      else if (st.mode === "end") toast("Se pausará al terminar esta canción", "success", 2600);
+      else toast(`Temporizador activado: ${val} min`, "success", 2400);
+      return;
+    }
+
+    const sheetAct = target.closest("[data-sheet-action]");
+    if (sheetAct && menuTrack) {
+      const act = sheetAct.dataset.sheetAction;
+      const track = menuTrack;
+      closeDialog(dom.trackMenuDialog);
+      if (act === "play-next") {
+        playNext(track);
+        toast(`Sonará a continuación: «${track.title}»`, "success", 2400);
+      } else if (act === "add-to-queue") {
+        addToQueue(track);
+        toast(`Añadida a la cola: «${track.title}»`, "success", 2400);
+      }
+      return;
+    }
+
+    const qUpBtn = target.closest('[data-action="queue-move-up"]');
+    if (qUpBtn) {
+      const idx = Number(qUpBtn.dataset.queueIndex);
+      if (Number.isInteger(idx) && idx > 0) moveQueueItem(idx, idx - 1);
+      return;
+    }
+
+    const qDownBtn = target.closest('[data-action="queue-move-down"]');
+    if (qDownBtn) {
+      const idx = Number(qDownBtn.dataset.queueIndex);
+      if (Number.isInteger(idx) && idx < state.player.queue.length - 1) moveQueueItem(idx, idx + 1);
+      return;
+    }
+
+    const qRemoveBtn = target.closest('[data-action="queue-remove"]');
+    if (qRemoveBtn) {
+      const idx = Number(qRemoveBtn.dataset.queueIndex);
+      if (Number.isInteger(idx)) {
+        const removed = removeFromQueue(idx);
+        if (removed) toast(`Quitada de la cola: «${removed.title}»`, "info", 2000);
+      }
+      return;
+    }
+
     const lyricLine = target.closest("[data-lyric-time]");
     if (lyricLine) {
       seekTo(Number(lyricLine.dataset.lyricTime) || 0);
@@ -174,6 +249,16 @@ function bindDialogs() {
       return;
     }
 
+    if (target.closest("#uploadCookiesBtn")) {
+      el("uploadCookiesInput")?.click();
+      return;
+    }
+
+    if (target.closest("#clearCookiesBtn")) {
+      handleClearCookies();
+      return;
+    }
+
     if (target.closest("#shareQrBtn")) {
       handleShareQr();
       return;
@@ -195,6 +280,11 @@ function bindDialogs() {
 
     if (target.closest("#resetDataBtn")) {
       handleResetAll();
+      return;
+    }
+
+    if (target.closest("#resetTasteBtn")) {
+      handleResetTaste();
     }
   });
 
@@ -450,6 +540,11 @@ function updateCurrentTrackUI(track) {
   if (dom.pbArtist) dom.pbArtist.textContent = track ? track.artist : "Sonora";
 
   setArtwork(dom.npArt, track?.artworkLarge || track?.artwork || "", "");
+  if (dom.npBackdrop) {
+    const artUrl = track?.artworkLarge || track?.artwork || "";
+    dom.npBackdrop.style.backgroundImage = artUrl ? `url("${artUrl.replace(/"/g, '\\"')}")` : "";
+    dom.npBackdrop.classList.toggle("has-art", Boolean(artUrl));
+  }
   if (dom.npTitle) dom.npTitle.textContent = track?.title || "Nada en reproducción";
   if (dom.npArtist) {
     const parts = [];
@@ -561,7 +656,7 @@ function renderUpNextPanel() {
   }
 
   dom.npUpNextList.innerHTML = queue.length
-    ? `<div data-context="queue">${trackList(queue)}</div>`
+    ? `<div data-context="queue">${trackList(queue, { queueMode: true })}</div>`
     : emptyState({
         iconName: "radio",
         title: "Elige una canción",
@@ -589,7 +684,7 @@ function renderQueue() {
         : "";
   }
   dom.queueList.innerHTML = queue.length
-    ? `<div data-context="queue">${trackList(queue)}</div>`
+    ? `<div data-context="queue">${trackList(queue, { queueMode: true })}</div>`
     : emptyState({
         iconName: "queue",
         title: "La cola está vacía",
@@ -614,9 +709,257 @@ function openQueueDialog() {
   focusLater(dom.queueDialog?.querySelector("[data-close-dialog]"));
 }
 
+function bindQueueReorder() {
+  let drag = null;
+
+  const clearIndicators = (list) => {
+    list?.querySelectorAll(".is-drop-before, .is-drop-after").forEach((el) => {
+      el.classList.remove("is-drop-before", "is-drop-after");
+    });
+  };
+
+  const cleanup = () => {
+    if (!drag) return;
+    drag.row.classList.remove("is-dragging");
+    clearIndicators(drag.list);
+    try {
+      drag.handle.releasePointerCapture(drag.pointerId);
+    } catch {
+      /* noop */
+    }
+    drag = null;
+  };
+
+  document.addEventListener("pointerdown", (event) => {
+    const target = event.target instanceof Element ? event.target : null;
+    const handle = target?.closest("[data-queue-drag]");
+    if (!handle) return;
+    if (event.button && event.button !== 0) return;
+
+    const row = handle.closest(".track-row--queue");
+    const list = row?.closest(".track-list--queue");
+    if (!row || !list) return;
+    const fromIndex = Number(row.dataset.queueIndex);
+    if (!Number.isInteger(fromIndex)) return;
+
+    event.preventDefault();
+    try {
+      handle.setPointerCapture(event.pointerId);
+    } catch {
+      /* noop */
+    }
+    row.classList.add("is-dragging");
+    drag = {
+      pointerId: event.pointerId,
+      handle,
+      row,
+      list,
+      fromIndex,
+      targetIndex: fromIndex,
+    };
+  });
+
+  document.addEventListener("pointermove", (event) => {
+    if (!drag || event.pointerId !== drag.pointerId) return;
+    event.preventDefault();
+
+    const rows = [...drag.list.querySelectorAll(".track-row--queue")];
+    if (rows.length < 2) return;
+    clearIndicators(drag.list);
+
+    const y = event.clientY;
+    let targetIndex = rows.length - 1;
+    let markerRow = rows[rows.length - 1];
+    let markerClass = "is-drop-after";
+
+    for (let i = 0; i < rows.length; i += 1) {
+      const rect = rows[i].getBoundingClientRect();
+      const mid = rect.top + rect.height / 2;
+      if (y < mid) {
+        targetIndex = i;
+        markerRow = rows[i];
+        markerClass = "is-drop-before";
+        break;
+      }
+    }
+
+    // Ajuste del índice destino al insertar después del origen
+    let insertIndex = targetIndex;
+    if (markerClass === "is-drop-after") {
+      insertIndex = rows.length - 1;
+    } else if (drag.fromIndex < targetIndex) {
+      insertIndex = targetIndex - 1;
+    }
+
+    drag.targetIndex = insertIndex;
+    if (markerRow !== drag.row) {
+      markerRow.classList.add(markerClass);
+    }
+  });
+
+  document.addEventListener("pointerup", (event) => {
+    if (!drag || event.pointerId !== drag.pointerId) return;
+    const { fromIndex, targetIndex } = drag;
+    cleanup();
+    if (fromIndex !== targetIndex) {
+      moveQueueItem(fromIndex, targetIndex);
+    }
+  });
+
+  document.addEventListener("pointercancel", (event) => {
+    if (!drag || event.pointerId !== drag.pointerId) return;
+    cleanup();
+  });
+}
+
 export function toggleQueueDialog() {
   if (dom.queueDialog?.open) closeDialog(dom.queueDialog);
   else openQueueDialog();
+}
+
+/* ------------------------------ Menú contextual & Sleep Timer ------------------ */
+
+let menuTrack = null;
+
+export function openTrackMenu(track) {
+  if (!track || !dom.trackMenuDialog) return;
+  menuTrack = track;
+  setArtwork(dom.trackMenuArt, track.artwork || track.artworkLarge || "", "");
+  if (dom.trackMenuTitle) dom.trackMenuTitle.textContent = track.title || "Canción";
+  if (dom.trackMenuArtist) dom.trackMenuArtist.textContent = track.artist || "";
+
+  const uid = escapeHtml(track.uid);
+  const liked = isFavorite(track.uid);
+  const saved = isOfflineSaved(track.uid);
+  const extHtml = track.pageUrl
+    ? `<a class="sheet-item" href="${escapeHtml(track.pageUrl)}" target="_blank" rel="noopener noreferrer" data-close-dialog="trackMenuDialog">${icon("external")}<span>Abrir en YouTube</span></a>`
+    : "";
+
+  if (dom.trackMenuActions) {
+    dom.trackMenuActions.innerHTML = `
+      <button class="sheet-item" type="button" data-sheet-action="play-next">${icon("playNext")}<span>Reproducir a continuación</span></button>
+      <button class="sheet-item" type="button" data-sheet-action="add-to-queue">${icon("queue")}<span>Añadir a la cola</span></button>
+      <button class="sheet-item" type="button" data-action="start-radio" data-uid="${uid}" data-close-dialog="trackMenuDialog">${icon("radio")}<span>Iniciar radio</span></button>
+      <button class="sheet-item" type="button" data-action="offline-toggle" data-uid="${uid}" data-close-dialog="trackMenuDialog">${icon(saved ? "check" : "download")}<span>${saved ? "Quitar descarga sin conexión" : "Descargar sin conexión"}</span></button>
+      <button class="sheet-item" type="button" data-action="add-to-playlist" data-uid="${uid}" data-close-dialog="trackMenuDialog">${icon("playlistAdd")}<span>Añadir a una lista</span></button>
+      <button class="sheet-item" type="button" data-action="like" data-uid="${uid}" data-close-dialog="trackMenuDialog">${icon("heart")}<span>${liked ? "Quitar de favoritos" : "Añadir a favoritos"}</span></button>
+      ${extHtml}`;
+  }
+  openDialog(dom.trackMenuDialog);
+}
+
+export function openSleepTimerDialog() {
+  if (!dom.sleepTimerDialog) return;
+  syncSleepTimerUI();
+  openDialog(dom.sleepTimerDialog);
+}
+
+function syncSleepTimerUI(st = getSleepTimerState()) {
+  if (dom.npSleepBtn) {
+    dom.npSleepBtn.setAttribute("aria-pressed", String(st.active));
+    dom.npSleepBtn.classList.toggle("is-active", st.active);
+  }
+  let shortLabel = "";
+  let fullLabel = "Desactivado";
+  if (st.active) {
+    if (st.mode === "end") {
+      shortLabel = "Fin";
+      fullLabel = "Pausar al terminar la canción";
+    } else {
+      const m = Math.floor(st.remainingSec / 60);
+      const s = st.remainingSec % 60;
+      shortLabel = m > 0 ? `${m}m` : `${s}s`;
+      fullLabel = `Pausa en ${m}:${String(s).padStart(2, "0")}`;
+    }
+  }
+  if (dom.npSleepBadge) {
+    dom.npSleepBadge.textContent = shortLabel;
+    dom.npSleepBadge.hidden = !shortLabel;
+  }
+  if (dom.sleepTimerStatus) dom.sleepTimerStatus.textContent = fullLabel;
+  if (dom.sleepTimerOffBtn) dom.sleepTimerOffBtn.hidden = !st.active;
+}
+
+function syncRadioTunerUI(mode = getRadioTune()) {
+  document.querySelectorAll("[data-radio-tune]").forEach((btn) => {
+    btn.setAttribute("aria-pressed", String(btn.dataset.radioTune === mode));
+  });
+}
+
+function bindTouchGestures() {
+  // 1. Swipe izquierda/derecha en carátula Now Playing + swipe abajo para cerrar
+  const npArt = dom.npArt?.closest(".np-art-frame") || dom.npArt;
+  if (npArt) {
+    let sx = 0;
+    let sy = 0;
+    let tracking = false;
+    npArt.addEventListener("pointerdown", (e) => {
+      if (e.pointerType === "mouse" && e.button !== 0) return;
+      sx = e.clientX;
+      sy = e.clientY;
+      tracking = true;
+    });
+    npArt.addEventListener("pointerup", (e) => {
+      if (!tracking) return;
+      tracking = false;
+      const dx = e.clientX - sx;
+      const dy = e.clientY - sy;
+      if (Math.abs(dx) > 55 && Math.abs(dx) > Math.abs(dy) * 1.3) {
+        if (dx < 0) nextTrack({ auto: false });
+        else prevTrack();
+      } else if (dy > 75 && dy > Math.abs(dx) * 1.3) {
+        closeDialog(dom.nowPlaying);
+      }
+    });
+    npArt.addEventListener("pointercancel", () => {
+      tracking = false;
+    });
+  }
+
+  // 2. Swipe hacia abajo en la cabecera de Now Playing para cerrar
+  const npHead = dom.nowPlaying?.querySelector(".np-head");
+  if (npHead) {
+    let sy = 0;
+    let tracking = false;
+    npHead.addEventListener("pointerdown", (e) => {
+      sy = e.clientY;
+      tracking = true;
+    });
+    npHead.addEventListener("pointerup", (e) => {
+      if (!tracking) return;
+      tracking = false;
+      if (e.clientY - sy > 60) closeDialog(dom.nowPlaying);
+    });
+    npHead.addEventListener("pointercancel", () => {
+      tracking = false;
+    });
+  }
+
+  // 3. Swipe izquierda/derecha en el mini-reproductor móvil para saltar de pista
+  const pbTrack = dom.playerBar?.querySelector(".pb-track");
+  if (pbTrack) {
+    let sx = 0;
+    let sy = 0;
+    let tracking = false;
+    pbTrack.addEventListener("pointerdown", (e) => {
+      sx = e.clientX;
+      sy = e.clientY;
+      tracking = true;
+    });
+    pbTrack.addEventListener("pointerup", (e) => {
+      if (!tracking) return;
+      tracking = false;
+      const dx = e.clientX - sx;
+      const dy = e.clientY - sy;
+      if (Math.abs(dx) > 55 && Math.abs(dx) > Math.abs(dy) * 1.4) {
+        if (dx < 0) nextTrack({ auto: false });
+        else prevTrack();
+      }
+    });
+    pbTrack.addEventListener("pointercancel", () => {
+      tracking = false;
+    });
+  }
 }
 
 /* ------------------------------ Añadir a una lista ------------------------------ */
@@ -842,11 +1185,166 @@ function syncSettingsUI() {
 
 function openSettingsDialog() {
   syncSettingsUI();
+  refreshCookiesUI();
   const backendError = el("settingBackendError");
   if (backendError) backendError.hidden = true;
   openDialog(dom.settingsDialog);
   focusLater(dom.settingsDialog?.querySelector("[data-close-dialog]"));
   checkBackend();
+}
+
+function setCookiesDropdownValue(value) {
+  const wrap = el("cookiesBrowserDropdown");
+  const labelEl = el("cookiesBrowserLabel");
+  const menu = el("cookiesBrowserMenu");
+  const clean = String(value || "").trim().toLowerCase();
+  if (wrap) wrap.dataset.value = clean;
+  if (labelEl) {
+    labelEl.textContent = clean
+      ? `Desde navegador: ${clean.charAt(0).toUpperCase() + clean.slice(1)}`
+      : "Desde navegador: Ninguno";
+  }
+  menu?.querySelectorAll("[data-dropdown-value]").forEach((opt) => {
+    const selected = (opt.dataset.dropdownValue || "") === clean;
+    opt.classList.toggle("is-selected", selected);
+    opt.setAttribute("aria-selected", String(selected));
+  });
+}
+
+function closeCookiesDropdown() {
+  const btn = el("cookiesBrowserBtn");
+  const menu = el("cookiesBrowserMenu");
+  if (menu) menu.hidden = true;
+  if (btn) btn.setAttribute("aria-expanded", "false");
+}
+
+function renderCookiesStatus(info) {
+  const badge = el("settingCookiesStatus");
+  const detail = el("settingCookiesDetail");
+  const clearBtn = el("clearCookiesBtn");
+  if (!badge) return;
+
+  if (!info || !info.ok) {
+    badge.textContent = "Sin conexión";
+    badge.dataset.state = "warn";
+    if (detail) detail.textContent = "Arranca el backend local para gestionar las cookies.";
+    if (clearBtn) clearBtn.hidden = true;
+    setCookiesDropdownValue("");
+    return;
+  }
+
+  setCookiesDropdownValue(info.mode === "browser" ? (info.browser || "") : "");
+
+  if (info.mode === "file") {
+    badge.textContent = "Conectado · cookies.txt";
+    badge.classList.add("is-on");
+    if (detail) {
+      const n = Number(info.cookie_count) || 0;
+      detail.textContent = n > 0
+        ? `Usando cookies.txt (${n} cookies guardadas en este PC).`
+        : "Usando cookies.txt guardado en este PC.";
+    }
+    if (clearBtn) clearBtn.hidden = false;
+  } else if (info.mode === "browser" && info.browser) {
+    const label = info.browser.charAt(0).toUpperCase() + info.browser.slice(1);
+    badge.textContent = `Conectado · ${label}`;
+    badge.classList.add("is-on");
+    if (detail) detail.textContent = `yt-dlp leerá tu sesión de YouTube directamente desde ${label}.`;
+    if (clearBtn) clearBtn.hidden = false;
+  } else {
+    badge.textContent = "Sin cookies";
+    badge.classList.remove("is-on");
+    if (detail) detail.textContent = "Modo anónimo. Si YouTube bloquea canciones, sube cookies.txt o elige Firefox.";
+    if (clearBtn) clearBtn.hidden = true;
+  }
+}
+
+function isAndroidRuntime() {
+  return Boolean(window.SonoraAndroid) || /-android$/i.test(String(state.backend?.info?.version || ""));
+}
+
+async function refreshCookiesUI() {
+  const section = el("settingsCookiesSection");
+  const dataHelp = el("settingDataHelp");
+  if (isAndroidRuntime()) {
+    if (section) section.hidden = true;
+    if (dataHelp) {
+      dataHelp.textContent =
+        "Tu algoritmo, favoritos, listas y descargas se guardan en este dispositivo. Puedes pasarlos a otro dispositivo por código QR en tu misma Wi-Fi.";
+    }
+    return;
+  }
+  try {
+    const res = await fetch(`${getBackendBase()}/api/cookies/status`, { cache: "no-store" });
+    if (res.status === 404) {
+      if (section) section.hidden = true;
+      return;
+    }
+    if (!res.ok) throw new Error();
+    if (section) section.hidden = false;
+    const data = await res.json();
+    renderCookiesStatus(data);
+  } catch {
+    renderCookiesStatus(null);
+  }
+}
+
+async function handleUploadCookiesFile(file) {
+  try {
+    const content = await file.text();
+    const res = await fetch(`${getBackendBase()}/api/cookies/upload`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ content }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      toast(data.detail || "No se pudo guardar cookies.txt.", "error", 4000);
+      return;
+    }
+    renderCookiesStatus(data);
+    checkBackend({ force: true });
+    toast(`Sesión de YouTube conectada (${data.cookie_count || 0} cookies).`, "success", 3600);
+  } catch {
+    toast("No se pudo conectar con el backend local.", "error", 3600);
+  }
+}
+
+async function handleCookiesBrowserChange(browser) {
+  try {
+    const res = await fetch(`${getBackendBase()}/api/cookies/browser`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ browser }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      refreshCookiesUI();
+      toast(data.detail || "No se pudo configurar el navegador.", "error", 5200);
+      return;
+    }
+    renderCookiesStatus(data);
+    checkBackend({ force: true });
+    toast(
+      browser ? `Cookies conectadas desde ${browser}. Ya puedes dar play.` : "Lectura de navegador desactivada.",
+      "success",
+      3200
+    );
+  } catch {
+    toast("No se pudo conectar con el backend local.", "error", 3600);
+  }
+}
+
+async function handleClearCookies() {
+  try {
+    const res = await fetch(`${getBackendBase()}/api/cookies/clear`, { method: "POST" });
+    const data = await res.json().catch(() => ({}));
+    renderCookiesStatus(res.ok ? data : null);
+    checkBackend({ force: true });
+    toast("Cookies de YouTube desconectadas.", "info", 2600);
+  } catch {
+    toast("No se pudo conectar con el backend local.", "error", 3200);
+  }
 }
 
 async function applyBackendFromSettings() {
@@ -931,6 +1429,44 @@ function handleExportBackup() {
   );
 }
 
+function askImportDownload(count) {
+  const dialog = el("importDownloadDialog");
+  const textEl = el("importDownloadText");
+  const confirmBtn = el("importDownloadConfirmBtn");
+  const cancelBtn = el("importDownloadCancelBtn");
+  if (!(dialog instanceof HTMLDialogElement) || !confirmBtn || !cancelBtn) {
+    return Promise.resolve(false);
+  }
+  const label = count === 1 ? "1 canción" : `${count} canciones`;
+  const approxMb = Math.max(4, Math.round(count * 3.8));
+  if (textEl) {
+    textEl.textContent = `Este respaldo incluye ${label} para escuchar sin conexión (~${approxMb} MB aprox.). ¿Quieres descargarlas ahora en este dispositivo?`;
+  }
+  confirmBtn.innerHTML = `${icon("download")} Descargar ${label}`;
+
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (choice) => {
+      if (settled) return;
+      settled = true;
+      confirmBtn.removeEventListener("click", onConfirm);
+      cancelBtn.removeEventListener("click", onCancel);
+      dialog.removeEventListener("close", onClose);
+      closeDialog(dialog);
+      resolve(choice);
+    };
+    const onConfirm = () => finish(true);
+    const onCancel = () => finish(false);
+    const onClose = () => finish(false);
+
+    confirmBtn.addEventListener("click", onConfirm, { once: true });
+    cancelBtn.addEventListener("click", onCancel, { once: true });
+    dialog.addEventListener("close", onClose, { once: true });
+    openDialog(dialog);
+    focusLater(cancelBtn);
+  });
+}
+
 export async function applyImportedBackup(raw) {
   const result = importBackupPayload(raw);
   if (!result.ok) {
@@ -947,24 +1483,26 @@ export async function applyImportedBackup(raw) {
 
   const missing = result.missingOfflineTracks || [];
   if (missing.length > 0) {
-    const label = missing.length === 1 ? "1 canción descargada" : `${missing.length} canciones descargadas`;
-    const wantsDownload = window.confirm(
-      `Este respaldo incluye ${label} sin conexión.\n\n¿Quieres descargarlas ahora en este dispositivo para escucharlas sin internet?`
-    );
+    closeDialog(dom.settingsDialog);
+    const wantsDownload = await askImportDownload(missing.length);
     if (wantsDownload) {
-      closeDialog(dom.settingsDialog);
-      navigateTo("playlists");
+      navigateTo("library");
       toast(`Descargando ${missing.length} ${missing.length === 1 ? "canción" : "canciones"} sin conexión…`, "info", 3200);
-      const summary = await downloadTracksBatch(missing, { concurrency: 2 });
+      const summary = await downloadTracksBatch(missing, { concurrency: 1, delayMs: 1500 });
       if (summary.downloaded > 0) {
-        const errNote = summary.failed > 0 ? ` (${summary.failed} fallaron)` : "";
+        const parts = [];
+        if (summary.cancelled > 0) parts.push(`${summary.cancelled} canceladas`);
+        if (summary.failed > 0) parts.push(`${summary.failed} fallaron`);
+        const extraNote = parts.length ? ` (${parts.join(", ")})` : "";
         toast(
-          `Listo: ${summary.downloaded} ${summary.downloaded === 1 ? "canción guardada" : "canciones guardadas"} sin conexión${errNote}`,
+          `Listo: ${summary.downloaded} ${summary.downloaded === 1 ? "canción guardada" : "canciones guardadas"} sin conexión${extraNote}`,
           "success",
           4200
         );
       } else if (summary.failed > 0) {
         toast("No se pudieron descargar las canciones. Comprueba la conexión o el backend local.", "error", 4000);
+      } else if (summary.cancelled > 0) {
+        toast("Descarga cancelada.", "info", 2600);
       }
     }
   }
@@ -1002,14 +1540,73 @@ async function handleShareQr() {
   }
 }
 
-function handleResetAll() {
+async function handleResetAll() {
+  const dlCount = state.offline.size;
+  const dlSize = dlCount > 0 ? formatBytes(totalOfflineBytes()) : "";
   const ok = window.confirm(
-    "¿Borrar todos tus datos de Sonora? Se eliminarán favoritos, listas, historial y ajustes. Esta acción no se puede deshacer."
+    `¿Restablecer los datos de la app (favoritos, listas, historial, búsquedas recientes y ajustes)?\n\nTu algoritmo de gustos NO se borrará.${
+      dlCount > 0
+        ? `\nTu música descargada (${dlCount} ${dlCount === 1 ? "canción" : "canciones"} · ${dlSize}) se conservará salvo que elijas borrarla en el paso siguiente.`
+        : ""
+    }`
   );
   if (!ok) return;
-  resetAllData();
+  let keepOffline = true;
+  if (dlCount > 0) {
+    const deleteDownloads = window.confirm(
+      `¿Quieres borrar también las ${dlCount} ${dlCount === 1 ? "canción descargada" : "canciones descargadas"} sin conexión (${dlSize})?\n\nPulsa Aceptar para borrarlas o Cancelar para conservar tu música descargada.`
+    );
+    keepOffline = !deleteDownloads;
+  }
+  if (!keepOffline) {
+    await clearAllOffline();
+  }
+  resetAllData({ keepTaste: true, keepOffline });
   syncSettingsUI();
-  toast("Datos borrados. Sonora vuelve a estar como nueva.", "success");
+  toast(
+    keepOffline && dlCount > 0
+      ? "Datos restablecidos. Se conservaron tu algoritmo y tu música descargada."
+      : "Datos de la app borrados. Tu algoritmo se ha conservado.",
+    "success",
+    3600
+  );
+}
+
+async function handleResetTaste() {
+  const onAndroid = isAndroidRuntime();
+  const ok = window.confirm(
+    onAndroid
+      ? "¿Eliminar definitivamente tu algoritmo de gustos?\n\nSe borrará de este dispositivo. Esta acción no se puede deshacer."
+      : "¿Eliminar definitivamente tu algoritmo de gustos?\n\nSe borrará tanto de este navegador como del respaldo guardado en este PC. Esta acción no se puede deshacer."
+  );
+  if (!ok) return;
+  resetTasteOnly();
+  if (onAndroid) {
+    markTasteResetPending(false);
+    syncSettingsUI();
+    toast("Algoritmo eliminado de este dispositivo.", "info", 3200);
+    return;
+  }
+  let serverCleared = false;
+  try {
+    const res = await fetch(`${getBackendBase()}/api/taste/reset`, { method: "POST" });
+    if (res.ok) {
+      markTasteResetPending(false);
+      serverCleared = true;
+    }
+  } catch {
+    serverCleared = false;
+  }
+  syncSettingsUI();
+  if (serverCleared) {
+    toast("Algoritmo eliminado de este navegador y de este PC.", "info", 3200);
+  } else {
+    toast(
+      "Algoritmo borrado en este navegador. La copia en el PC se eliminará al reconectar el servidor.",
+      "info",
+      4600
+    );
+  }
 }
 
 /* ------------------------------------ Letras ----------------------------------- */
@@ -1256,11 +1853,32 @@ export function initOverlays() {
     eqPanel: el("eqPanel"),
     eqPresets: el("eqPresets"),
     eqBands: el("eqBands"),
+    playerBar: el("playerBar"),
+    npBackdrop: el("npBackdrop"),
+    npSleepBtn: el("npSleepBtn"),
+    npSleepBadge: el("npSleepBadge"),
+    trackMenuDialog: el("trackMenuDialog"),
+    trackMenuArt: el("trackMenuArt"),
+    trackMenuTitle: el("trackMenuTitle"),
+    trackMenuArtist: el("trackMenuArtist"),
+    trackMenuActions: el("trackMenuActions"),
+    sleepTimerDialog: el("sleepTimerDialog"),
+    sleepTimerStatus: el("sleepTimerStatus"),
+    sleepTimerOffBtn: el("sleepTimerOffBtn"),
+  });
+
+  // Unifica la versión mostrada en toda la interfaz (PWA y APK)
+  document.querySelectorAll("[data-app-version]").forEach((node) => {
+    node.textContent = `v${APP_VERSION}`;
   });
 
   buildSettingsControls();
   bindDialogs();
   bindPlayerControls();
+  bindQueueReorder();
+  bindTouchGestures();
+  syncSleepTimerUI();
+  syncRadioTunerUI();
 
   const importInput = el("importBackupInput");
   if (importInput) {
@@ -1270,7 +1888,59 @@ export function initOverlays() {
       if (file) handleImportBackupFile(file);
     });
   }
+  const cookiesInput = el("uploadCookiesInput");
+  if (cookiesInput) {
+    cookiesInput.addEventListener("change", () => {
+      const file = cookiesInput.files?.[0];
+      cookiesInput.value = "";
+      if (file) handleUploadCookiesFile(file);
+    });
+  }
+  const cookiesBtn = el("cookiesBrowserBtn");
+  const cookiesMenu = el("cookiesBrowserMenu");
+  const cookiesWrap = el("cookiesBrowserDropdown");
+  if (cookiesBtn && cookiesMenu) {
+    cookiesBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const willOpen = cookiesMenu.hidden;
+      cookiesMenu.hidden = !willOpen;
+      cookiesBtn.setAttribute("aria-expanded", String(willOpen));
+    });
+    cookiesMenu.addEventListener("click", (e) => {
+      const opt = e.target instanceof Element ? e.target.closest("[data-dropdown-value]") : null;
+      if (!opt) return;
+      const val = opt.dataset.dropdownValue || "";
+      setCookiesDropdownValue(val);
+      closeCookiesDropdown();
+      handleCookiesBrowserChange(val);
+    });
+    document.addEventListener("click", (e) => {
+      if (!cookiesMenu.hidden && cookiesWrap && !(e.target instanceof Node && cookiesWrap.contains(e.target))) {
+        closeCookiesDropdown();
+      }
+    });
+    document.addEventListener(
+      "keydown",
+      (e) => {
+        if (e.key === "Escape" && !cookiesMenu.hidden) {
+          e.preventDefault();
+          e.stopPropagation();
+          closeCookiesDropdown();
+          cookiesBtn.focus();
+        }
+      },
+      true
+    );
+    dom.settingsDialog?.addEventListener("cancel", (e) => {
+      if (!cookiesMenu.hidden) {
+        e.preventDefault();
+        closeCookiesDropdown();
+        cookiesBtn.focus();
+      }
+    });
+  }
   dom.settingsDialog?.addEventListener("close", () => {
+    closeCookiesDropdown();
     const panel = el("qrSharePanel");
     if (panel) panel.hidden = true;
   });
@@ -1305,6 +1975,10 @@ export function initOverlays() {
   on("queuechange", () => {
     if (dom.queueDialog?.open) renderQueue();
     if (dom.nowPlaying?.open && activeNpTab === "upnext") renderUpNextPanel();
+  });
+
+  on("sleeptimer", (st) => {
+    syncSleepTimerUI(st);
   });
 
   on("settingschange", () => {

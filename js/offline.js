@@ -56,6 +56,58 @@ export function totalOfflineBytes() {
   return sum;
 }
 
+let offlineResetEpoch = 0;
+
+function isRejectedNonAudioMime(mime) {
+  const m = String(mime || "").toLowerCase();
+  if (!m) return false;
+  return (
+    m.startsWith("text/") ||
+    m.includes("json") ||
+    m.includes("html") ||
+    m.includes("xml") ||
+    m.startsWith("image/")
+  );
+}
+
+async function hasValidAudioSignature(blob) {
+  try {
+    const head = new Uint8Array(await blob.slice(0, 16).arrayBuffer());
+    if (head.length < 4) return false;
+    // WebM / Matroska (EBML: 1A 45 DF A3)
+    if (head[0] === 0x1a && head[1] === 0x45 && head[2] === 0xdf && head[3] === 0xa3) return true;
+    // Ogg ("OggS")
+    if (head[0] === 0x4f && head[1] === 0x67 && head[2] === 0x67 && head[3] === 0x53) return true;
+    // MP4 / M4A ("ftyp" at offset 4)
+    if (head.length >= 8 && head[4] === 0x66 && head[5] === 0x74 && head[6] === 0x79 && head[7] === 0x70) return true;
+    // MP3 ("ID3" or frame sync FF FB / FF F3 / FF F2 / FF E3)
+    if (head[0] === 0x49 && head[1] === 0x44 && head[2] === 0x33) return true;
+    if (head[0] === 0xff && (head[1] & 0xe0) === 0xe0) return true;
+    // FLAC ("fLaC")
+    if (head[0] === 0x66 && head[1] === 0x4c && head[2] === 0x61 && head[3] === 0x43) return true;
+    // WAV ("RIFF")
+    if (head[0] === 0x52 && head[1] === 0x49 && head[2] === 0x46 && head[3] === 0x46) return true;
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+function extractAudioInfoFromHeaders(headers, mime) {
+  if (!headers) return null;
+  const codec = String(headers.get("x-sonora-codec") || "").trim().toUpperCase();
+  const abrRaw = Number(headers.get("x-sonora-bitrate"));
+  const asrRaw = Number(headers.get("x-sonora-samplerate"));
+  const loudRaw = headers.get("x-sonora-loudness");
+  const abr = Number.isFinite(abrRaw) && abrRaw > 0 ? Math.round(abrRaw) : 0;
+  const asr = Number.isFinite(asrRaw) && asrRaw > 0 ? Math.round(asrRaw) : 0;
+  const loudnessNum = loudRaw !== null && loudRaw !== "" ? Number(loudRaw) : NaN;
+  const loudnessDb = Number.isFinite(loudnessNum) ? loudnessNum : null;
+  if (!codec && abr <= 0) return null;
+  const ext = mime.includes("webm") ? "webm" : mime.includes("mp4") ? "m4a" : mime.includes("mpeg") ? "mp3" : "";
+  return { codec, abr, asr, ext, loudnessDb };
+}
+
 export async function downloadTrackOffline(track) {
   if (!track?.uid) return { ok: false, reason: "invalid" };
   if (!isOfflineSupported()) {
@@ -71,6 +123,7 @@ export async function downloadTrackOffline(track) {
   const url = streamUrlFor(track);
   if (!url) return { ok: false, reason: "no_url", message: "No se encontró el enlace de audio." };
 
+  const myEpoch = offlineResetEpoch;
   const controller = new AbortController();
   const job = {
     uid: track.uid,
@@ -96,7 +149,11 @@ export async function downloadTrackOffline(track) {
     }
 
     const contentLength = Number(response.headers.get("content-length")) || 0;
-    const headerMime = (response.headers.get("content-type") || "").split(";")[0].trim();
+    const headerMime = (response.headers.get("content-type") || "").split(";")[0].trim().toLowerCase();
+    if (isRejectedNonAudioMime(headerMime)) {
+      throw new Error("El servidor devolvió un formato que no es audio.");
+    }
+    const savedAudioInfo = extractAudioInfoFromHeaders(response.headers, headerMime);
     job.totalBytes = contentLength > 0 ? contentLength : 0;
     job.phase = "downloading";
     emit("offlineprogress", { uid: track.uid });
@@ -157,8 +214,17 @@ export async function downloadTrackOffline(track) {
     if (!blob || blob.size < 1024) {
       throw new Error("El archivo de audio llegó vacío o incompleto.");
     }
+    if (job.totalBytes > 0 && blob.size < job.totalBytes) {
+      throw new Error("La descarga de audio llegó incompleta (archivo truncado).");
+    }
     const mime =
       (blob.type && blob.type !== "application/octet-stream" ? blob.type : headerMime) || "audio/mp4";
+    if (isRejectedNonAudioMime(mime) || !(await hasValidAudioSignature(blob))) {
+      throw new Error("El archivo descargado no contiene audio válido.");
+    }
+    if (myEpoch !== offlineResetEpoch || controller.signal.aborted) {
+      return { ok: false, reason: "cancelled", message: "Descarga cancelada." };
+    }
     const cache = await caches.open(OFFLINE_CACHE_NAME);
     const cacheResponse = new Response(blob, {
       status: 200,
@@ -168,12 +234,17 @@ export async function downloadTrackOffline(track) {
       },
     });
     await cache.put(cacheUrlFor(track.uid), cacheResponse);
+    if (myEpoch !== offlineResetEpoch || controller.signal.aborted) {
+      await cache.delete(cacheUrlFor(track.uid)).catch(() => {});
+      return { ok: false, reason: "cancelled", message: "Descarga cancelada." };
+    }
 
     state.offline.set(track.uid, {
       ...track,
       savedAt: Date.now(),
       sizeBytes: blob.size,
       mime,
+      ...(savedAudioInfo ? { audioInfo: savedAudioInfo } : {}),
     });
     saveOfflineMeta();
     return { ok: true, sizeBytes: blob.size };
@@ -208,6 +279,7 @@ export async function removeOfflineTrack(uid) {
 }
 
 export async function clearAllOffline() {
+  offlineResetEpoch += 1;
   for (const job of activeDownloads.values()) {
     try {
       job.controller.abort();
@@ -230,24 +302,31 @@ export async function clearAllOffline() {
   emit("offlinechange", { cleared: true });
 }
 
-export async function downloadTracksBatch(tracks, { concurrency = 2 } = {}) {
+export async function downloadTracksBatch(tracks, { concurrency = 1, delayMs = 1500 } = {}) {
   const queue = (Array.isArray(tracks) ? tracks : []).filter((t) => t?.uid && !isOfflineSaved(t.uid) && !isOfflineBusy(t.uid));
-  if (!queue.length) return { downloaded: 0, failed: 0 };
+  if (!queue.length) return { downloaded: 0, cancelled: 0, failed: 0 };
+  const myEpoch = offlineResetEpoch;
   let downloaded = 0;
+  let cancelled = 0;
   let failed = 0;
   let cursor = 0;
   const worker = async () => {
     while (cursor < queue.length) {
+      if (myEpoch !== offlineResetEpoch) break;
       const idx = cursor;
       cursor += 1;
       const res = await downloadTrackOffline(queue[idx]);
       if (res.ok) downloaded += 1;
-      else if (res.reason !== "aborted" && res.reason !== "busy") failed += 1;
+      else if (res.reason === "cancelled" || res.reason === "aborted") cancelled += 1;
+      else if (res.reason !== "busy") failed += 1;
+      if (delayMs > 0 && cursor < queue.length && myEpoch === offlineResetEpoch) {
+        await new Promise((resolve) => setTimeout(resolve, delayMs));
+      }
     }
   };
   const workers = Array.from({ length: Math.min(concurrency, queue.length) }, () => worker());
   await Promise.all(workers);
-  return { downloaded, failed };
+  return { downloaded, cancelled, failed };
 }
 
 /**

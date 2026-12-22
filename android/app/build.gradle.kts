@@ -1,7 +1,26 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
 }
+
+val keystorePropsFile = rootProject.file("keystore.properties")
+val keystoreProps = Properties().apply {
+    if (keystorePropsFile.exists()) {
+        keystorePropsFile.inputStream().use { load(it) }
+    }
+}
+
+fun signingProp(propKey: String, envKey: String): String {
+    return (System.getenv(envKey)?.takeIf { it.isNotBlank() }
+        ?: keystoreProps.getProperty(propKey)?.takeIf { it.isNotBlank() }
+        ?: "")
+}
+
+val resolvedKeystorePath = signingProp("storeFile", "ANDROID_KEYSTORE_PATH")
+val resolvedKeystoreFile = if (resolvedKeystorePath.isNotBlank()) rootProject.file(resolvedKeystorePath) else null
+val hasReleaseKeystore = resolvedKeystoreFile != null && resolvedKeystoreFile.exists()
 
 android {
     namespace = "app.sonora.android"
@@ -11,8 +30,8 @@ android {
         applicationId = "app.sonora.android"
         minSdk = 24
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.4.1"
+        versionCode = 5
+        versionName = "1.0.4"
     }
 
     buildFeatures {
@@ -21,20 +40,18 @@ android {
 
     signingConfigs {
         create("release") {
-            val keystorePath = System.getenv("ANDROID_KEYSTORE_PATH")
-            if (!keystorePath.isNullOrBlank() && file(keystorePath).exists()) {
-                storeFile = file(keystorePath)
-                storePassword = System.getenv("ANDROID_KEYSTORE_PASSWORD") ?: ""
-                keyAlias = System.getenv("ANDROID_KEY_ALIAS") ?: ""
-                keyPassword = System.getenv("ANDROID_KEY_PASSWORD") ?: ""
+            if (hasReleaseKeystore) {
+                storeFile = resolvedKeystoreFile
+                storePassword = signingProp("storePassword", "ANDROID_KEYSTORE_PASSWORD")
+                keyAlias = signingProp("keyAlias", "ANDROID_KEY_ALIAS")
+                keyPassword = signingProp("keyPassword", "ANDROID_KEY_PASSWORD")
             }
         }
     }
 
     buildTypes {
         release {
-            val keystorePath = System.getenv("ANDROID_KEYSTORE_PATH")
-            signingConfig = if (!keystorePath.isNullOrBlank() && file(keystorePath).exists()) {
+            signingConfig = if (hasReleaseKeystore) {
                 signingConfigs.getByName("release")
             } else {
                 signingConfigs.getByName("debug")
@@ -96,8 +113,10 @@ dependencies {
 
     implementation("androidx.core:core-ktx:1.15.0")
     implementation("androidx.appcompat:appcompat:1.7.0")
+    implementation("androidx.media:media:1.7.0")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("org.nanohttpd:nanohttpd:2.3.1")
     implementation("com.github.teamnewpipe:NewPipeExtractor:v0.27.1")
     testImplementation("junit:junit:4.13.2")
+    testImplementation("org.json:json:20240303")
 }

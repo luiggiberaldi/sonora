@@ -1,29 +1,26 @@
-// Sonora — vistas: Descubrir (YouTube), Buscar, Favoritos y Mis listas.
+// Sonora — vistas: Principal (estilo YouTube Music), Buscar, Biblioteca, Favoritos y Mis listas.
 
 import {
-  SEARCH_SOURCES,
+  HOME_MOODS,
   SEARCH_SUGGESTIONS,
   VIEWS,
   VIEW_TITLES,
-  YOUTUBE_GENRES,
-  YOUTUBE_TIMES,
 } from "./config.js";
 import { debounce, escapeHtml, fmtCount, fmtTime, timeAgo } from "./utils.js";
 import { icon } from "./icons.js";
 import {
   state,
+  addRecentSearch,
   clearHistory,
   createPlaylist,
   deletePlaylist,
   favoriteTracks,
   getPlaylist,
   getTrackPlays,
-  hasStrongTaste,
   offlineTracks,
   readViewCache,
-  recordGenrePick,
   removeFromPlaylist,
-  saveSettings,
+  removeRecentSearch,
   toggleFavorite,
   writeViewCache,
 } from "./store.js";
@@ -47,9 +44,9 @@ import {
   errorState,
   likeButton,
   notice,
-  skeletonCards,
+  offlineButton,
+  playStateIcons,
   skeletonRows,
-  sourcePill,
   toast,
   trackCard,
   trackList,
@@ -57,170 +54,208 @@ import {
 } from "./ui.js";
 import { emit, on } from "./bus.js";
 import { playList, playShuffled } from "./audio.js";
-import { buildForYou, hasTasteData } from "./recommender.js";
+import { buildForYou, buildMoodMix, hasTasteData } from "./recommender.js";
 
 const dom = {};
 
-/* ---------------------------------- Descubrir --------------------------------- */
+/* --------------------------- Principal (estilo YouTube Music) --------------------------- */
 
 let discoverAbort = null;
+let moodAbort = null;
 
-function orderedDiscoverGenres() {
-  const mode = state.settings.discoverMode || "personalized";
-  if (mode !== "personalized") return YOUTUBE_GENRES;
-  const genreStats = state.taste.genres || {};
-  const allChip = YOUTUBE_GENRES.find((g) => !g.value);
-  const rest = YOUTUBE_GENRES.filter((g) => g.value);
-  const scoreFor = (g) => {
-    const byVal = genreStats[g.value]?.plays || 0;
-    const byLabel = genreStats[g.label]?.plays || 0;
-    return byVal + byLabel;
-  };
-  const preferred = rest.filter((g) => scoreFor(g) > 0).sort((a, b) => scoreFor(b) - scoreFor(a));
-  const others = rest.filter((g) => scoreFor(g) === 0);
-  return [...(allChip ? [allChip] : []), ...preferred, ...others];
-}
-
-function renderDiscoverControls() {
-  dom.timeSeg.innerHTML = YOUTUBE_TIMES.map(
-    (t) => `<button class="seg-btn" type="button" data-audius-time="${t.value}" aria-pressed="${state.discover.time === t.value}">${t.label}</button>`
+function renderHomeMoods() {
+  if (!dom.homeMoods) return;
+  const active = state.home.mood || "";
+  dom.homeMoods.innerHTML = HOME_MOODS.map(
+    (m) =>
+      `<button class="mood-chip" type="button" data-home-mood="${escapeHtml(m.id)}" aria-pressed="${active === m.id}">${escapeHtml(m.label)}</button>`
   ).join("");
-  dom.audiusGenres.innerHTML = orderedDiscoverGenres()
-    .map(
-      (g) =>
-        `<button class="chip" type="button" data-audius-genre="${escapeHtml(g.value)}" aria-pressed="${state.discover.genre === g.value}">${escapeHtml(g.label)}</button>`
-    )
-    .join("");
-  updateDiscoverModeControls();
 }
 
-function updateDiscoverModeControls() {
-  const mode = state.settings.discoverMode || "personalized";
-  dom.discoverModeSeg?.querySelectorAll("[data-discover-mode]").forEach((btn) => {
-    btn.setAttribute("aria-pressed", String(btn.dataset.discoverMode === mode));
-  });
-}
-
-function shouldUsePersonalHero() {
-  return (
-    (state.settings.discoverMode || "personalized") === "personalized" &&
-    !state.discover.genre &&
-    hasStrongTaste() &&
-    state.forYou.tracks.length > 0
-  );
-}
-
-function updateDiscoverControls() {
-  dom.timeSeg?.querySelectorAll("[data-audius-time]").forEach((btn) => {
-    btn.setAttribute("aria-pressed", String(btn.dataset.audiusTime === state.discover.time));
-  });
-  dom.audiusGenres?.querySelectorAll("[data-audius-genre]").forEach((btn) => {
-    btn.setAttribute("aria-pressed", String(btn.dataset.audiusGenre === state.discover.genre));
-  });
-}
-
-function featureCard(track, { isPersonal = false } = {}) {
+function ytmPickRow(track) {
   const uid = escapeHtml(track.uid);
   const title = escapeHtml(track.title);
-  const sourceLabel = SOURCE_LABEL[track.source] || "la fuente";
-  const tags = [];
-  if (track.genre) tags.push(`<span class="meta-chip">${escapeHtml(track.genre)}</span>`);
-  if (track.mood) tags.push(`<span class="meta-chip">${escapeHtml(track.mood)}</span>`);
-  if (track.playCount) tags.push(`<span class="meta-chip">${escapeHtml(fmtCount(track.playCount))} reproducciones</span>`);
-  const link = track.pageUrl
-    ? `<a class="text-link" href="${escapeHtml(track.pageUrl)}" target="_blank" rel="noopener noreferrer">Ver en ${sourceLabel} ${icon("external")}</a>`
-    : "";
-  const eyebrow = isPersonal
-    ? escapeHtml(state.forYou.basedOn || "Elegido para ti")
-    : "Destacado · Nº 1 en tendencia";
+  const artist = escapeHtml(track.artist);
+  const metaParts = [artist];
+  if (track.playCount > 0) metaParts.push(`${fmtCount(track.playCount)} vistas`);
+  else if (track.duration > 0) metaParts.push(fmtTime(track.duration));
   return `
-  <article class="feature-card" data-feature-uid="${uid}">
-    <div class="feature-art-wrap">
-      ${artBox(track.artworkLarge || track.artwork, "feature-art", "")}
-      <button class="feature-play" type="button" data-action="play" data-uid="${uid}" aria-label="Reproducir ${title}" aria-pressed="false">
-        <span class="ic-play">${icon("play")}</span><span class="ic-pause">${icon("pause")}</span>
-      </button>
-      ${sourcePill(track.source)}
-    </div>
-    <div class="feature-info">
-      <p class="eyebrow">${eyebrow}</p>
-      <h2 class="feature-title" title="${title}">${title}</h2>
-      <p class="feature-artist">${escapeHtml(track.artist)}</p>
-      <div class="feature-tags">${tags.join("")}</div>
-      <div class="feature-actions">
-        ${likeButton(track, "like-btn--lg")}
-        ${link}
-      </div>
-    </div>
-  </article>`;
-}
-
-function featureSkeleton() {
-  return `
-  <div class="feature-card feature-card--skeleton" aria-hidden="true">
-    <div class="skeleton feature-art-skeleton"></div>
-    <div class="feature-info">
-      <div class="skeleton skeleton-line skeleton-line--eyebrow"></div>
-      <div class="skeleton skeleton-line skeleton-line--title-lg"></div>
-      <div class="skeleton skeleton-line skeleton-line--sub"></div>
-      <div class="skeleton skeleton-line skeleton-line--sub skeleton-line--short"></div>
+  <div class="ytm-pick-row" data-row-uid="${uid}">
+    <button class="row-art ytm-pick-art art-box${track.artwork ? "" : " no-art"}" type="button" data-action="play" data-uid="${uid}" aria-label="Reproducir ${title}" aria-pressed="false">
+      ${track.artwork ? `<img src="${escapeHtml(track.artwork)}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer">` : ""}
+      <span class="row-art-overlay">${playStateIcons()}</span>
+    </button>
+    <button class="ytm-pick-text" type="button" data-action="play" data-uid="${uid}">
+      <span class="ytm-pick-title" title="${title}">${title}</span>
+      <span class="ytm-pick-sub">${escapeHtml(metaParts.join(" · "))}</span>
+    </button>
+    <div class="ytm-pick-actions">
+      ${likeButton(track)}
+      <button class="icon-btn" type="button" data-action="track-menu" data-uid="${uid}" aria-label="Más opciones para ${title}" title="Más opciones">${icon("more")}</button>
     </div>
   </div>`;
 }
 
-function renderDiscover() {
-  if (!dom.featureWrap) return;
-  const d = state.discover;
+function shelfSkeleton(count = 8) {
+  return Array.from({ length: count }, () => `
+    <div class="ytm-pick-row ytm-pick-row--skeleton" aria-hidden="true">
+      <div class="skeleton ytm-pick-art"></div>
+      <div class="skeleton-row-text">
+        <div class="skeleton skeleton-line skeleton-line--title"></div>
+        <div class="skeleton skeleton-line skeleton-line--sub"></div>
+      </div>
+    </div>`).join("");
+}
+
+function getQuickPicksList() {
   const dismissed = state.taste.dismissed || {};
-  const visibleTrends = d.tracks.filter((t) => t && !dismissed[t.uid]);
-  const personalHero = shouldUsePersonalHero();
+  const filter = (list) => (list || []).filter((t) => t && !dismissed[t.uid]);
+  if (state.home.mood) return filter(state.home.moodTracks);
+  const personal = filter(state.forYou.tracks);
+  if (personal.length >= 4) return personal;
+  const trends = filter(state.discover.tracks);
+  const seen = new Set(personal.map((t) => t.uid));
+  return [...personal, ...trends.filter((t) => !seen.has(t.uid))].slice(0, 16);
+}
 
-  if (d.loading && !personalHero) {
-    dom.featureWrap.dataset.context = "discover";
-    dom.featureWrap.innerHTML = featureSkeleton();
-    dom.discoverGrid.innerHTML = skeletonCards(8);
-  } else if (d.error && !personalHero) {
-    dom.featureWrap.dataset.context = "discover";
-    dom.featureWrap.innerHTML = errorState(d.error, { retryAction: "retry-discover" });
-    dom.discoverGrid.innerHTML = "";
-  } else if (personalHero) {
-    const heroTrack = state.forYou.tracks[0];
-    dom.featureWrap.dataset.context = "foryou";
-    dom.featureWrap.innerHTML = featureCard(heroTrack, { isPersonal: true });
-    if (d.loading) {
-      dom.discoverGrid.innerHTML = skeletonCards(8);
-    } else if (d.error) {
-      dom.discoverGrid.innerHTML = errorState(d.error, { retryAction: "retry-discover" });
-    } else {
-      dom.discoverGrid.innerHTML = visibleTrends.map((t) => trackCard(t)).join("");
+function getListenAgainList() {
+  const seen = new Set();
+  const list = [];
+  for (const entry of state.history) {
+    if (entry?.track?.uid && !seen.has(entry.track.uid)) {
+      seen.add(entry.track.uid);
+      list.push(entry.track);
     }
-  } else if (!visibleTrends.length) {
-    dom.featureWrap.dataset.context = "discover";
-    const action = d.genre
-      ? `<button class="btn btn-ghost btn-sm" type="button" data-action="clear-audius-genre">${icon("compass")} Ver todas las tendencias</button>`
-      : `<button class="btn btn-ghost btn-sm" type="button" data-action="retry-discover">${icon("radio")} Reintentar</button>`;
-    dom.featureWrap.innerHTML = emptyState({
-      iconName: "compass",
-      title: "Sin novedades por aquí",
-      text: "No hay tendencias para este filtro ahora mismo. Prueba con otro género o periodo.",
-      actionHtml: action,
-    });
-    dom.discoverGrid.innerHTML = "";
-  } else {
-    dom.featureWrap.dataset.context = "discover";
-    dom.featureWrap.innerHTML = featureCard(visibleTrends[0], { isPersonal: false });
-    dom.discoverGrid.innerHTML = visibleTrends.slice(1).map((t) => trackCard(t)).join("");
+  }
+  for (const track of offlineTracks()) {
+    if (track?.uid && !seen.has(track.uid)) {
+      seen.add(track.uid);
+      list.push(track);
+    }
+  }
+  return list.slice(0, 16);
+}
+
+function getMixesList(quickPicks) {
+  const dismissed = state.taste.dismissed || {};
+  const quickUids = new Set((quickPicks || []).slice(0, 8).map((t) => t.uid));
+  const trends = (state.discover.tracks || []).filter((t) => t && !dismissed[t.uid]);
+  const fresh = trends.filter((t) => !quickUids.has(t.uid));
+  return (fresh.length >= 4 ? fresh : trends).slice(0, 16);
+}
+
+function renderHome() {
+  if (!dom.quickPicksGrid) return;
+  renderHomeMoods();
+
+  const activeMood = HOME_MOODS.find((m) => m.id === state.home.mood) || null;
+  const quickPicks = getQuickPicksList();
+  const isQuickLoading = activeMood
+    ? state.home.moodLoading
+    : (state.forYou.loading && !quickPicks.length) || (state.discover.loading && !quickPicks.length);
+  const quickError = activeMood ? state.home.moodError : !quickPicks.length ? state.discover.error : null;
+
+  if (dom.quickPicksTitle) {
+    dom.quickPicksTitle.textContent = activeMood ? `${activeMood.label} para ti` : "Canciones del momento para ti";
+  }
+  if (dom.quickPicksEyebrow) {
+    dom.quickPicksEyebrow.textContent = activeMood
+      ? "Ambiente seleccionado"
+      : state.forYou.basedOn || "Para tu momento";
   }
 
-  if (dom.playFeaturedBtn) {
-    const heroTrack = personalHero ? state.forYou.tracks[0] : visibleTrends[0];
-    const hasFeatured = Boolean(heroTrack);
-    dom.playFeaturedBtn.disabled = (!personalHero && d.loading) || !hasFeatured;
-    dom.playFeaturedBtn.dataset.context = personalHero ? "foryou" : "discover";
-    dom.playFeaturedBtn.dataset.uid = hasFeatured ? heroTrack.uid : "";
-    dom.playFeaturedBtn.setAttribute("aria-busy", String(!personalHero && d.loading));
+  if (isQuickLoading) {
+    dom.quickPicksGrid.innerHTML = shelfSkeleton(8);
+  } else if (quickError) {
+    dom.quickPicksGrid.innerHTML = errorState(quickError, { retryAction: "retry-discover" });
+  } else if (!quickPicks.length) {
+    dom.quickPicksGrid.innerHTML = emptyState({
+      iconName: "music",
+      title: "Sin canciones por ahora",
+      text: "Pulsa reintentar o busca cualquier canción para empezar a entrenar tu inicio.",
+      actionHtml: `<button class="btn btn-ghost btn-sm" type="button" data-action="retry-discover">${icon("radio")} Reintentar</button>`,
+      extraClass: "empty-state--compact",
+    });
+  } else {
+    dom.quickPicksGrid.innerHTML = quickPicks.map(ytmPickRow).join("");
   }
+
+  if (dom.playQuickPicksBtn) {
+    dom.playQuickPicksBtn.disabled = isQuickLoading || !quickPicks.length;
+  }
+
+  // Volver a escuchar
+  if (dom.listenAgainSection && dom.listenAgainGrid) {
+    const listenAgain = getListenAgainList();
+    if (listenAgain.length >= 2) {
+      dom.listenAgainSection.hidden = false;
+      dom.listenAgainGrid.innerHTML = listenAgain.map((t) => trackCard(t)).join("");
+    } else {
+      dom.listenAgainSection.hidden = true;
+      dom.listenAgainGrid.innerHTML = "";
+    }
+  }
+
+  // Mixes de canciones
+  if (dom.mixesGrid) {
+    const mixes = getMixesList(quickPicks);
+    if (state.discover.loading && !mixes.length) {
+      dom.mixesGrid.innerHTML = shelfSkeleton(8);
+    } else if (state.discover.error && !mixes.length) {
+      dom.mixesGrid.innerHTML = errorState(state.discover.error, { retryAction: "retry-discover" });
+    } else if (!mixes.length) {
+      dom.mixesGrid.innerHTML = "";
+    } else {
+      dom.mixesGrid.innerHTML = mixes.map(ytmPickRow).join("");
+    }
+    if (dom.playMixesBtn) {
+      dom.playMixesBtn.disabled = !mixes.length;
+    }
+  }
+
   emit("views:rendered", { view: "discover" });
+}
+
+function renderDiscover() {
+  renderHome();
+}
+
+function renderForYou() {
+  renderHome();
+}
+
+async function loadHomeMood(moodId) {
+  moodAbort?.abort();
+  if (!moodId) {
+    state.home = { mood: "", moodTracks: [], moodLoading: false, moodError: null };
+    renderHome();
+    return;
+  }
+  const mood = HOME_MOODS.find((m) => m.id === moodId);
+  if (!mood) return;
+
+  const controller = new AbortController();
+  moodAbort = controller;
+  state.home = { mood: mood.id, moodTracks: [], moodLoading: true, moodError: null };
+  renderHome();
+
+  try {
+    const tracks = await buildMoodMix(mood, { limit: 16, signal: controller.signal });
+    if (controller.signal.aborted) return;
+    state.home = { mood: mood.id, moodTracks: tracks, moodLoading: false, moodError: null };
+    renderHome();
+  } catch (error) {
+    if (controller.signal.aborted || error?.name === "AbortError") return;
+    state.home = {
+      mood: mood.id,
+      moodTracks: [],
+      moodLoading: false,
+      moodError: apiErrorMessage(error, `el ambiente ${mood.label}`),
+    };
+    renderHome();
+  } finally {
+    if (moodAbort === controller) moodAbort = null;
+  }
 }
 
 async function loadDiscover() {
@@ -278,47 +313,6 @@ async function loadDiscover() {
 /* ---------------------------------- Para ti ----------------------------------- */
 
 let forYouAbort = null;
-
-function renderForYou() {
-  if (!dom.forYouSection || !dom.forYouGrid) return;
-  const fy = state.forYou;
-  const mode = state.settings.discoverMode || "personalized";
-  const hasData = hasTasteData();
-
-  if (mode === "global" || (!hasData && !fy.tracks.length && !fy.loading)) {
-    dom.forYouSection.hidden = true;
-    dom.forYouGrid.innerHTML = "";
-    return;
-  }
-
-  if (fy.loading) {
-    dom.forYouSection.hidden = false;
-    if (dom.forYouEyebrow) dom.forYouEyebrow.textContent = "Analizando tus gustos…";
-    dom.forYouGrid.innerHTML = skeletonCards(6);
-    if (dom.playForYouBtn) dom.playForYouBtn.disabled = true;
-    if (dom.refreshForYouBtn) dom.refreshForYouBtn.disabled = true;
-    emit("views:rendered", { view: "discover" });
-    return;
-  }
-
-  if (!fy.tracks.length) {
-    dom.forYouSection.hidden = true;
-    dom.forYouGrid.innerHTML = "";
-    if (dom.playForYouBtn) dom.playForYouBtn.disabled = true;
-    if (dom.refreshForYouBtn) dom.refreshForYouBtn.disabled = false;
-    return;
-  }
-
-  const skipFirst = shouldUsePersonalHero() && fy.tracks.length > 1;
-  const gridTracks = skipFirst ? fy.tracks.slice(1) : fy.tracks;
-
-  dom.forYouSection.hidden = false;
-  if (dom.forYouEyebrow) dom.forYouEyebrow.textContent = fy.basedOn || "Recomendado para ti";
-  dom.forYouGrid.innerHTML = gridTracks.map((track) => trackCard(track, { dismissible: true })).join("");
-  if (dom.playForYouBtn) dom.playForYouBtn.disabled = false;
-  if (dom.refreshForYouBtn) dom.refreshForYouBtn.disabled = false;
-  emit("views:rendered", { view: "discover" });
-}
 
 async function loadForYou({ force = false } = {}) {
   if (!hasTasteData()) {
@@ -394,19 +388,70 @@ export function getVisibleSearchResults() {
 }
 
 function searchIntroHtml() {
+  const recent = state.recentSearches || [];
+  const recentHtml = recent.length
+    ? `<div class="recent-searches">
+        <p class="intro-label">Búsquedas recientes</p>
+        <ul class="recent-search-list" role="list">
+          ${recent
+            .map(
+              (term) => `
+            <li class="recent-search-row">
+              <button class="recent-search-btn" type="button" data-suggestion="${escapeHtml(term)}">
+                <span class="recent-search-ic">${icon("history")}</span>
+                <span class="recent-search-text">${escapeHtml(term)}</span>
+              </button>
+              <button class="icon-btn recent-search-remove" type="button" data-remove-recent="${escapeHtml(term)}" aria-label="Quitar ${escapeHtml(term)}">${icon("close")}</button>
+            </li>`
+            )
+            .join("")}
+        </ul>
+      </div>`
+    : "";
+
   const suggestions = SEARCH_SUGGESTIONS.map(
     (term) => `<button class="chip chip--suggestion" type="button" data-suggestion="${escapeHtml(term)}">${icon("search")} ${escapeHtml(term)}</button>`
   ).join("");
+
   return `
   <div class="search-intro">
-    <p class="intro-label">Prueba a buscar</p>
+    ${recentHtml}
+    <p class="intro-label">Explorar</p>
     <div class="chip-row">${suggestions}</div>
-    <div class="search-tips">
-      <div class="tip-card">
-        <span class="tip-icon tip-icon--youtube">${icon("video")}</span>
-        <div><strong>YouTube</strong><p>Audios oficiales, videoclips, conciertos y versiones en directo con audio Opus de alta fidelidad.</p></div>
+  </div>`;
+}
+
+function topResultCard(track) {
+  const uid = escapeHtml(track.uid);
+  const title = escapeHtml(track.title);
+  const artist = escapeHtml(track.artist);
+  const metaParts = [artist];
+  if (track.duration > 0) metaParts.push(fmtTime(track.duration));
+  if (track.playCount > 0) metaParts.push(`${fmtCount(track.playCount)} vistas`);
+  return `
+  <div class="ytm-search-block">
+    <h2 class="ytm-search-heading">Resultado principal</h2>
+    <article class="ytm-top-result" data-row-uid="${uid}">
+      <div class="ytm-top-result-main">
+        <button class="ytm-top-art art-box${track.artwork ? "" : " no-art"}" type="button" data-action="play" data-uid="${uid}" aria-label="Reproducir ${title}" aria-pressed="false">
+          ${track.artwork ? `<img src="${escapeHtml(track.artwork)}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer">` : ""}
+          <span class="row-art-overlay">${playStateIcons()}</span>
+        </button>
+        <div class="ytm-top-text">
+          <h3 class="ytm-top-title" title="${title}">${title}</h3>
+          <p class="ytm-top-sub">${escapeHtml(metaParts.join(" · "))}</p>
+        </div>
       </div>
-    </div>
+      <div class="ytm-top-actions">
+        <button class="btn btn-primary btn-sm ytm-top-play-btn" type="button" data-action="play" data-uid="${uid}">
+          <span class="ic-play">${icon("play")} <span>Reproducir</span></span><span class="ic-pause">${icon("pause")} <span>Pausar</span></span>
+        </button>
+        ${likeButton(track)}
+        <button class="icon-btn" type="button" data-action="add-to-playlist" data-uid="${uid}" aria-label="Añadir a una lista" title="Añadir a una lista">${icon("playlistAdd")}</button>
+        ${offlineButton(track)}
+        <button class="icon-btn" type="button" data-action="track-menu" data-uid="${uid}" aria-label="Más opciones para ${title}" title="Más opciones">${icon("more")}</button>
+      </div>
+    </article>
   </div>`;
 }
 
@@ -458,8 +503,18 @@ function renderSearch() {
   const queried = s.searchedQuery || query;
 
   if (results.length) {
-    dom.searchMeta.innerHTML = `<strong>${results.length}</strong> ${results.length === 1 ? "resultado" : "resultados"} para «${escapeHtml(queried)}»`;
-    dom.searchResults.innerHTML = trackList(results);
+    dom.searchMeta.innerHTML = "";
+    const topHtml = topResultCard(results[0]);
+    const rest = results.slice(1);
+    const pg = paginateItems(rest, "search", SEARCH_PAGE_SIZE);
+    const songsHtml = rest.length
+      ? `<div class="ytm-search-block">
+          <h2 class="ytm-search-heading">Canciones</h2>
+          ${trackList(pg.slice)}
+          ${paginationBarHtml("search", pg, "search")}
+        </div>`
+      : "";
+    dom.searchResults.innerHTML = `${topHtml}${songsHtml}`;
   } else {
     dom.searchMeta.innerHTML = "";
     if (s.youtubeError) {
@@ -498,12 +553,14 @@ async function runSearch() {
   s.youtubeError = null;
   s.youtube = [];
   s.searchedQuery = query;
+  listPages.set("search", 1);
   renderSearch();
 
   try {
-    const results = await searchLocal("youtube", query, { limit: 16, signal: controller.signal });
+    const results = await searchLocal("youtube", query, { limit: 30, signal: controller.signal });
     if (controller.signal.aborted) return;
     s.youtube = results;
+    if (results.length) addRecentSearch(query);
   } catch (error) {
     if (controller.signal.aborted || error?.name === "AbortError") return;
     s.youtubeError = apiErrorMessage(error, "la búsqueda en YouTube");
@@ -527,6 +584,44 @@ function applySuggestion(term) {
   runSearch();
 }
 
+/* --------------------------------- Paginación --------------------------------- */
+
+const LIST_PAGE_SIZE = 25;
+const SEARCH_PAGE_SIZE = 10;
+const listPages = new Map();
+
+function paginateItems(items, key, pageSize = LIST_PAGE_SIZE) {
+  const total = Array.isArray(items) ? items.length : 0;
+  const totalPages = Math.max(1, Math.ceil(total / pageSize));
+  const raw = Math.trunc(Number(listPages.get(key)) || 1);
+  const page = Math.min(totalPages, Math.max(1, raw));
+  if (page !== raw) listPages.set(key, page);
+  const startIdx = (page - 1) * pageSize;
+  const endIdx = Math.min(total, startIdx + pageSize);
+  return {
+    page,
+    totalPages,
+    total,
+    start: total ? startIdx + 1 : 0,
+    end: endIdx,
+    slice: items.slice(startIdx, endIdx),
+  };
+}
+
+function paginationBarHtml(key, pg, viewName) {
+  if (!pg || pg.totalPages <= 1) return "";
+  return `
+    <nav class="pagination-bar" aria-label="Paginación de lista">
+      <button class="btn btn-ghost btn-sm pagination-btn" type="button" data-action="page-prev" data-page-key="${escapeHtml(key)}" data-page-view="${escapeHtml(viewName)}" ${pg.page <= 1 ? "disabled" : ""}>
+        ${icon("chevronLeft")} Anterior
+      </button>
+      <span class="pagination-info">Página <strong>${pg.page}</strong> de ${pg.totalPages} <span class="pagination-range">(${pg.start}–${pg.end} de ${pg.total})</span></span>
+      <button class="btn btn-ghost btn-sm pagination-btn" type="button" data-action="page-next" data-page-key="${escapeHtml(key)}" data-page-view="${escapeHtml(viewName)}" ${pg.page >= pg.totalPages ? "disabled" : ""}>
+        Siguiente ${icon("chevronRight")}
+      </button>
+    </nav>`;
+}
+
 /* --------------------------------- Favoritos ---------------------------------- */
 
 function renderFavorites() {
@@ -541,6 +636,7 @@ function renderFavorites() {
         <button class="btn btn-ghost btn-sm" type="button" data-nav="search">${icon("search")} Buscar</button>`,
     });
   } else {
+    const pg = paginateItems(tracks, "favorites");
     dom.favoritesBody.innerHTML = `
       <div class="collection-toolbar">
         <p class="collection-count">${icon("heart")} <strong>${tracks.length}</strong> ${tracks.length === 1 ? "canción guardada" : "canciones guardadas"}</p>
@@ -549,7 +645,8 @@ function renderFavorites() {
           <button class="btn btn-ghost btn-sm" type="button" data-action="shuffle-favorites">${icon("shuffle")} Aleatorio</button>
         </div>
       </div>
-      <div data-context="favorites">${trackList(tracks)}</div>`;
+      <div data-context="favorites">${trackList(pg.slice)}</div>
+      ${paginationBarHtml("favorites", pg, "favorites")}`;
   }
   emit("views:rendered", { view: "favorites" });
 }
@@ -557,6 +654,62 @@ function renderFavorites() {
 /* --------------------------------- Biblioteca --------------------------------- */
 
 let libraryQuery = "";
+let libraryTab = "downloads"; // downloads | favorites | playlists | artists | history
+let librarySort = "plays"; // plays | recent | az
+
+const LIBRARY_SORT_LABELS = {
+  plays: "Más reproducidas",
+  recent: "Recientes",
+  az: "A–Z",
+};
+
+function sortLibraryTracks(list) {
+  const copy = [...list];
+  if (librarySort === "recent") {
+    return copy.sort((a, b) => (b.savedAt || b.likedAt || 0) - (a.savedAt || a.likedAt || 0));
+  }
+  if (librarySort === "az") {
+    return copy.sort((a, b) => String(a.title || "").localeCompare(String(b.title || ""), "es"));
+  }
+  return copy.sort((a, b) => {
+    const diff = getTrackPlays(b.uid) - getTrackPlays(a.uid);
+    if (diff !== 0) return diff;
+    return (b.savedAt || b.likedAt || 0) - (a.savedAt || a.likedAt || 0);
+  });
+}
+
+function getLibraryArtists(query = "") {
+  const map = new Map();
+  const add = (track) => {
+    if (!track?.artist) return;
+    const name = String(track.artist).trim();
+    if (!name) return;
+    const key = name.toLowerCase();
+    if (!map.has(key)) map.set(key, { name, artwork: track.artwork || "", tracks: [], seen: new Set() });
+    const entry = map.get(key);
+    if (!entry.artwork && track.artwork) entry.artwork = track.artwork;
+    if (track.uid && !entry.seen.has(track.uid)) {
+      entry.seen.add(track.uid);
+      entry.tracks.push(track);
+    }
+  };
+  offlineTracks().forEach(add);
+  favoriteTracks().forEach(add);
+  const q = normalizeSearchText(query).trim();
+  return [...map.values()]
+    .filter((a) => !q || normalizeSearchText(a.name).includes(q))
+    .sort((a, b) => b.tracks.length - a.tracks.length || a.name.localeCompare(b.name, "es"));
+}
+
+function librarySortControlHtml() {
+  return `
+    <div class="library-sort-row">
+      <button class="library-sort-btn" type="button" data-action="cycle-library-sort" aria-label="Cambiar orden">
+        <span>${escapeHtml(LIBRARY_SORT_LABELS[librarySort] || "Más reproducidas")}</span>
+        ${icon("chevronDown")}
+      </button>
+    </div>`;
+}
 
 function normalizeSearchText(text) {
   return String(text || "")
@@ -651,19 +804,170 @@ function renderLibraryDownloads() {
 
 function renderLibrary() {
   if (!dom.libraryBody) return;
-  const allTracks = offlineTracks();
-  const activeCount = getActiveDownloads().length;
-  const query = libraryQuery.trim();
 
+  dom.libraryTabs?.querySelectorAll("[data-library-tab]").forEach((btn) => {
+    btn.setAttribute("aria-pressed", String(btn.dataset.libraryTab === libraryTab));
+  });
+
+  const query = libraryQuery.trim();
   if (dom.librarySearchInput && dom.librarySearchInput.value !== libraryQuery) {
     dom.librarySearchInput.value = libraryQuery;
   }
   if (dom.librarySearchClear) dom.librarySearchClear.hidden = !libraryQuery;
+
+  const activeCount = getActiveDownloads().length;
+  renderLibraryDownloads();
+
+  // Pestaña: Favoritos
+  if (libraryTab === "favorites") {
+    const allFavs = favoriteTracks();
+    const filtered = sortLibraryTracks(query ? allFavs.filter((t) => matchesLibraryQuery(t, query)) : allFavs);
+    if (dom.librarySearchForm) dom.librarySearchForm.hidden = allFavs.length === 0 && !query;
+    if (!allFavs.length) {
+      dom.libraryBody.innerHTML = emptyState({
+        iconName: "heart",
+        title: "Aún no tienes favoritos",
+        text: "Pulsa el corazón en cualquier canción para guardarla aquí.",
+        actionHtml: `<button class="btn btn-primary btn-sm" type="button" data-nav="discover">${icon("home")} Ir a Principal</button>
+          <button class="btn btn-ghost btn-sm" type="button" data-nav="search">${icon("search")} Buscar</button>`,
+      });
+    } else if (!filtered.length) {
+      dom.libraryBody.innerHTML = emptyState({
+        iconName: "search",
+        title: `Sin coincidencias para «${query}»`,
+        text: "No hay favoritos que coincidan con esa búsqueda.",
+        actionHtml: `<button class="btn btn-ghost btn-sm" type="button" data-action="clear-library-search">${icon("close")} Limpiar búsqueda</button>`,
+        extraClass: "empty-state--compact",
+      });
+    } else {
+      const pg = paginateItems(filtered, "lib:favorites");
+      dom.libraryBody.innerHTML = `
+        <div class="collection-toolbar">
+          <div class="library-toolbar-left">
+            ${librarySortControlHtml()}
+            <p class="collection-count"><strong>${filtered.length}</strong> ${filtered.length === 1 ? "canción" : "canciones"}</p>
+          </div>
+          <div class="toolbar-actions">
+            <button class="btn btn-primary btn-sm" type="button" data-action="play-favorites">${icon("play")} Reproducir</button>
+            <button class="btn btn-ghost btn-sm" type="button" data-action="shuffle-favorites">${icon("shuffle")} Aleatorio</button>
+          </div>
+        </div>
+        <div data-context="favorites">${trackList(pg.slice)}</div>
+        ${paginationBarHtml("lib:favorites", pg, "library")}`;
+    }
+    emit("views:rendered", { view: "library" });
+    return;
+  }
+
+  // Pestaña: Listas
+  if (libraryTab === "playlists") {
+    const q = normalizeSearchText(query);
+    const lists = state.playlists.filter((p) => !q || normalizeSearchText(p.name).includes(q));
+    if (dom.librarySearchForm) dom.librarySearchForm.hidden = state.playlists.length === 0 && !query;
+    if (!lists.length) {
+      dom.libraryBody.innerHTML = emptyState({
+        iconName: "list",
+        title: query ? `Sin listas para «${query}»` : "Aún no tienes listas",
+        text: query ? "Prueba con otro nombre." : "Crea listas para agrupar tus canciones favoritas.",
+        actionHtml: query
+          ? `<button class="btn btn-ghost btn-sm" type="button" data-action="clear-library-search">${icon("close")} Limpiar búsqueda</button>`
+          : `<button class="btn btn-primary btn-sm" type="button" data-nav="playlists">${icon("plus")} Ir a Mis listas</button>`,
+        extraClass: "empty-state--compact",
+      });
+    } else {
+      const cards = lists
+        .map((playlist) => {
+          const count = playlist.tracks.length;
+          const dur = totalDuration(playlist.tracks);
+          return `
+          <article class="playlist-card" data-playlist-card="${escapeHtml(playlist.id)}">
+            <button class="playlist-cover" type="button" data-action="open-playlist-from-lib" data-playlist-id="${escapeHtml(playlist.id)}" aria-label="Abrir ${escapeHtml(playlist.name)}">
+              ${playlistMosaic(playlist)}
+            </button>
+            <div class="playlist-card-body">
+              <button class="playlist-card-name" type="button" data-action="open-playlist-from-lib" data-playlist-id="${escapeHtml(playlist.id)}">${escapeHtml(playlist.name)}</button>
+              <p class="playlist-card-meta">${count === 0 ? "Lista vacía" : `${count} ${count === 1 ? "canción" : "canciones"} · ${fmtTotal(dur)}`}</p>
+            </div>
+            <button class="icon-btn icon-btn--play playlist-card-play" type="button" data-action="play-playlist" data-playlist-id="${escapeHtml(playlist.id)}" aria-label="Reproducir ${escapeHtml(playlist.name)}" ${count ? "" : "disabled"}>${icon("play")}</button>
+          </article>`;
+        })
+        .join("");
+      dom.libraryBody.innerHTML = `
+        <div class="collection-toolbar">
+          <p class="collection-count">${icon("list")} <strong>${lists.length}</strong> ${lists.length === 1 ? "lista" : "listas"}</p>
+          <button class="btn btn-primary btn-sm" type="button" data-action="new-playlist-from-lib">${icon("plus")} Nueva lista</button>
+        </div>
+        <div class="playlist-grid">${cards}</div>`;
+    }
+    emit("views:rendered", { view: "library" });
+    return;
+  }
+
+  // Pestaña: Artistas
+  if (libraryTab === "artists") {
+    const artists = getLibraryArtists(query);
+    if (dom.librarySearchForm) dom.librarySearchForm.hidden = artists.length === 0 && !query;
+    if (!artists.length) {
+      dom.libraryBody.innerHTML = emptyState({
+        iconName: "music",
+        title: query ? `Sin artistas para «${query}»` : "Aún no hay artistas",
+        text: "Descarga o marca como favoritas algunas canciones y tus artistas aparecerán agrupados aquí.",
+        extraClass: "empty-state--compact",
+      });
+    } else {
+      const pg = paginateItems(artists, "lib:artists");
+      const rows = pg.slice
+        .map(
+          (a) => `
+        <li class="library-artist-row">
+          <span class="library-artist-art art-box${a.artwork ? "" : " no-art"}">
+            ${a.artwork ? `<img src="${escapeHtml(a.artwork)}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer">` : ""}
+          </span>
+          <div class="library-artist-info">
+            <span class="library-artist-name">${escapeHtml(a.name)}</span>
+            <span class="library-artist-meta">${a.tracks.length} ${a.tracks.length === 1 ? "canción" : "canciones"}</span>
+          </div>
+          <button class="icon-btn" type="button" data-action="play-library-artist" data-artist-key="${escapeHtml(a.name.toLowerCase())}" aria-label="Reproducir ${escapeHtml(a.name)}" title="Reproducir todo">${icon("play")}</button>
+        </li>`
+        )
+        .join("");
+      dom.libraryBody.innerHTML = `<ul class="library-artist-list" role="list">${rows}</ul>${paginationBarHtml("lib:artists", pg, "library")}`;
+    }
+    emit("views:rendered", { view: "library" });
+    return;
+  }
+
+  // Pestaña: Historial
+  if (libraryTab === "history") {
+    const histTracks = state.history.map((e) => e.track).filter(Boolean);
+    const filtered = query ? histTracks.filter((t) => matchesLibraryQuery(t, query)) : histTracks;
+    if (dom.librarySearchForm) dom.librarySearchForm.hidden = histTracks.length === 0 && !query;
+    if (!filtered.length) {
+      dom.libraryBody.innerHTML = emptyState({
+        iconName: "history",
+        title: query ? `Sin coincidencias para «${query}»` : "Todavía no hay historial",
+        text: "Las canciones que escuches aparecerán aquí.",
+        extraClass: "empty-state--compact",
+      });
+    } else {
+      const pg = paginateItems(filtered, "lib:history");
+      dom.libraryBody.innerHTML = `
+        <div class="collection-toolbar">
+          <p class="collection-count">${icon("history")} <strong>${filtered.length}</strong> ${filtered.length === 1 ? "canción reciente" : "canciones recientes"}</p>
+          <button class="btn btn-ghost btn-sm" type="button" data-action="clear-history">${icon("trash")} Vaciar</button>
+        </div>
+        <div data-context="history">${trackList(pg.slice)}</div>
+        ${paginationBarHtml("lib:history", pg, "library")}`;
+    }
+    emit("views:rendered", { view: "library" });
+    return;
+  }
+
+  // Pestaña por defecto: Descargas (ordenadas según librarySort: Más reproducidas primero)
+  const allTracks = offlineTracks();
   if (dom.librarySearchForm) {
     dom.librarySearchForm.hidden = allTracks.length === 0 && activeCount === 0 && !query;
   }
-
-  renderLibraryDownloads();
 
   if (!allTracks.length) {
     if (activeCount > 0) {
@@ -671,9 +975,9 @@ function renderLibrary() {
     } else {
       dom.libraryBody.innerHTML = emptyState({
         iconName: "download",
-        title: "Tu biblioteca está vacía",
-        text: "Pulsa el icono de descarga en cualquier canción para guardarla en este dispositivo. Aquí aparecerán primero las que más reproduces.",
-        actionHtml: `<button class="btn btn-primary btn-sm" type="button" data-nav="discover">${icon("compass")} Descubrir música</button>
+        title: "Aún no tienes descargas",
+        text: "Pulsa el icono de descarga en cualquier canción para guardarla en este dispositivo y escucharla sin internet.",
+        actionHtml: `<button class="btn btn-primary btn-sm" type="button" data-nav="discover">${icon("home")} Ir a Principal</button>
           <button class="btn btn-ghost btn-sm" type="button" data-nav="search">${icon("search")} Buscar</button>`,
       });
     }
@@ -681,12 +985,12 @@ function renderLibrary() {
     return;
   }
 
-  const tracks = filteredOfflineTracks();
+  const tracks = sortLibraryTracks(filteredOfflineTracks());
   const size = formatBytes(tracks.reduce((sum, t) => sum + (Number(t.sizeBytes) || 0), 0));
   const dur = fmtTotal(totalDuration(tracks));
   const countText = query
-    ? `<strong>${tracks.length}</strong> de ${allTracks.length} ${allTracks.length === 1 ? "canción" : "canciones"}`
-    : `<strong>${allTracks.length}</strong> ${allTracks.length === 1 ? "canción descargada" : "canciones descargadas"}`;
+    ? `<strong>${tracks.length}</strong> de ${allTracks.length}`
+    : `<strong>${allTracks.length}</strong> ${allTracks.length === 1 ? "canción" : "canciones"}`;
 
   if (!tracks.length) {
     dom.libraryBody.innerHTML = emptyState({
@@ -711,20 +1015,25 @@ function renderLibrary() {
     };
   });
 
-  const rowsHtml = `<ul class="track-list" role="list">${displayTracks
+  const pg = paginateItems(displayTracks, "lib:downloads");
+  const rowsHtml = `<ul class="track-list" role="list">${pg.slice
     .map((t) => trackRow(t, { subSuffix: t._weight }))
     .join("")}</ul>`;
 
   dom.libraryBody.innerHTML = `
     <div class="collection-toolbar">
-      <p class="collection-count">${icon("download")} ${countText} · ${dur} · ${size}</p>
+      <div class="library-toolbar-left">
+        ${librarySortControlHtml()}
+        <p class="collection-count">${countText} · ${dur} · ${size}</p>
+      </div>
       <div class="toolbar-actions">
-        <button class="btn btn-primary btn-sm" type="button" data-action="play-offline">${icon("play")} Reproducir todo</button>
+        <button class="btn btn-primary btn-sm" type="button" data-action="play-offline">${icon("play")} Reproducir</button>
         <button class="btn btn-ghost btn-sm" type="button" data-action="shuffle-offline">${icon("shuffle")} Aleatorio</button>
         <button class="btn btn-ghost btn-sm" type="button" data-action="clear-offline">${icon("trash")} Vaciar</button>
       </div>
     </div>
-    <div data-context="offline">${rowsHtml}</div>`;
+    <div data-context="offline">${rowsHtml}</div>
+    ${paginationBarHtml("lib:downloads", pg, "library")}`;
   emit("views:rendered", { view: "library" });
 }
 
@@ -764,8 +1073,9 @@ function playlistsOverviewHtml() {
   const history = state.history;
   const downloads = offlineTracks();
   const downloadsSize = formatBytes(totalOfflineBytes());
+  const dlPg = paginateItems(downloads, "playlists:downloads");
   const downloadsHtml = downloads.length
-    ? `<div data-context="offline">${trackList(downloads)}</div>`
+    ? `<div data-context="offline">${trackList(dlPg.slice)}</div>${paginationBarHtml("playlists:downloads", dlPg, "playlists")}`
     : emptyState({
         iconName: "download",
         title: "Aún no tienes descargas",
@@ -809,11 +1119,12 @@ function playlistsOverviewHtml() {
         extraClass: "empty-state--compact",
       });
 
+  const histPg = paginateItems(
+    history.map((entry) => entry.track),
+    "playlists:history"
+  );
   const historyHtml = history.length
-    ? `<div data-context="history">${trackList(
-        history.map((entry) => entry.track),
-        { subSuffix: "" }
-      )}</div>`
+    ? `<div data-context="history">${trackList(histPg.slice, { subSuffix: "" })}</div>${paginationBarHtml("playlists:history", histPg, "playlists")}`
     : emptyState({
         iconName: "history",
         title: "Todavía no hay historial",
@@ -847,7 +1158,11 @@ function playlistsOverviewHtml() {
             <p class="eyebrow">Colecciones</p>
             <h2 id="playlistsHeading">Tus listas</h2>
           </div>
-          <button class="btn btn-primary btn-sm" type="button" data-action="toggle-new-playlist">${icon("plus")} Nueva lista</button>
+          ${
+            playlists.length
+              ? `<button class="btn btn-primary btn-sm" type="button" data-action="toggle-new-playlist">${icon("plus")} Nueva lista</button>`
+              : ""
+          }
         </div>
         ${formHtml}
         ${playlistsHtml}
@@ -873,8 +1188,10 @@ function playlistDetailHtml(playlist) {
   const count = playlist.tracks.length;
   const dur = totalDuration(playlist.tracks);
   const hasTracks = count > 0;
+  const plKey = `playlist:${playlist.id}`;
+  const plPg = paginateItems(playlist.tracks, plKey);
   const listHtml = hasTracks
-    ? trackList(playlist.tracks, { removePlaylistId: playlist.id })
+    ? `${trackList(plPg.slice, { removePlaylistId: playlist.id })}${paginationBarHtml(plKey, plPg, "playlists")}`
     : emptyState({
         iconName: "music",
         title: "Esta lista está vacía",
@@ -1045,42 +1362,28 @@ function handleClick(event) {
     return;
   }
 
-  const timeBtn = target.closest("[data-audius-time]");
-  if (timeBtn) {
-    const value = timeBtn.dataset.audiusTime || "week";
-    if (state.discover.time !== value) {
-      state.discover.time = value;
-      updateDiscoverControls();
-      loadDiscover();
+  const libTabBtn = target.closest("[data-library-tab]");
+  if (libTabBtn) {
+    const nextTab = libTabBtn.dataset.libraryTab || "downloads";
+    if (libraryTab !== nextTab) {
+      libraryTab = nextTab;
+      renderLibrary();
     }
     return;
   }
 
-  const discoverModeBtn = target.closest("[data-discover-mode]");
-  if (discoverModeBtn) {
-    const mode = discoverModeBtn.dataset.discoverMode === "global" ? "global" : "personalized";
-    if (state.settings.discoverMode !== mode) {
-      saveSettings({ discoverMode: mode });
-      renderDiscoverControls();
-      renderForYou();
-      renderDiscover();
-      if (mode === "personalized" && !state.forYou.tracks.length && hasTasteData()) {
-        loadForYou();
-      }
-    }
+  const moodBtn = target.closest("[data-home-mood]");
+  if (moodBtn) {
+    const moodId = moodBtn.dataset.homeMood || "";
+    const nextMood = state.home.mood === moodId ? "" : moodId;
+    loadHomeMood(nextMood);
     return;
   }
 
-  const audiusGenreBtn = target.closest("[data-audius-genre]");
-  if (audiusGenreBtn) {
-    const value = audiusGenreBtn.dataset.audiusGenre || "";
-    if (state.discover.genre !== value) {
-      state.discover.genre = value;
-      if (value) recordGenrePick(value);
-      updateDiscoverControls();
-      renderForYou();
-      loadDiscover();
-    }
+  const removeRecentBtn = target.closest("[data-remove-recent]");
+  if (removeRecentBtn) {
+    removeRecentSearch(removeRecentBtn.dataset.removeRecent || "");
+    renderSearch();
     return;
   }
 
@@ -1095,19 +1398,55 @@ function handleClick(event) {
   const action = actionEl.dataset.action;
   switch (action) {
     case "retry-discover":
-      loadDiscover();
+      if (state.home.mood) loadHomeMood(state.home.mood);
+      else {
+        loadDiscover();
+        loadForYou({ force: true });
+      }
       break;
-    case "play-for-you":
-      if (state.forYou.tracks.length) playList(state.forYou.tracks, 0);
+    case "play-quick-picks": {
+      const list = getQuickPicksList();
+      if (list.length) playList(list, 0);
       break;
-    case "refresh-for-you":
-      loadForYou({ force: true });
+    }
+    case "play-listen-again": {
+      const list = getListenAgainList();
+      if (list.length) playList(list, 0);
       break;
-    case "clear-audius-genre":
-      state.discover.genre = "";
-      updateDiscoverControls();
-      loadDiscover();
+    }
+    case "play-mixes": {
+      const list = getMixesList(getQuickPicksList());
+      if (list.length) playList(list, 0);
       break;
+    }
+    case "cycle-library-sort": {
+      const order = ["plays", "recent", "az"];
+      librarySort = order[(order.indexOf(librarySort) + 1) % order.length];
+      renderLibrary();
+      break;
+    }
+    case "new-playlist-from-lib": {
+      state.playlistsUI.openId = null;
+      state.playlistsUI.showForm = true;
+      navigateTo("playlists");
+      requestAnimationFrame(() => focusNewPlaylistInput());
+      break;
+    }
+    case "open-playlist-from-lib": {
+      const id = actionEl.dataset.playlistId || "";
+      if (id) {
+        state.playlistsUI.openId = id;
+        state.playlistsUI.showForm = false;
+        navigateTo("playlists");
+      }
+      break;
+    }
+    case "play-library-artist": {
+      const key = actionEl.dataset.artistKey || "";
+      const artist = getLibraryArtists().find((a) => a.name.toLowerCase() === key);
+      if (artist?.tracks.length) playList(artist.tracks, 0);
+      break;
+    }
     case "retry-search":
       runSearch();
       break;
@@ -1208,6 +1547,23 @@ function handleClick(event) {
       clearAllOffline().then(() => toast("Descargas eliminadas", "info"));
       break;
     }
+    case "page-prev":
+    case "page-next": {
+      event.preventDefault();
+      event.stopPropagation();
+      const key = actionEl.dataset.pageKey || "";
+      const viewName = actionEl.dataset.pageView || "";
+      if (!key) break;
+      const cur = Math.trunc(Number(listPages.get(key)) || 1);
+      const next = action === "page-next" ? cur + 1 : Math.max(1, cur - 1);
+      listPages.set(key, next);
+      if (viewName === "favorites") renderFavorites();
+      else if (viewName === "library") renderLibrary();
+      else if (viewName === "playlists") renderPlaylists();
+      else if (viewName === "search") renderSearch();
+      window.scrollTo({ top: 0, behavior: "smooth" });
+      break;
+    }
     default:
       break;
   }
@@ -1285,17 +1641,15 @@ function handleNativeSearch(event) {
 
 export function initViews() {
   Object.assign(dom, {
-    discoverModeSeg: document.getElementById("discoverModeSeg"),
-    featureWrap: document.getElementById("featureWrap"),
-    forYouSection: document.getElementById("forYouSection"),
-    forYouEyebrow: document.getElementById("forYouEyebrow"),
-    forYouGrid: document.getElementById("forYouGrid"),
-    playForYouBtn: document.getElementById("playForYouBtn"),
-    refreshForYouBtn: document.getElementById("refreshForYouBtn"),
-    discoverGrid: document.getElementById("discoverGrid"),
-    audiusGenres: document.getElementById("audiusGenres"),
-    timeSeg: document.getElementById("audiusTimeSeg"),
-    playFeaturedBtn: document.getElementById("playFeaturedBtn"),
+    homeMoods: document.getElementById("homeMoods"),
+    quickPicksTitle: document.getElementById("quickPicksTitle"),
+    quickPicksEyebrow: document.getElementById("quickPicksEyebrow"),
+    quickPicksGrid: document.getElementById("quickPicksGrid"),
+    playQuickPicksBtn: document.getElementById("playQuickPicksBtn"),
+    listenAgainSection: document.getElementById("listenAgainSection"),
+    listenAgainGrid: document.getElementById("listenAgainGrid"),
+    mixesGrid: document.getElementById("mixesGrid"),
+    playMixesBtn: document.getElementById("playMixesBtn"),
     searchForm: document.getElementById("searchForm"),
     searchInput: document.getElementById("searchInput"),
     searchClear: document.getElementById("searchClear"),
@@ -1303,6 +1657,7 @@ export function initViews() {
     searchNotice: document.getElementById("searchNotice"),
     searchIntro: document.getElementById("searchIntro"),
     searchResults: document.getElementById("searchResults"),
+    libraryTabs: document.getElementById("libraryTabs"),
     librarySearchForm: document.getElementById("librarySearchForm"),
     librarySearchInput: document.getElementById("librarySearchInput"),
     librarySearchClear: document.getElementById("librarySearchClear"),
@@ -1316,17 +1671,7 @@ export function initViews() {
     runSearch();
   }, 320);
 
-  if (dom.timeSeg) {
-    dom.timeSeg.innerHTML = YOUTUBE_TIMES.map(
-      (t) => `<button class="seg-btn" type="button" data-audius-time="${t.value}" aria-pressed="false">${t.label}</button>`
-    ).join("");
-  }
-  if (dom.audiusGenres) {
-    dom.audiusGenres.innerHTML = YOUTUBE_GENRES.map(
-      (g) => `<button class="chip" type="button" data-audius-genre="${escapeHtml(g.value)}" aria-pressed="false">${escapeHtml(g.label)}</button>`
-    ).join("");
-  }
-  renderDiscoverControls();
+  renderHomeMoods();
   renderSearch();
 
   document.addEventListener("click", handleClick);

@@ -1,0 +1,35 @@
+# PENDIENTES — cambios por hacer en Sonora
+
+> **Para el agente:** si te piden "busca los cambios pendientes", empieza aquí. Cada entrada tiene un ID `P-NNN`, un estado y los pasos. Al terminar una: estado `Hecho (fecha)`, enlaza la bitácora y el caso, y muévela a **Hechos**. Nunca borres una entrada.
+>
+> Existe por la regla 7 de [docs/LEY-DOCUMENTACION.md](docs/LEY-DOCUMENTACION.md): lo que no se decide en el momento se anota aquí con fecha.
+
+## Resumen
+
+| ID | Qué | Origen | Estado |
+|---|---|---|---|
+| P-001 | Resolver el bloqueo anti-bot de YouTube en PC (`cookies.txt` o cookies del navegador en `server/app.py`) | ERR-001, 2026-12-22 | Hecho (2026-12-22) |
+| P-002 | Actualizar `README.md` y alinear versiones del proyecto | Revisión inicial, 2026-12-22 | Hecho (2026-12-22) |
+| P-003 | Decidir si se activa el hook `githooks/pre-commit` (`git config core.hooksPath githooks`) para validar la documentación en cada commit | CASO-001, 2026-12-22 | Hecho (2026-12-22) |
+| P-004 | Decidir el alcance de la [corrección general](docs/propuestas/2026-12-22-correccion-general-sonora.md) | CASO-002, 2026-12-22 | En curso (Fases 1, 2 y 3 aplicadas) |
+| P-005 | Evaluar [velocidad sin pérdida de calidad ni fluidez](docs/propuestas/2026-12-22-velocidad-y-calidad-audio.md) | CASO-003, 2026-12-22 | En curso (PC/Web completo; falta probar en dispositivos) |
+
+---
+
+## P-004 · Propuesta de corrección general
+
+Revisar la [auditoría de 20 puntos](docs/auditorias/AUDITORIA-SONORA-2026-12-22.md) y la [propuesta en cuatro fases](docs/propuestas/2026-12-22-correccion-general-sonora.md). **Fases 1, 2 y 3 aplicadas:** resueltos y verificados en pruebas aisladas `ERR-002` a `ERR-013` (todos los errores de `CASO-002`, con copia web Android sincronizada y `bump_version.py --check` limpio; pendiente validación final en navegador, `.exe` y teléfono Android físico). Queda pendiente la fase 4 (pruebas repetibles y revisión visual en los 4 tamaños). P-001 y P-002 (`README.md`) mantienen su seguimiento.
+
+---
+
+## P-005 · Velocidad de inicio y calidad de audio
+
+Las [pruebas reales](docs/auditorias/AUDITORIA-VELOCIDAD-AUDIO-2026-12-22.md) sitúan la mayor espera en obtener la dirección musical. **Aplicados (`12`, `03`, `10`, `04`, `08`, `06`, `05` y `02`):** preparación compartida, caché acotado con purga de vencidas, diagnóstico local ligero, recomendaciones aplazadas al arrancar, búsquedas idénticas compartidas, información real en descargas offline, paginación obligatoria en listas/Buscar, dropdown redondeado en Ajustes y anticipación acotada (copia web Android sincronizada; compilación APK y prueba física pendientes). Quedan pendientes solo las medidas de prueba física en dispositivo (`01`, `07`, `11`, `09`). Coordinar con P-001 y la fase 1/2 de P-004. Descartar cambios que deterioren calidad, estabilidad o rendimiento general.
+
+---
+
+## Hechos
+
+- **P-003 — Hecho (2026-12-22):** activado el guardia automático `githooks/pre-commit` (`git config core.hooksPath githooks`) para validar enlaces y documentación antes de cada commit. Registrado en [bitacora.md](bitacora.md).
+- **P-001 — Hecho (2026-12-22):** `ERR-001` verificado y cerrado con `server/cookies.txt` local activo (ignorado en `.gitignore`): 3 de 3 canciones públicas resueltas al primer intento en OPUS (`131–133 kbps`), cero reintentos anti-bot y mediana de resolución en `3,87 s`. Registrado en [docs/ERRORES.md](docs/ERRORES.md) y [bitacora.md](bitacora.md).
+- **P-002 — Hecho (2026-12-22):** `README.md` actualizado al funcionamiento real de Sonora (YouTube, Web/PWA, Windows `.exe`, Android `.apk`, EQ 10 bandas, offline y QR; sin menciones viejas a Audius/SoundCloud) y versiones alineadas en `1.0.3` verificadas con `python tools/bump_version.py --check`. Registrado en [bitacora.md](bitacora.md).
