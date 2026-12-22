@@ -1,11 +1,12 @@
 // Sonora — almacenamiento de audio sin conexión usando Cache API del navegador,
 // con seguimiento en tiempo real de peso, progreso y velocidad de descarga.
 
-import { isOfflineBusy, isOfflineSaved, saveOfflineMeta, state } from "./store.js";
+import { isOfflineBusy, isOfflineSaved, saveOfflineMeta, state, updateTrackDuration } from "./store.js";
 import { streamUrlFor } from "./api.js";
 import { emit } from "./bus.js";
 
 export const OFFLINE_CACHE_NAME = "sonora-offline-audio-v1";
+export const OFFLINE_ART_CACHE_NAME = "sonora-offline-art-v1";
 
 // Descargas activas en curso: uid -> { uid, track, loadedBytes, totalBytes, speedBps, percent, phase, startedAt, controller }
 const activeDownloads = new Map();
@@ -16,6 +17,111 @@ export function isOfflineSupported() {
 
 function cacheUrlFor(uid) {
   return new URL(`./offline-audio/${encodeURIComponent(uid)}`, window.location.href).href;
+}
+
+export function offlineArtworkUrl(uid) {
+  return `./offline-art/${encodeURIComponent(uid)}`;
+}
+
+function artCacheUrlFor(uid) {
+  return new URL(offlineArtworkUrl(uid), window.location.href).href;
+}
+
+function probeBlobDuration(blob, timeoutMs = 2500) {
+  if (typeof document === "undefined" || !blob || blob.size < 1024) return Promise.resolve(0);
+  return new Promise((resolve) => {
+    let settled = false;
+    let url = "";
+    const audio = document.createElement("audio");
+    audio.preload = "metadata";
+    const finish = (val) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      audio.onloadedmetadata = null;
+      audio.ondurationchange = null;
+      audio.onerror = null;
+      try {
+        audio.removeAttribute("src");
+        audio.load();
+      } catch {
+        /* noop */
+      }
+      if (url) {
+        try {
+          URL.revokeObjectURL(url);
+        } catch {
+          /* noop */
+        }
+      }
+      const n = Math.round(Number(val) || 0);
+      resolve(Number.isFinite(n) && n >= 3 && n <= 43200 ? n : 0);
+    };
+    const timer = setTimeout(() => finish(0), timeoutMs);
+    const check = () => {
+      if (Number.isFinite(audio.duration) && audio.duration >= 3) finish(audio.duration);
+    };
+    audio.onloadedmetadata = check;
+    audio.ondurationchange = check;
+    audio.onerror = () => finish(0);
+    try {
+      url = URL.createObjectURL(blob);
+      audio.src = url;
+    } catch {
+      finish(0);
+    }
+  });
+}
+
+const artObjectUrlCache = new Map();
+
+async function cacheOfflineArtwork(uid, artworkUrl) {
+  if (!uid || !artworkUrl || !isOfflineSupported()) return false;
+  if (!/^https?:\/\//i.test(String(artworkUrl).trim())) return false;
+  try {
+    let response = null;
+    try {
+      const corsResp = await fetch(artworkUrl, { mode: "cors", credentials: "omit" });
+      if (corsResp && corsResp.ok) response = corsResp;
+    } catch {
+      /* fallback no-cors */
+    }
+    if (!response) {
+      const opaqueResp = await fetch(artworkUrl, { mode: "no-cors", credentials: "omit" });
+      if (opaqueResp && (opaqueResp.type === "opaque" || opaqueResp.ok)) {
+        response = opaqueResp;
+      }
+    }
+    if (!response) return false;
+    const artCache = await caches.open(OFFLINE_ART_CACHE_NAME);
+    await artCache.put(artCacheUrlFor(uid), response);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function getOfflineArtworkObjectUrl(uid) {
+  if (!uid || !isOfflineSupported()) return "";
+  if (artObjectUrlCache.has(uid)) return artObjectUrlCache.get(uid) || "";
+  try {
+    const artCache = await caches.open(OFFLINE_ART_CACHE_NAME);
+    const match = await artCache.match(artCacheUrlFor(uid));
+    if (!match || match.type === "opaque") {
+      artObjectUrlCache.set(uid, "");
+      return "";
+    }
+    const blob = await match.blob();
+    if (!blob || blob.size < 64) {
+      artObjectUrlCache.set(uid, "");
+      return "";
+    }
+    const url = URL.createObjectURL(blob);
+    artObjectUrlCache.set(uid, url);
+    return url;
+  } catch {
+    return "";
+  }
 }
 
 export function formatBytes(bytes) {
@@ -239,14 +345,23 @@ export async function downloadTrackOffline(track) {
       return { ok: false, reason: "cancelled", message: "Descarga cancelada." };
     }
 
+    const existingDuration = Math.round(Number(track.duration) || 0);
+    const detectedDuration = existingDuration > 0 ? existingDuration : await probeBlobDuration(blob);
+    const artCached = await cacheOfflineArtwork(track.uid, track.artwork);
+
     state.offline.set(track.uid, {
       ...track,
+      duration: detectedDuration || existingDuration || 0,
       savedAt: Date.now(),
       sizeBytes: blob.size,
       mime,
+      ...(artCached ? { artCached: true } : {}),
       ...(savedAudioInfo ? { audioInfo: savedAudioInfo } : {}),
     });
     saveOfflineMeta();
+    if (detectedDuration > 0) {
+      updateTrackDuration(track.uid, detectedDuration);
+    }
     return { ok: true, sizeBytes: blob.size };
   } catch (error) {
     if (error?.name === "AbortError" || controller.signal.aborted) {
@@ -270,6 +385,8 @@ export async function removeOfflineTrack(uid) {
     try {
       const cache = await caches.open(OFFLINE_CACHE_NAME);
       await cache.delete(cacheUrlFor(uid));
+      const artCache = await caches.open(OFFLINE_ART_CACHE_NAME);
+      await artCache.delete(artCacheUrlFor(uid));
     } catch {
       /* noop */
     }
@@ -294,6 +411,7 @@ export async function clearAllOffline() {
   if (isOfflineSupported()) {
     try {
       await caches.delete(OFFLINE_CACHE_NAME);
+      await caches.delete(OFFLINE_ART_CACHE_NAME);
     } catch {
       /* noop */
     }
@@ -350,5 +468,71 @@ export async function getOfflineObjectUrl(uid) {
     return URL.createObjectURL(blob);
   } catch {
     return "";
+  }
+}
+
+let durationRepairRunning = false;
+
+/**
+ * Autocuración local (100% sin internet): lee la duración real de los archivos
+ * ya descargados en caché cuya duración quedó en 0:00 (por ejemplo, importados
+ * desde Google Takeout) y actualiza Descargas, Favoritos, Listas y Cola.
+ */
+export async function repairMissingOfflineDurations() {
+  if (durationRepairRunning || !isOfflineSupported()) return 0;
+  const targets = [...state.offline.values()].filter((t) => t?.uid && !(Number(t.duration) > 0));
+  if (!targets.length) return 0;
+  durationRepairRunning = true;
+  let fixed = 0;
+  try {
+    const cache = await caches.open(OFFLINE_CACHE_NAME);
+    for (const item of targets) {
+      if (!state.offline.has(item.uid)) continue;
+      try {
+        const match = await cache.match(cacheUrlFor(item.uid));
+        if (!match) continue;
+        const blob = await match.blob();
+        const dur = await probeBlobDuration(blob, 2200);
+        if (dur > 0 && updateTrackDuration(item.uid, dur)) {
+          fixed += 1;
+        }
+      } catch {
+        /* continuar con la siguiente pista */
+      }
+      // Ceder el hilo principal brevemente para mantener la interfaz a 60 fps.
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+  } catch {
+    /* noop */
+  } finally {
+    durationRepairRunning = false;
+  }
+  return fixed;
+}
+
+/**
+ * Comprueba silenciosamente que los archivos registrados en state.offline
+ * sigan existiendo en la caché local (por si el sistema operativo liberó espacio).
+ */
+export async function verifyOfflineCacheIntegrity() {
+  if (!isOfflineSupported() || !state.offline.size) return 0;
+  try {
+    const cache = await caches.open(OFFLINE_CACHE_NAME);
+    const keys = await cache.keys();
+    const presentUrls = new Set(keys.map((req) => req.url));
+    let removed = 0;
+    for (const uid of [...state.offline.keys()]) {
+      if (!presentUrls.has(cacheUrlFor(uid))) {
+        state.offline.delete(uid);
+        removed += 1;
+      }
+    }
+    if (removed > 0) {
+      saveOfflineMeta();
+      emit("offlinechange", { evictedCount: removed });
+    }
+    return removed;
+  } catch {
+    return 0;
   }
 }

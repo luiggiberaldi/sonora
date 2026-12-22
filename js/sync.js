@@ -25,6 +25,9 @@ import {
 import { toast } from "./ui.js";
 
 export const MAX_ROOM_DEVICES = 4;
+export const CHAT_MAX_LENGTH = 160;
+export const CHAT_MAX_MESSAGES = 50;
+export const CHAT_MAX_STICKER_CHARS = 75000; // ~55 KB base64 máx.
 const SIGNAL_HOST = "0.peerjs.com";
 const SIGNAL_PATH = "/peerjs";
 const SIGNAL_KEY = "peerjs";
@@ -32,6 +35,7 @@ const ROOM_PREFIX = "sonora-r-";
 const CODE_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"; // Sin 0/O ni 1/I/L
 const OFFSET_STORAGE_KEY = "sonora:v1:sync_offset_ms";
 const DEVICE_NAME_KEY = "sonora:v1:sync_device_name";
+const DEVICE_NAME_CUSTOM_KEY = "sonora:v1:sync_device_name_custom";
 const ICE_SERVERS = [
   { urls: "stun:stun.l.google.com:19302" },
   { urls: "stun:stun1.l.google.com:19302" },
@@ -119,11 +123,50 @@ function readStoredOffset() {
 
 function readStoredDeviceName() {
   try {
+    const isCustom = localStorage.getItem(DEVICE_NAME_CUSTOM_KEY) === "1";
     const raw = String(localStorage.getItem(DEVICE_NAME_KEY) || "").trim();
-    return raw ? raw.slice(0, 24) : defaultDeviceName();
+    if (isCustom && raw) return raw.slice(0, 24);
+    return "";
   } catch {
-    return defaultDeviceName();
+    return "";
   }
+}
+
+export function hasCustomDeviceName() {
+  return Boolean(String(syncState.deviceName || "").trim());
+}
+
+export function validateDeviceName(raw) {
+  const clean = String(raw ?? "").replace(/\s+/g, " ").trim();
+  if (!clean) return { valid: false, name: "", reason: "Escribe tu nombre para entrar a la sala." };
+  if (clean.length < 2) return { valid: false, name: clean, reason: "Tu nombre debe tener al menos 2 caracteres." };
+  return { valid: true, name: clean.slice(0, 24), reason: "" };
+}
+
+export function validateChatText(raw) {
+  const clean = String(raw ?? "").replace(/\r\n?/g, "\n").trim();
+  const len = Array.from(clean).length;
+  if (!clean) return { valid: false, text: "", reason: "Escribe un mensaje." };
+  if (len > CHAT_MAX_LENGTH) {
+    return { valid: false, text: clean, reason: `Máximo ${CHAT_MAX_LENGTH} caracteres.` };
+  }
+  return { valid: true, text: clean, reason: "" };
+}
+
+export function validateStickerPayload(sticker) {
+  if (typeof sticker !== "string") return { valid: false, reason: "Sticker no válido." };
+  const clean = sticker.trim();
+  if (!clean) return { valid: false, reason: "Sticker vacío." };
+  if (/^builtin:[a-z0-9_-]{2,32}$/i.test(clean)) {
+    return { valid: true, sticker: clean, reason: "" };
+  }
+  if (/^data:image\/(webp|png|jpeg|gif);base64,[A-Za-z0-9+/=]+$/i.test(clean)) {
+    if (clean.length > CHAT_MAX_STICKER_CHARS) {
+      return { valid: false, reason: "El sticker es demasiado pesado." };
+    }
+    return { valid: true, sticker: clean, reason: "" };
+  }
+  return { valid: false, reason: "Formato de sticker no compatible." };
 }
 
 function randomToken(len = 10) {
@@ -189,6 +232,8 @@ const syncState = {
   autoplayBlocked: false,
   error: "",
   peers: [], // [{ id, name, role, rttMs }]
+  chatMessages: [], // [{ id, senderId, senderName, kind, text, sticker, ts }]
+  unreadChat: 0,
 };
 
 let ws = null;
@@ -215,6 +260,9 @@ let lastAudioDriftTickMs = 0;
 let lastAudioPingMs = 0;
 let lastHostBroadcastMs = 0;
 
+let handoffInProgress = false;
+let handoffTimer = null;
+
 function notifySyncUI() {
   emit("syncchange", getSyncStatus());
 }
@@ -222,6 +270,7 @@ function notifySyncUI() {
 export function getSyncStatus() {
   return {
     ...syncState,
+    myPeerId,
     formattedCode: formatRoomCode(syncState.code),
     active: syncState.status === "open" || syncState.status === "connecting",
     peerCount: syncState.status === "open" ? 1 + syncState.peers.length : 0,
@@ -244,18 +293,25 @@ function buildShareText() {
 }
 
 export function setDeviceName(name) {
-  const clean = String(name || "").trim().slice(0, 24) || defaultDeviceName();
+  const clean = String(name || "").replace(/\s+/g, " ").trim().slice(0, 24);
   syncState.deviceName = clean;
   try {
-    localStorage.setItem(DEVICE_NAME_KEY, clean);
+    if (clean) {
+      localStorage.setItem(DEVICE_NAME_KEY, clean);
+      localStorage.setItem(DEVICE_NAME_CUSTOM_KEY, "1");
+    } else {
+      localStorage.removeItem(DEVICE_NAME_KEY);
+      localStorage.removeItem(DEVICE_NAME_CUSTOM_KEY);
+    }
   } catch {
     /* noop */
   }
+  const effectiveName = clean || defaultDeviceName();
   if (syncState.status === "open") {
     if (syncState.role === "host") {
       broadcastPeerList();
     } else if (syncState.role === "guest") {
-      sendToHost({ t: "hello", name: clean });
+      sendToHost({ t: "hello", name: effectiveName });
     }
   }
   notifySyncUI();
@@ -546,6 +602,7 @@ async function acceptGuestOffer(remoteId, payload) {
       refreshHostPeersList();
       broadcastPeerList();
       sendSnapshotTo(entry, buildRoomSnapshot("welcome"));
+      sendChatHistoryTo(entry);
       notifySyncUI();
     };
     dc.onmessage = (msgEv) => {
@@ -621,10 +678,68 @@ function refreshHostPeersList() {
 function broadcastPeerList() {
   refreshHostPeersList();
   const list = [
-    { id: myPeerId, name: syncState.deviceName, role: "host", rttMs: 0 },
+    { id: myPeerId, name: syncState.deviceName || defaultDeviceName(), role: "host", rttMs: 0 },
     ...syncState.peers,
   ];
   broadcastRaw({ t: "peers", peers: list, djOnly: syncState.djOnly });
+}
+
+function sendChatHistoryTo(entry) {
+  if (!entry?.dc || entry.dc.readyState !== "open" || !syncState.chatMessages.length) return;
+  try {
+    entry.dc.send(JSON.stringify({ t: "chat-history", messages: syncState.chatMessages.slice(-30) }));
+  } catch {
+    /* noop */
+  }
+}
+
+function sanitizeIncomingChat(raw, fallbackSenderId, fallbackSenderName) {
+  if (!raw || typeof raw !== "object") return null;
+  const kind = raw.kind === "sticker" ? "sticker" : raw.kind === "system" ? "system" : "text";
+  const id = String(raw.id || `m_${Date.now().toString(36)}_${randomToken(6)}`).slice(0, 48);
+  const senderId = String(fallbackSenderId || raw.senderId || "").slice(0, 48);
+  const senderName = String(fallbackSenderName || raw.senderName || "Equipo").trim().slice(0, 24) || "Equipo";
+  const ts = Number.isFinite(Number(raw.ts)) ? Number(raw.ts) : Date.now();
+
+  if (kind === "sticker") {
+    const check = validateStickerPayload(raw.sticker);
+    if (!check.valid) return null;
+    return { id, senderId, senderName, kind: "sticker", text: "", sticker: check.sticker, ts };
+  }
+  const check = validateChatText(raw.text);
+  if (!check.valid) return null;
+  return { id, senderId, senderName, kind, text: check.text, sticker: "", ts };
+}
+
+function appendChatMessage(msg, { isSelf = false, silent = false } = {}) {
+  if (!msg || !msg.id) return false;
+  if (syncState.chatMessages.some((m) => m.id === msg.id)) return false;
+  syncState.chatMessages.push(msg);
+  if (syncState.chatMessages.length > CHAT_MAX_MESSAGES) {
+    syncState.chatMessages.splice(0, syncState.chatMessages.length - CHAT_MAX_MESSAGES);
+  }
+  if (!isSelf && msg.kind !== "system" && !silent) {
+    syncState.unreadChat += 1;
+  }
+  emit("sync:chat-message", { message: msg, isSelf, silent });
+  notifySyncUI();
+  return true;
+}
+
+function pushSystemChatMessage(text, { broadcast = false } = {}) {
+  const msg = {
+    id: `sys_${Date.now().toString(36)}_${randomToken(5)}`,
+    senderId: "system",
+    senderName: "Sonora",
+    kind: "system",
+    text: String(text || "").slice(0, CHAT_MAX_LENGTH),
+    sticker: "",
+    ts: Date.now(),
+  };
+  appendChatMessage(msg, { isSelf: true, silent: true });
+  if (broadcast && syncState.role === "host") {
+    broadcastRaw({ t: "chat", msg });
+  }
 }
 
 function broadcastRaw(obj) {
@@ -720,6 +835,14 @@ function handleHostDataMessage(entry, raw) {
 
   if (msg.t === "request-sync") {
     sendSnapshotTo(entry, buildRoomSnapshot("resync"));
+    return;
+  }
+
+  if (msg.t === "chat" && msg.msg) {
+    const clean = sanitizeIncomingChat(msg.msg, entry.id, entry.name);
+    if (!clean || clean.kind === "system") return;
+    appendChatMessage(clean, { isSelf: false });
+    broadcastRaw({ t: "chat", msg: clean });
     return;
   }
 
@@ -867,6 +990,37 @@ function handleGuestDataMessage(raw) {
     return;
   }
 
+  if (msg.t === "chat" && msg.msg) {
+    const clean = sanitizeIncomingChat(msg.msg);
+    if (!clean) return;
+    const isSelf = clean.senderId === myPeerId;
+    appendChatMessage(clean, { isSelf });
+    return;
+  }
+
+  if (msg.t === "chat-history" && Array.isArray(msg.messages)) {
+    for (const rawItem of msg.messages.slice(-30)) {
+      const clean = sanitizeIncomingChat(rawItem);
+      if (clean) appendChatMessage(clean, { isSelf: clean.senderId === myPeerId, silent: true });
+    }
+    return;
+  }
+
+  if (msg.t === "kicked") {
+    const by = String(msg.by || "el anfitrión").slice(0, 24);
+    leaveRoom({ silent: true });
+    syncState.status = "error";
+    syncState.error = `Fuiste retirado de la sala por ${by}.`;
+    notifySyncUI();
+    toast(syncState.error, "error", 4200);
+    return;
+  }
+
+  if (msg.t === "handoff" && msg.newCode && msg.newHostId) {
+    handleGuestHandoff(msg);
+    return;
+  }
+
   if (msg.t === "state" && msg.snapshot) {
     applyHostSnapshot(msg.snapshot);
   }
@@ -1008,53 +1162,65 @@ function applyDriftCorrection({ forceSeek = false } = {}) {
 
 /* ----------------------------- API pública de sala -------------------------- */
 
-export async function createRoom() {
-  leaveRoom({ silent: true });
+export async function createRoom({ fixedCode = "", preserveChat = null, djOnly = false, silent = false } = {}) {
+  leaveRoom({ silent: true, preserveHandoffFlag: Boolean(fixedCode) });
   syncState.status = "connecting";
   syncState.role = "host";
-  syncState.djOnly = false;
+  syncState.djOnly = Boolean(djOnly);
   syncState.error = "";
   syncState.peers = [];
   syncState.autoplayBlocked = false;
+  if (Array.isArray(preserveChat) && preserveChat.length) {
+    syncState.chatMessages = preserveChat.slice(-CHAT_MAX_MESSAGES);
+  }
   notifySyncUI();
 
-  for (let attempt = 0; attempt < 3; attempt += 1) {
-    const code = generateRoomCode();
+  const normalizedFixed = normalizeRoomCode(fixedCode);
+  const maxAttempts = normalizedFixed.length === 6 ? 1 : 3;
+
+  for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+    const code = normalizedFixed.length === 6 ? normalizedFixed : generateRoomCode();
     const peerId = `${ROOM_PREFIX}${code.toLowerCase()}`;
     try {
       await openSignaling(peerId);
+      handoffInProgress = false;
       syncState.code = code;
       syncState.status = "open";
       syncState.error = "";
       bindAudioSyncController();
       startHostHeartbeat();
       notifySyncUI();
-      toast(`Sala creada: ${formatRoomCode(code)}`, "success", 3200);
+      if (!silent) toast(`Sala creada: ${formatRoomCode(code)}`, "success", 3200);
       return { ok: true, code };
     } catch (err) {
-      if (err?.message === "ID_TAKEN" && attempt < 2) continue;
+      if (err?.message === "ID_TAKEN" && attempt < maxAttempts - 1) continue;
+      handoffInProgress = false;
       failRoom(err?.message || "No se pudo crear la sala.");
       return { ok: false, error: syncState.error };
     }
   }
+  handoffInProgress = false;
   failRoom("No se pudo reservar un código de sala libre.");
   return { ok: false, error: syncState.error };
 }
 
-export async function joinRoom(rawCode) {
+export async function joinRoom(rawCode, { preserveChat = null, silent = false, retryOnFail = 0 } = {}) {
   const code = normalizeRoomCode(rawCode);
   if (code.length !== 6) {
     toast("Escribe el código completo de 6 letras/números.", "error", 2800);
     return { ok: false, error: "Código incompleto" };
   }
 
-  leaveRoom({ silent: true });
+  leaveRoom({ silent: true, preserveHandoffFlag: retryOnFail > 0 || Boolean(preserveChat) });
   syncState.status = "connecting";
   syncState.role = "guest";
   syncState.code = code;
   syncState.error = "";
   syncState.peers = [];
   syncState.autoplayBlocked = false;
+  if (Array.isArray(preserveChat) && preserveChat.length) {
+    syncState.chatMessages = preserveChat.slice(-CHAT_MAX_MESSAGES);
+  }
   clockSamples.length = 0;
   notifySyncUI();
 
@@ -1064,6 +1230,13 @@ export async function joinRoom(rawCode) {
   try {
     await openSignaling(guestPeerId);
   } catch (err) {
+    if (retryOnFail > 0) {
+      handoffTimer = setTimeout(() => {
+        joinRoom(code, { preserveChat, silent, retryOnFail: retryOnFail - 1 });
+      }, 1200);
+      return { ok: false, retrying: true };
+    }
+    handoffInProgress = false;
     failRoom(err?.message || "No se pudo conectar al enlace de salas.");
     return { ok: false, error: syncState.error };
   }
@@ -1075,9 +1248,14 @@ export async function joinRoom(rawCode) {
 
   connectTimeout = setTimeout(() => {
     if (syncState.status === "connecting") {
-      failRoom("La sala no respondió. Verifica que el código esté activo en el otro dispositivo.");
+      if (retryOnFail > 0) {
+        joinRoom(code, { preserveChat, silent, retryOnFail: retryOnFail - 1 });
+      } else {
+        handoffInProgress = false;
+        failRoom("La sala no respondió. Verifica que el código esté activo en el otro dispositivo.");
+      }
     }
-  }, 12000);
+  }, retryOnFail > 0 ? 4500 : 12000);
 
   pc.onicecandidate = (ev) => {
     if (ev.candidate) {
@@ -1092,18 +1270,20 @@ export async function joinRoom(rawCode) {
   dc.onopen = () => {
     clearTimeout(connectTimeout);
     connectTimeout = null;
+    handoffInProgress = false;
     syncState.status = "open";
     syncState.error = "";
     bindAudioSyncController();
-    sendToHost({ t: "hello", name: syncState.deviceName });
+    sendToHost({ t: "hello", name: syncState.deviceName || defaultDeviceName() });
     startGuestTimers();
     notifySyncUI();
-    toast(`Conectado a la sala ${formatRoomCode(code)}`, "success", 2800);
+    if (!silent) toast(`Conectado a la sala ${formatRoomCode(code)}`, "success", 2800);
   };
 
   dc.onmessage = (ev) => handleGuestDataMessage(ev.data);
 
   dc.onclose = () => {
+    if (handoffInProgress) return;
     if (syncState.status === "open") {
       toast("La sala se cerró o se perdió la conexión.", "info", 3200);
       leaveRoom({ silent: true });
@@ -1111,6 +1291,7 @@ export async function joinRoom(rawCode) {
   };
 
   pc.onconnectionstatechange = () => {
+    if (handoffInProgress) return;
     if (["failed", "closed"].includes(pc.connectionState) && syncState.status !== "idle") {
       failRoom("Se perdió la conexión con el anfitrión de la sala.");
     }
@@ -1133,8 +1314,163 @@ export async function joinRoom(rawCode) {
     });
     return { ok: true, code };
   } catch {
+    handoffInProgress = false;
     failRoom("No se pudo iniciar la conexión con la sala.");
     return { ok: false, error: syncState.error };
+  }
+}
+
+/* --------------------- Sonora Chat, Expulsión y Relevo ---------------------- */
+
+export function sendChatMessage({ text = "", sticker = "" } = {}) {
+  if (syncState.status !== "open") {
+    return { ok: false, error: "Conéctate primero a una sala." };
+  }
+  const isSticker = Boolean(sticker);
+  let msg = null;
+  const senderName = syncState.deviceName || defaultDeviceName();
+
+  if (isSticker) {
+    const check = validateStickerPayload(sticker);
+    if (!check.valid) return { ok: false, error: check.reason };
+    msg = {
+      id: `m_${Date.now().toString(36)}_${randomToken(6)}`,
+      senderId: myPeerId,
+      senderName,
+      kind: "sticker",
+      text: "",
+      sticker: check.sticker,
+      ts: Date.now(),
+    };
+  } else {
+    const check = validateChatText(text);
+    if (!check.valid) return { ok: false, error: check.reason };
+    msg = {
+      id: `m_${Date.now().toString(36)}_${randomToken(6)}`,
+      senderId: myPeerId,
+      senderName,
+      kind: "text",
+      text: check.text,
+      sticker: "",
+      ts: Date.now(),
+    };
+  }
+
+  if (syncState.role === "host") {
+    appendChatMessage(msg, { isSelf: true });
+    broadcastRaw({ t: "chat", msg });
+    return { ok: true, message: msg };
+  }
+
+  const sent = sendToHost({ t: "chat", msg });
+  if (!sent) return { ok: false, error: "No se pudo enviar el mensaje." };
+  appendChatMessage(msg, { isSelf: true });
+  return { ok: true, message: msg };
+}
+
+export function markChatRead() {
+  if (syncState.unreadChat === 0) return;
+  syncState.unreadChat = 0;
+  notifySyncUI();
+}
+
+export function clearChatMessages() {
+  syncState.chatMessages = [];
+  syncState.unreadChat = 0;
+  notifySyncUI();
+}
+
+export function kickPeer(peerId) {
+  if (syncState.role !== "host" || syncState.status !== "open") return false;
+  const entry = connections.get(peerId);
+  if (!entry) return false;
+  const targetName = entry.name || "Invitado";
+  try {
+    entry.dc?.send(JSON.stringify({ t: "kicked", by: syncState.deviceName || "el anfitrión" }));
+  } catch {
+    /* noop */
+  }
+  pushSystemChatMessage(`${targetName} fue retirado de la sala`, { broadcast: true });
+  setTimeout(() => {
+    closePeerEntry(peerId);
+    refreshHostPeersList();
+    broadcastPeerList();
+    notifySyncUI();
+  }, 140);
+  toast(`${targetName} fue retirado de la sala`, "info", 2400);
+  return true;
+}
+
+export function transferHost(targetPeerId = "", { andLeave = false } = {}) {
+  if (syncState.role !== "host" || syncState.status !== "open") return false;
+  const openEntries = [...connections.values()].filter((e) => e.dc && e.dc.readyState === "open");
+  if (!openEntries.length) {
+    toast("No hay otros equipos en la sala para pasar el relevo.", "info", 2400);
+    return false;
+  }
+  const target = (targetPeerId && connections.get(targetPeerId)) || openEntries[0];
+  if (!target || !target.dc || target.dc.readyState !== "open") return false;
+
+  const newCode = generateRoomCode();
+  const hostName = syncState.deviceName || defaultDeviceName();
+  const targetName = target.name || "Invitado";
+  const preserveChat = syncState.chatMessages.slice(-30);
+  const sysMsg = {
+    id: `sys_${Date.now().toString(36)}_${randomToken(5)}`,
+    senderId: "system",
+    senderName: "Sonora",
+    kind: "system",
+    text: `${hostName} pasó el relevo de anfitrión a ${targetName}`,
+    sticker: "",
+    ts: Date.now(),
+  };
+  preserveChat.push(sysMsg);
+
+  handoffInProgress = true;
+  broadcastRaw({
+    t: "handoff",
+    newHostId: target.id,
+    newHostName: targetName,
+    fromName: hostName,
+    newCode,
+    djOnly: syncState.djOnly,
+    chatHistory: preserveChat,
+  });
+
+  clearTimeout(handoffTimer);
+  handoffTimer = setTimeout(() => {
+    if (andLeave) {
+      handoffInProgress = false;
+      leaveRoom({ silent: true });
+      toast(`Saliste y pasaste el relevo a ${targetName}`, "success", 3000);
+    } else {
+      toast(`Relevo pasado a ${targetName}. Reconectando como invitado…`, "info", 2800);
+      joinRoom(newCode, { preserveChat, silent: true, retryOnFail: 3 });
+    }
+  }, 240);
+  return true;
+}
+
+function handleGuestHandoff(msg) {
+  const newCode = normalizeRoomCode(msg.newCode);
+  if (newCode.length !== 6) return;
+  const preserveChat = Array.isArray(msg.chatHistory) ? msg.chatHistory.slice(-30) : syncState.chatMessages.slice(-30);
+  const amNewHost = msg.newHostId === myPeerId;
+
+  handoffInProgress = true;
+  clearTimeout(handoffTimer);
+
+  if (amNewHost) {
+    toast("Ahora eres el anfitrión de la sala", "success", 3200);
+    handoffTimer = setTimeout(() => {
+      createRoom({ fixedCode: newCode, preserveChat, djOnly: Boolean(msg.djOnly), silent: true });
+    }, 180);
+  } else {
+    const newHostName = String(msg.newHostName || "otro equipo").slice(0, 24);
+    toast(`${newHostName} ahora es el anfitrión. Reconectando…`, "info", 2800);
+    handoffTimer = setTimeout(() => {
+      joinRoom(newCode, { preserveChat, silent: true, retryOnFail: 3 });
+    }, 950);
   }
 }
 
@@ -1164,12 +1500,17 @@ export function unlockGuestAudio() {
   notifySyncUI();
 }
 
-export function leaveRoom({ silent = false } = {}) {
+export function leaveRoom({ silent = false, preserveHandoffFlag = false } = {}) {
   const wasActive = syncState.status === "open" || syncState.status === "connecting";
   clearTimeout(connectTimeout);
   connectTimeout = null;
   clearTimeout(hostReconnectTimer);
   hostReconnectTimer = null;
+  if (!preserveHandoffFlag) {
+    clearTimeout(handoffTimer);
+    handoffTimer = null;
+    handoffInProgress = false;
+  }
   stopGuestTimers();
   stopHostHeartbeat();
   stopWsHeartbeat();
@@ -1220,6 +1561,8 @@ export function leaveRoom({ silent = false } = {}) {
   syncState.autoplayBlocked = false;
   syncState.error = "";
   syncState.peers = [];
+  syncState.chatMessages = [];
+  syncState.unreadChat = 0;
   notifySyncUI();
 
   if (wasActive && !silent) {

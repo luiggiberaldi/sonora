@@ -10,9 +10,11 @@ import {
   createPlaylist,
   exportBackupPayload,
   importBackupPayload,
+  isAppOffline,
   isFavorite,
   isOfflineSaved,
   markTasteResetPending,
+  offlineTracks,
   resetAllData,
   resetTasteOnly,
   saveSettings,
@@ -53,14 +55,36 @@ import {
   formatRoomCode,
   getSyncStatus,
   joinRoom,
+  kickPeer,
   leaveRoom,
+  markChatRead,
   normalizeRoomCode,
   resyncNow,
+  sendChatMessage,
   setDeviceName,
   setDjOnly,
   setManualOffsetMs,
+  transferHost,
   unlockGuestAudio,
+  validateDeviceName,
 } from "./sync.js";
+import {
+  BUILTIN_STICKERS,
+  QUICK_CHIPS,
+  QUICK_EMOJIS,
+  deleteCustomSticker,
+  getNotificationPermission,
+  importStickerFiles,
+  isChatMuted,
+  isSystemNotificationSupported,
+  listCustomStickers,
+  playChatAlertSound,
+  renderBuiltinStickerHtml,
+  requestChatNotificationPermission,
+  setChatMuted,
+  showSystemChatNotification,
+  vibrateChatAlert,
+} from "./chat.js";
 import { renderQrSvg } from "./qr.js";
 
 const dom = {};
@@ -232,6 +256,21 @@ function bindDialogs() {
       return;
     }
 
+    if (target.closest('[data-action="queue-page-prev"]')) {
+      queuePage = Math.max(1, queuePage - 1);
+      renderQueue();
+      dom.queueList?.scrollTo?.({ top: 0, behavior: "smooth" });
+      return;
+    }
+
+    if (target.closest('[data-action="queue-page-next"]')) {
+      const totalPages = Math.max(1, Math.ceil(state.player.queue.length / QUEUE_PAGE_SIZE));
+      queuePage = Math.min(totalPages, queuePage + 1);
+      renderQueue();
+      dom.queueList?.scrollTo?.({ top: 0, behavior: "smooth" });
+      return;
+    }
+
     const qRemoveBtn = target.closest('[data-action="queue-remove"]');
     if (qRemoveBtn) {
       const idx = Number(qRemoveBtn.dataset.queueIndex);
@@ -311,6 +350,7 @@ function bindDialogs() {
 
     if (target.closest("#syncCreateBtn")) {
       stopQrScanner();
+      if (!ensureSyncNameReady()) return;
       createRoom();
       return;
     }
@@ -327,6 +367,120 @@ function bindDialogs() {
 
     if (target.closest("#syncCancelBtn") || target.closest("#syncLeaveBtn")) {
       leaveRoom();
+      return;
+    }
+
+    if (target.closest("#syncLeaveHandoffBtn")) {
+      haptic("tick");
+      transferHost("", { andLeave: true });
+      return;
+    }
+
+    const handoffBtn = target.closest("[data-sync-handoff]");
+    if (handoffBtn) {
+      haptic("tick");
+      transferHost(handoffBtn.dataset.syncHandoff || "", { andLeave: false });
+      return;
+    }
+
+    const kickBtn = target.closest("[data-sync-kick]");
+    if (kickBtn) {
+      haptic("tick");
+      kickPeer(kickBtn.dataset.syncKick || "");
+      return;
+    }
+
+    const syncTabBtn = target.closest("[data-sync-tab]");
+    if (syncTabBtn) {
+      haptic("tick");
+      setActiveSyncTab(syncTabBtn.dataset.syncTab || "room");
+      return;
+    }
+
+    if (target.closest("#syncChatNotifBtn")) {
+      handleChatNotificationToggle();
+      return;
+    }
+
+    if (target.closest("#syncChatMuteBtn")) {
+      const nextMuted = !isChatMuted();
+      setChatMuted(nextMuted);
+      renderChatToolbarState();
+      toast(nextMuted ? "Alertas de Sonora Chat silenciadas" : "Alertas de Sonora Chat activadas", "info", 2000);
+      return;
+    }
+
+    const chipBtn = target.closest("[data-chat-chip]");
+    if (chipBtn) {
+      const text = chipBtn.dataset.chatChip || "";
+      if (text) {
+        haptic("tick");
+        const res = sendChatMessage({ text });
+        if (!res.ok && res.error) toast(res.error, "error", 2200);
+      }
+      return;
+    }
+
+    if (target.closest("#syncChatEmojiBtn")) {
+      toggleChatTray("emoji");
+      return;
+    }
+
+    if (target.closest("#syncChatStickerBtn")) {
+      toggleChatTray("builtin");
+      return;
+    }
+
+    if (target.closest("#syncChatTrayCloseBtn")) {
+      closeChatTray();
+      return;
+    }
+
+    const trayTabBtn = target.closest("[data-chat-tray-tab]");
+    if (trayTabBtn) {
+      setChatTrayTab(trayTabBtn.dataset.chatTrayTab || "emoji");
+      return;
+    }
+
+    const emojiBtn = target.closest("[data-chat-emoji]");
+    if (emojiBtn) {
+      insertChatEmoji(emojiBtn.dataset.chatEmoji || "");
+      return;
+    }
+
+    const delStickerBtn = target.closest("[data-del-sticker]");
+    if (delStickerBtn) {
+      const id = delStickerBtn.dataset.delSticker || "";
+      if (id) {
+        deleteCustomSticker(id).then(() => {
+          refreshCustomStickersUI();
+          toast("Sticker eliminado de tu colección", "info", 1800);
+        });
+      }
+      return;
+    }
+
+    const stickerBtn = target.closest("[data-chat-sticker]");
+    if (stickerBtn) {
+      const payload = stickerBtn.dataset.chatSticker || "";
+      if (payload) {
+        haptic("tick");
+        const res = sendChatMessage({ sticker: payload });
+        if (!res.ok && res.error) {
+          toast(res.error, "error", 2400);
+        } else {
+          closeChatTray();
+        }
+      }
+      return;
+    }
+
+    if (target.closest("#syncStickerImportBtn")) {
+      const fileInput = el("syncStickerFileInput");
+      if (fileInput instanceof HTMLInputElement) {
+        fileInput.value = "";
+        fileInput.click();
+      }
       return;
     }
 
@@ -378,9 +532,22 @@ function bindDialogs() {
       handleCreateAndAdd();
     } else if (form.id === "syncJoinForm") {
       event.preventDefault();
+      if (!ensureSyncNameReady()) return;
       const input = el("syncJoinInput");
       if (input instanceof HTMLInputElement) {
         joinRoom(input.value);
+      }
+    } else if (form.id === "syncChatForm") {
+      event.preventDefault();
+      const input = el("syncChatInput");
+      if (input instanceof HTMLInputElement) {
+        const res = sendChatMessage({ text: input.value });
+        if (res.ok) {
+          input.value = "";
+          closeChatTray();
+        } else if (res.error) {
+          toast(res.error, "error", 2200);
+        }
       }
     }
   });
@@ -415,7 +582,12 @@ function bindDialogs() {
       return;
     }
     if (target.id === "syncDeviceNameInput") {
+      target.classList.remove("is-invalid");
       setDeviceName(target.value);
+      return;
+    }
+    if (target.id === "syncStickerFileInput" && target.files?.length) {
+      handleStickerImport(target.files);
       return;
     }
     if (target.id === "settingInfinite" || target.id === "queueInfiniteToggle") {
@@ -772,31 +944,100 @@ function renderUpNextPanel() {
   emit("ui:refresh");
 }
 
+const QUEUE_PAGE_SIZE = 30;
+let queuePage = 1;
+
+function syncQueueTunerLabels(offline) {
+  const tuner = document.getElementById("queueTuner");
+  if (!tuner) return;
+  const map = offline
+    ? { balanced: "Más reproducidas", discover: "Aleatorio local", artist: "Este artista" }
+    : { balanced: "Equilibrado", discover: "Descubrir más", artist: "Este artista" };
+  tuner.querySelectorAll("[data-radio-tune]").forEach((btn) => {
+    const mode = btn.dataset.radioTune;
+    if (mode && map[mode]) btn.textContent = map[mode];
+  });
+}
+
+function queueOfflineNoticeHtml(queue) {
+  if (!isAppOffline()) return "";
+  const dlCount = offlineTracks().length;
+  const offlineInQueue = queue.filter((t) => isOfflineSaved(t?.uid)).length;
+  const hasOnlineOnly = queue.length > offlineInQueue;
+  const text = !dlCount
+    ? "Sin conexión · Aún no tienes canciones descargadas."
+    : hasOnlineOnly
+      ? `Sin conexión · ${offlineInQueue} de ${queue.length} en esta cola están descargadas.`
+      : `Sin conexión · Reproduciendo tus descargas (${dlCount} disponibles).`;
+  const btn =
+    dlCount > 0 && (hasOnlineOnly || queue.length === 0)
+      ? `<button class="btn btn-primary btn-sm" type="button" data-action="load-offline-queue">${icon("download")} Cargar descargas</button>`
+      : "";
+  return `<div class="queue-offline-bar"><span>${escapeHtml(text)}</span>${btn}</div>`;
+}
+
 function renderQueue() {
   if (!dom.queueList) return;
   const p = state.player;
   const queue = p.queue;
+  const offline = isAppOffline();
+  syncQueueTunerLabels(offline);
+
   if (dom.queueEyebrow) {
-    dom.queueEyebrow.textContent = p.mixSeed?.title ? `Mix basado en «${p.mixSeed.title}»` : "Sesión actual";
+    dom.queueEyebrow.textContent = offline
+      ? "Modo sin conexión · Descargas"
+      : p.mixSeed?.title
+        ? `Mix basado en «${p.mixSeed.title}»`
+        : "Sesión actual";
   }
   if (dom.queueSaveMix) {
     dom.queueSaveMix.hidden = queue.length < 2;
   }
   if (dom.queueCount) {
     dom.queueCount.textContent = p.mixLoading
-      ? "· cargando mix…"
+      ? "Cargando mix…"
       : queue.length
         ? `${queue.length} ${queue.length === 1 ? "canción" : "canciones"}`
         : "";
   }
-  dom.queueList.innerHTML = queue.length
-    ? `<div data-context="queue">${trackList(queue, { queueMode: true })}</div>`
-    : emptyState({
-        iconName: "queue",
-        title: "La cola está vacía",
-        text: "Pulsa reproducir en cualquier canción y aparecerá aquí junto al mix recomendado.",
-        extraClass: "empty-state--compact",
-      });
+
+  const offlineBarHtml = queueOfflineNoticeHtml(queue);
+  if (queue.length) {
+    const totalPages = Math.max(1, Math.ceil(queue.length / QUEUE_PAGE_SIZE));
+    queuePage = Math.min(totalPages, Math.max(1, queuePage));
+    const startIdx = (queuePage - 1) * QUEUE_PAGE_SIZE;
+    const slice = queue.slice(startIdx, startIdx + QUEUE_PAGE_SIZE);
+    const pagerHtml =
+      totalPages > 1
+        ? `<nav class="pagination-bar pagination-bar--compact" aria-label="Paginación de la cola">
+            <button class="btn btn-ghost btn-sm pagination-btn" type="button" data-action="queue-page-prev" ${queuePage <= 1 ? "disabled" : ""}>${icon("chevronLeft")} Anterior</button>
+            <span class="pagination-info">Pág. <strong>${queuePage}</strong>/${totalPages}</span>
+            <button class="btn btn-ghost btn-sm pagination-btn" type="button" data-action="queue-page-next" ${queuePage >= totalPages ? "disabled" : ""}>Siguiente ${icon("chevronRight")}</button>
+          </nav>`
+        : "";
+    dom.queueList.innerHTML = `${offlineBarHtml}<div data-context="queue">${trackList(slice, {
+      queueMode: true,
+      queueOffset: startIdx,
+      totalCount: queue.length,
+    })}</div>${pagerHtml}`;
+  } else {
+    const dlCount = offlineTracks().length;
+    dom.queueList.innerHTML = `${offlineBarHtml}${emptyState({
+      iconName: offline ? "download" : "queue",
+      title: offline && dlCount ? "Tus descargas están listas" : "La cola está vacía",
+      text: offline
+        ? dlCount
+          ? `Tienes ${dlCount} canciones guardadas en este dispositivo para escuchar sin internet.`
+          : "No hay internet y aún no tienes canciones descargadas en este dispositivo."
+        : "Pulsa reproducir en cualquier canción y aparecerá aquí junto al mix recomendado.",
+      actionHtml:
+        offline && dlCount
+          ? `<button class="btn btn-primary btn-sm" type="button" data-action="load-offline-queue">${icon("play")} Reproducir descargas</button>
+             <button class="btn btn-ghost btn-sm" type="button" data-action="load-offline-queue" data-shuffle="1">${icon("shuffle")} Aleatorio</button>`
+          : "",
+      extraClass: "empty-state--compact",
+    })}`;
+  }
   if (dom.queueInfiniteToggle) dom.queueInfiniteToggle.checked = Boolean(state.settings.infiniteAutoplay);
   if (dom.queueHint) dom.queueHint.textContent = queueHintText();
   renderUpNextPanel();
@@ -804,12 +1045,23 @@ function renderQueue() {
 }
 
 function queueHintText() {
+  if (isAppOffline()) {
+    return state.settings.infiniteAutoplay
+      ? "Sin conexión: al terminar la cola, Sonora continuará con tus canciones descargadas."
+      : "Sin conexión: la música se detendrá al terminar esta cola.";
+  }
   return state.settings.infiniteAutoplay
     ? "Radio infinita activada: al terminar la cola, Sonora añadirá más música relacionada de YouTube."
     : "Radio infinita desactivada: al terminar la cola, la música se detendrá.";
 }
 
 function openQueueDialog() {
+  const p = state.player;
+  if (p.index >= 0 && p.queue.length > QUEUE_PAGE_SIZE) {
+    queuePage = Math.floor(p.index / QUEUE_PAGE_SIZE) + 1;
+  } else {
+    queuePage = 1;
+  }
   renderQueue();
   openDialog(dom.queueDialog);
   focusLater(dom.queueDialog?.querySelector("[data-close-dialog]"));
@@ -2093,10 +2345,25 @@ export function initOverlays() {
 
   on("backendchange", () => {
     syncBackendUI();
+    if (dom.queueDialog?.open) renderQueue();
+  });
+
+  on("networkchange", () => {
+    if (dom.queueDialog?.open) renderQueue();
+    if (dom.nowPlaying?.open && activeNpTab === "upnext") renderUpNextPanel();
+  });
+
+  on("trackmeta", () => {
+    if (dom.queueDialog?.open) renderQueue();
+    if (dom.nowPlaying?.open && activeNpTab === "upnext") renderUpNextPanel();
   });
 
   on("syncchange", (st) => {
     renderSyncUI(st);
+  });
+
+  on("sync:chat-message", ({ message, isSelf, silent } = {}) => {
+    handleIncomingChatAlert(message, { isSelf, silent });
   });
 
   on("sync:open-prefill", ({ code } = {}) => {
@@ -2105,7 +2372,33 @@ export function initOverlays() {
 
   el("syncDialog")?.addEventListener("close", () => {
     stopQrScanner();
+    closeChatTray();
   });
+
+  el("syncDialog")?.addEventListener("paste", (ev) => {
+    if (activeSyncTab !== "chat" || getSyncStatus().status !== "open") return;
+    const items = ev.clipboardData?.items;
+    if (!items) return;
+    const files = [];
+    for (const item of items) {
+      if (item.kind === "file" && /^image\//i.test(item.type)) {
+        const f = item.getAsFile();
+        if (f) files.push(f);
+      }
+    }
+    if (files.length) {
+      ev.preventDefault();
+      handleStickerImport(files, { sendFirst: true });
+    }
+  });
+
+  if (typeof navigator !== "undefined" && navigator.serviceWorker) {
+    navigator.serviceWorker.addEventListener("message", (ev) => {
+      if (ev.data?.type === "OPEN_SONORA_CHAT") {
+        openSyncDialog({ tab: "chat" });
+      }
+    });
+  }
 
   dom.nowPlaying?.addEventListener("close", () => {
     syncLyricsKeepScreenOn();
@@ -2195,7 +2488,9 @@ async function startQrScanner() {
             }
             haptic("success");
             toast(`Código detectado: ${formatRoomCode(code)}`, "success", 2000);
-            joinRoom(code);
+            if (ensureSyncNameReady()) {
+              joinRoom(code);
+            }
             break;
           }
         }
@@ -2218,9 +2513,20 @@ async function startQrScanner() {
   }
 }
 
-export function openSyncDialog({ prefillCode = "" } = {}) {
+let activeSyncTab = "room";
+let activeChatTrayTab = "emoji";
+let chatStaticHydrated = false;
+let customStickersCache = [];
+
+export function openSyncDialog({ prefillCode = "", tab = "" } = {}) {
   const dialog = el("syncDialog");
-  renderSyncUI(getSyncStatus());
+  const st = getSyncStatus();
+  if (tab === "chat" && st.status === "open") {
+    activeSyncTab = "chat";
+  } else if (tab === "room") {
+    activeSyncTab = "room";
+  }
+  renderSyncUI(st);
   if (prefillCode) {
     const input = el("syncJoinInput");
     if (input instanceof HTMLInputElement) {
@@ -2228,6 +2534,311 @@ export function openSyncDialog({ prefillCode = "" } = {}) {
     }
   }
   openDialog(dialog);
+  if (activeSyncTab === "chat" && st.status === "open") {
+    markChatRead();
+    scrollChatToBottom();
+  }
+}
+
+function ensureSyncNameReady() {
+  const input = el("syncDeviceNameInput");
+  const raw = input instanceof HTMLInputElement ? input.value : getSyncStatus().deviceName;
+  const check = validateDeviceName(raw);
+  if (!check.valid) {
+    if (input instanceof HTMLInputElement) {
+      input.classList.add("is-invalid");
+      input.focus();
+    }
+    const errEl = el("syncErrorText");
+    if (errEl) {
+      errEl.textContent = check.reason;
+      errEl.hidden = false;
+    }
+    toast(check.reason, "error", 2600);
+    return false;
+  }
+  if (input instanceof HTMLInputElement) {
+    input.classList.remove("is-invalid");
+    input.value = check.name;
+  }
+  setDeviceName(check.name);
+  return true;
+}
+
+function setActiveSyncTab(tab) {
+  activeSyncTab = tab === "chat" ? "chat" : "room";
+  const roomTab = el("syncTabRoom");
+  const chatTab = el("syncTabChat");
+  const btnRoom = el("syncTabBtnRoom");
+  const btnChat = el("syncTabBtnChat");
+  const isChat = activeSyncTab === "chat";
+  if (roomTab) roomTab.hidden = isChat;
+  if (chatTab) chatTab.hidden = !isChat;
+  if (btnRoom) {
+    btnRoom.classList.toggle("is-active", !isChat);
+    btnRoom.setAttribute("aria-selected", String(!isChat));
+  }
+  if (btnChat) {
+    btnChat.classList.toggle("is-active", isChat);
+    btnChat.setAttribute("aria-selected", String(isChat));
+  }
+  if (isChat) {
+    hydrateChatStaticUI();
+    markChatRead();
+    scrollChatToBottom();
+  } else {
+    closeChatTray();
+  }
+}
+
+function hydrateChatStaticUI() {
+  if (chatStaticHydrated) return;
+  chatStaticHydrated = true;
+
+  const chipsWrap = el("syncChatChips");
+  if (chipsWrap) {
+    chipsWrap.innerHTML = QUICK_CHIPS.map(
+      (c) => `<button class="sc-chip" type="button" data-chat-chip="${escapeHtml(c)}">${escapeHtml(c)}</button>`
+    ).join("");
+  }
+
+  const emojiGrid = el("syncEmojiGrid");
+  if (emojiGrid) {
+    emojiGrid.innerHTML = QUICK_EMOJIS.map(
+      (em) => `<button class="sc-emoji-btn" type="button" data-chat-emoji="${em}" aria-label="Emoji ${em}">${em}</button>`
+    ).join("");
+  }
+
+  const builtinGrid = el("syncBuiltinStickerGrid");
+  if (builtinGrid) {
+    builtinGrid.innerHTML = BUILTIN_STICKERS.map(
+      (s) => `<button class="sc-sticker-pick" type="button" data-chat-sticker="${s.id}" title="${escapeHtml(s.label)}">${renderBuiltinStickerHtml(s.id)}</button>`
+    ).join("");
+  }
+
+  refreshCustomStickersUI();
+  renderChatToolbarState();
+}
+
+async function refreshCustomStickersUI() {
+  customStickersCache = await listCustomStickers();
+  const grid = el("syncCustomStickerGrid");
+  if (!grid) return;
+  if (!customStickersCache.length) {
+    grid.innerHTML = `<p class="sc-empty" style="grid-column:1/-1;padding:10px 4px">Aún no has importado stickers. Toca <strong>Importar</strong> y elige archivos <code>.webp</code> de WhatsApp o pega uno con <code>Ctrl+V</code>.</p>`;
+    return;
+  }
+  grid.innerHTML = customStickersCache
+    .map(
+      (st) => `<div class="sc-custom-card">
+        <button class="sc-sticker-pick" type="button" data-chat-sticker="${escapeHtml(st.dataUrl)}" title="Enviar sticker">
+          <img src="${escapeHtml(st.dataUrl)}" alt="${escapeHtml(st.name || "Sticker")}" loading="lazy">
+        </button>
+        <button class="sc-custom-del" type="button" data-del-sticker="${escapeHtml(st.id)}" aria-label="Quitar sticker" title="Quitar">&times;</button>
+      </div>`
+    )
+    .join("");
+}
+
+async function handleStickerImport(files, { sendFirst = false } = {}) {
+  toast("Procesando stickers…", "info", 1500);
+  const res = await importStickerFiles(files);
+  await refreshCustomStickersUI();
+  if (res.imported.length) {
+    if (sendFirst) {
+      sendChatMessage({ sticker: res.imported[0].dataUrl });
+      closeChatTray();
+      toast("Sticker pegado, enviado y guardado en Mis stickers", "success", 2400);
+    } else {
+      const count = res.imported.length;
+      toast(
+        count === 1 ? "1 sticker guardado en Mis stickers" : `${count} stickers guardados en Mis stickers`,
+        "success",
+        2400
+      );
+    }
+  } else if (res.limitReached) {
+    toast("Llegaste al límite de 48 stickers guardados. Quita alguno para añadir más.", "info", 3200);
+  } else if (res.errors) {
+    toast("No se pudo importar la imagen. Usa archivos WebP, PNG, JPG o GIF.", "error", 3000);
+  }
+}
+
+function toggleChatTray(tab) {
+  const tray = el("syncChatTray");
+  if (!tray) return;
+  hydrateChatStaticUI();
+  if (!tray.hidden && activeChatTrayTab === tab) {
+    closeChatTray();
+    return;
+  }
+  tray.hidden = false;
+  setChatTrayTab(tab);
+}
+
+function closeChatTray() {
+  const tray = el("syncChatTray");
+  if (tray) tray.hidden = true;
+  el("syncChatEmojiBtn")?.classList.remove("is-active");
+  el("syncChatStickerBtn")?.classList.remove("is-active");
+}
+
+function setChatTrayTab(tab) {
+  activeChatTrayTab = tab === "builtin" || tab === "custom" ? tab : "emoji";
+  const emojiGrid = el("syncEmojiGrid");
+  const builtinGrid = el("syncBuiltinStickerGrid");
+  const customPanel = el("syncCustomStickerPanel");
+  if (emojiGrid) emojiGrid.hidden = activeChatTrayTab !== "emoji";
+  if (builtinGrid) builtinGrid.hidden = activeChatTrayTab !== "builtin";
+  if (customPanel) customPanel.hidden = activeChatTrayTab !== "custom";
+  document.querySelectorAll("[data-chat-tray-tab]").forEach((btn) => {
+    btn.classList.toggle("is-active", btn.dataset.chatTrayTab === activeChatTrayTab);
+  });
+  el("syncChatEmojiBtn")?.classList.toggle("is-active", activeChatTrayTab === "emoji");
+  el("syncChatStickerBtn")?.classList.toggle("is-active", activeChatTrayTab !== "emoji");
+  if (activeChatTrayTab === "custom") refreshCustomStickersUI();
+}
+
+function insertChatEmoji(emoji) {
+  const input = el("syncChatInput");
+  if (!(input instanceof HTMLInputElement) || !emoji) return;
+  const start = input.selectionStart ?? input.value.length;
+  const end = input.selectionEnd ?? input.value.length;
+  const next = `${input.value.slice(0, start)}${emoji}${input.value.slice(end)}`.slice(0, 160);
+  input.value = next;
+  const pos = Math.min(next.length, start + emoji.length);
+  input.focus();
+  try {
+    input.setSelectionRange(pos, pos);
+  } catch {
+    /* noop */
+  }
+}
+
+function renderChatToolbarState() {
+  const muted = isChatMuted();
+  const muteBtn = el("syncChatMuteBtn");
+  const muteIcon = el("syncChatMuteIcon");
+  if (muteBtn) {
+    muteBtn.classList.toggle("is-active", muted);
+    muteBtn.title = muted ? "Activar sonido de Sonora Chat" : "Silenciar alertas de Sonora Chat";
+    muteBtn.setAttribute("aria-label", muteBtn.title);
+  }
+  if (muteIcon) {
+    muteIcon.innerHTML = icon(muted ? "volumeOff" : "volume");
+  }
+
+  const notifBtn = el("syncChatNotifBtn");
+  const notifLabel = el("syncChatNotifLabel");
+  if (notifBtn && notifLabel) {
+    if (!isSystemNotificationSupported()) {
+      notifBtn.hidden = true;
+    } else {
+      const perm = getNotificationPermission();
+      notifBtn.hidden = false;
+      notifBtn.classList.toggle("is-active", perm === "granted");
+      notifLabel.textContent =
+        perm === "granted"
+          ? "Notificaciones ON"
+          : perm === "denied"
+          ? "Bloqueadas"
+          : "Activar aviso";
+    }
+  }
+}
+
+async function handleChatNotificationToggle() {
+  const perm = await requestChatNotificationPermission();
+  renderChatToolbarState();
+  if (perm === "granted") {
+    toast("Notificaciones de Sonora Chat activadas", "success", 2400);
+  } else if (perm === "denied") {
+    toast("Permiso de notificaciones bloqueado en el navegador", "info", 3000);
+  }
+}
+
+function formatChatHour(ts) {
+  try {
+    return new Date(ts || Date.now()).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  } catch {
+    return "";
+  }
+}
+
+function renderChatMessages(st) {
+  const list = el("syncChatMessages");
+  if (!list) return;
+  const msgs = Array.isArray(st.chatMessages) ? st.chatMessages : [];
+  if (!msgs.length) {
+    list.innerHTML = `<p class="sc-empty">Aún no hay mensajes en <strong>Sonora Chat</strong>.<br>Saluda, manda un emoji o un sticker a los conectados.</p>`;
+    return;
+  }
+  const nearBottom = list.scrollHeight - list.scrollTop - list.clientHeight < 64;
+  list.innerHTML = msgs
+    .map((m) => {
+      if (m.kind === "system") {
+        return `<div class="sc-msg is-system"><span class="sc-msg-system">${escapeHtml(m.text)}</span></div>`;
+      }
+      const isSelf = Boolean(st.myPeerId && m.senderId === st.myPeerId);
+      const timeStr = formatChatHour(m.ts);
+      let bubble = "";
+      if (m.kind === "sticker") {
+        if (m.sticker.startsWith("builtin:")) {
+          bubble = `<div class="sc-bubble sc-bubble--sticker">${renderBuiltinStickerHtml(m.sticker)}</div>`;
+        } else {
+          bubble = `<div class="sc-bubble sc-bubble--sticker"><img class="sc-sticker-img" src="${escapeHtml(m.sticker)}" alt="Sticker de ${escapeHtml(m.senderName)}"></div>`;
+        }
+      } else {
+        bubble = `<div class="sc-bubble">${escapeHtml(m.text)}</div>`;
+      }
+      return `<div class="sc-msg${isSelf ? " is-self" : ""}">
+        <div class="sc-msg-meta">
+          <span class="sc-msg-name">${escapeHtml(isSelf ? "Tú" : m.senderName || "Equipo")}</span>
+          <span>${escapeHtml(timeStr)}</span>
+        </div>
+        ${bubble}
+      </div>`;
+    })
+    .join("");
+  if (nearBottom) scrollChatToBottom();
+}
+
+function scrollChatToBottom() {
+  const list = el("syncChatMessages");
+  if (!list) return;
+  requestAnimationFrame(() => {
+    list.scrollTop = list.scrollHeight;
+  });
+}
+
+function handleIncomingChatAlert(message, { isSelf = false, silent = false } = {}) {
+  if (!message || isSelf || silent || message.kind === "system") return;
+  const dialog = el("syncDialog");
+  const viewingChat = Boolean(dialog?.open && activeSyncTab === "chat" && !document.hidden);
+
+  if (viewingChat) {
+    markChatRead();
+    playChatAlertSound();
+    scrollChatToBottom();
+    return;
+  }
+
+  playChatAlertSound();
+  vibrateChatAlert();
+
+  const preview =
+    message.kind === "sticker"
+      ? `${message.senderName}: envió un sticker`
+      : `${message.senderName}: ${message.text}`;
+  toast(preview, "chat", 4200, {
+    onClick: () => openSyncDialog({ tab: "chat" }),
+  });
+
+  if (document.hidden) {
+    showSystemChatNotification(message, {
+      onFocus: () => openSyncDialog({ tab: "chat" }),
+    });
+  }
 }
 
 let lastQrRendered = "";
@@ -2243,9 +2854,12 @@ function renderSyncUI(st = getSyncStatus()) {
   });
   document.querySelectorAll("[data-sync-badge]").forEach((badge) => {
     if (isOpen) {
-      badge.textContent = String(st.peerCount || 1);
+      const unread = Number(st.unreadChat) || 0;
+      badge.textContent = unread > 0 ? String(unread) : String(st.peerCount || 1);
+      badge.classList.toggle("has-unread", unread > 0);
       badge.hidden = false;
     } else {
+      badge.classList.remove("has-unread");
       badge.hidden = true;
     }
   });
@@ -2278,7 +2892,26 @@ function renderSyncUI(st = getSyncStatus()) {
 
   if (!isOpen) {
     lastQrRendered = "";
+    activeSyncTab = "room";
+    closeChatTray();
     return;
+  }
+
+  setActiveSyncTab(activeSyncTab);
+  hydrateChatStaticUI();
+  renderChatToolbarState();
+  renderChatMessages(st);
+
+  const chatBadge = el("syncChatTabBadge");
+  if (chatBadge) {
+    const unread = Number(st.unreadChat) || 0;
+    chatBadge.textContent = unread > 9 ? "9+" : String(unread);
+    chatBadge.hidden = unread <= 0;
+  }
+
+  const leaveHandoffBtn = el("syncLeaveHandoffBtn");
+  if (leaveHandoffBtn) {
+    leaveHandoffBtn.hidden = !(st.role === "host" && (st.peers || []).length > 0);
   }
 
   const roleBadge = el("syncRoleBadge");
@@ -2329,16 +2962,21 @@ function renderSyncUI(st = getSyncStatus()) {
 
   const peersList = el("syncPeersList");
   if (peersList) {
+    const isHost = st.role === "host";
     const rows = [
       {
+        id: "",
         name: `${st.deviceName || "Este equipo"} (Tú)`,
-        role: st.role === "host" ? "Anfitrión" : "Invitado",
+        role: isHost ? "Anfitrión" : "Invitado",
         meta: st.role === "guest" && st.rttMs != null ? `${st.rttMs} ms` : "Local",
+        canModerate: false,
       },
       ...(st.peers || []).map((p) => ({
+        id: p.id || "",
         name: p.name || "Equipo",
         role: p.role === "host" ? "Anfitrión" : "Invitado",
         meta: p.rttMs != null && p.rttMs > 0 ? `${p.rttMs} ms` : "En línea",
+        canModerate: isHost && Boolean(p.id),
       })),
     ];
     peersList.innerHTML = rows
@@ -2349,7 +2987,15 @@ function renderSyncUI(st = getSyncStatus()) {
             <strong>${escapeHtml(r.name)}</strong>
             <span class="sync-peer-role">${escapeHtml(r.role)}</span>
           </div>
-          <span class="sync-peer-meta">${escapeHtml(r.meta)}</span>
+          <div class="sync-peer-right">
+            <span class="sync-peer-meta">${escapeHtml(r.meta)}</span>
+            ${
+              r.canModerate
+                ? `<button class="btn btn-ghost sync-peer-btn" type="button" data-sync-handoff="${escapeHtml(r.id)}" title="Pasar el relevo de anfitrión">Relevo</button>
+                   <button class="btn btn-ghost btn-danger sync-peer-btn" type="button" data-sync-kick="${escapeHtml(r.id)}" title="Expulsar de la sala">Expulsar</button>`
+                : ""
+            }
+          </div>
         </li>`
       )
       .join("");

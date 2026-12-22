@@ -84,7 +84,7 @@ def draw_gradient_stroke(
 
 
 def build_background(s: int) -> Image.Image:
-    """Degradado diagonal oscuro con brillo ambiental verde lima en la esquina superior derecha."""
+    """Degradado diagonal oscuro con brillo ambiental naranja coral en la esquina superior derecha."""
     # Renderiza a baja resolucion (128x128) y escala con BICUBIC para un gradiente suave y rapido.
     g = 128
     bg = Image.new("RGBA", (g, g))
@@ -112,10 +112,10 @@ def build_background(s: int) -> Image.Image:
 
             d = math.hypot(x - gx, y - gy) / gr
             if d < 1.0:
-                glow = (1.0 - d) ** 2.1 * 0.19
-                r = r * (1 - glow) + 216 * glow
-                grn = grn * (1 - glow) + 255 * glow
-                b = b * (1 - glow) + 62 * glow
+                glow = (1.0 - d) ** 2.1 * 0.21
+                r = r * (1 - glow) + 255 * glow
+                grn = grn * (1 - glow) + 122 * glow
+                b = b * (1 - glow) + 77 * glow
 
             px[x, y] = (int(r), int(grn), int(b), 255)
 
@@ -176,7 +176,7 @@ def draw_icon(size: int, maskable: bool = False) -> Image.Image:
     pts_b_px = [tx(x, y) for x, y in pts_b]
 
     # Resplandor sutil detras de las ondas
-    glow_col = (216, 255, 62, 62)
+    glow_col = (255, 122, 77, 68)
     draw_gradient_stroke(gd, pts_a_px, 2.9 * unit, glow_col, glow_col)
     draw_gradient_stroke(gd, pts_b_px, 2.9 * unit, glow_col, glow_col)
     glow_layer = glow_layer.filter(ImageFilter.GaussianBlur(radius=3.2 * unit))
@@ -194,25 +194,35 @@ def draw_icon(size: int, maskable: bool = False) -> Image.Image:
             out.append(tx(cx + r * math.cos(a), cy + r * math.sin(a)))
         return out
 
-    echo_col = (216, 255, 62, 86)
+    echo_col = (255, 122, 77, 92)
     echo_r = 1.0 * unit
     draw_gradient_stroke(fd, arc_points(32.0, 32.0, 22.8, -34.0, 2.0), echo_r, echo_col, echo_col)
     draw_gradient_stroke(fd, arc_points(32.0, 32.0, 22.8, 146.0, 182.0), echo_r, echo_col, echo_col)
 
     # Monograma S principal
     r_main = 2.5 * unit
-    draw_gradient_stroke(fd, pts_a_px, r_main, (242, 255, 138, 255), (216, 255, 62, 255))
-    draw_gradient_stroke(fd, pts_b_px, r_main, (158, 230, 25, 255), (216, 255, 62, 255))
+    draw_gradient_stroke(fd, pts_a_px, r_main, (255, 176, 138, 255), (255, 122, 77, 255))
+    draw_gradient_stroke(fd, pts_b_px, r_main, (230, 82, 34, 255), (255, 122, 77, 255))
 
     canvas = Image.alpha_composite(canvas, fg)
     return canvas.resize((size, size), Image.LANCZOS)
 
 
 def main() -> None:
-    draw_icon(192).save(ICONS / "icon-192.png")
-    draw_icon(512).save(ICONS / "icon-512.png")
+    icon_192 = draw_icon(192)
+    icon_512 = draw_icon(512)
+    icon_192.save(ICONS / "icon-192.png")
+    icon_512.save(ICONS / "icon-512.png")
     draw_icon(512, maskable=True).save(ICONS / "icon-maskable-512.png")
     draw_icon(192, maskable=True).save(ICONS / "icon-maskable-192.png")
+    icon_512.save(
+        ICONS / "sonora.ico",
+        format="ICO",
+        sizes=[(16, 16), (24, 24), (32, 32), (48, 48), (64, 64), (128, 128), (256, 256)],
+    )
+    android_launcher = ROOT / "android" / "app" / "src" / "main" / "res" / "mipmap-xxxhdpi" / "ic_launcher.png"
+    if android_launcher.parent.exists():
+        icon_192.save(android_launcher)
     print("Iconos generados en", ICONS)
 
 

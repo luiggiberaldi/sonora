@@ -20,6 +20,8 @@ Cada error encontrado va aquí, con su solución. Reglas en [LEY-DOCUMENTACION.m
 | ERR-012 | Canciones repetidas al importar | 2026-12-22 | Resuelto | CASO-002 |
 | ERR-013 | Versiones desalineadas | 2026-12-22 | Resuelto | CASO-002 |
 | ERR-014 | En Android APK la canción se pausa sola al pulsar Play | 2026-12-22 | Resuelto | — |
+| ERR-015 | Canciones importadas o descargadas muestran `0:00` de duración | 2026-12-22 | Resuelto | CASO-005 |
+| ERR-016 | Modo offline no se detecta en `.exe`/`.apk` y la cola falla al quedarse sin red | 2026-12-22 | Resuelto | CASO-005 |
 
 ---
 
@@ -175,3 +177,26 @@ Cada error encontrado va aquí, con su solución. Reglas en [LEY-DOCUMENTACION.m
 - **Causa:** `WebView` ya solicita foco de audio nativamente al reproducir `<audio>`. Al pedir también `requestAudioFocus()` desde `SonoraService.updateMediaState()`, el servicio le robaba el foco al `WebView` y provocaba la pausa inmediata.
 - **Solución:** Se retiró `requestAudioFocus()` / `audioFocusChangeListener` de `SonoraService.kt`, dejando que `WebView` gestione el foco de audio de forma nativa y conservando `ACTION_AUDIO_BECOMING_NOISY` (pausa automática al desconectar audífonos/Bluetooth sin competir con `WebView`).
 - **Cómo comprobarlo:** Instalar `v1.0.6` en Android, reproducir una canción y verificar que continúa sonando sin pausarse sola.
+
+
+## ERR-015 — Canciones importadas o descargadas muestran `0:00` de duración
+
+- **Fecha:** 2026-12-22
+- **Estado:** Resuelto
+- **Dónde:** `tools/import_takeout.py`, `js/audio.js` (`updateDuration`), `js/offline.js` (`downloadTrackOffline`, `repairMissingOfflineDurations`), `js/store.js` (`updateTrackDuration`), `js/ui.js` (`fmtTrackDuration`)
+- **Síntoma:** casi todas las canciones importadas de Google Takeout aparecían con `0:00` incluso mientras sonaban o tras descargarlas, reduciendo el total de 38 descargas a `10 min`.
+- **Causa:** Takeout no incluye duración (`duration: 0`), ni el reproductor ni la descarga guardaban la duración real detectada en el archivo, y `fmtTime(0)` imprimía `"0:00"`.
+- **Solución:** se agregó `updateTrackDuration()` para propagar la duración real al reproducir y al descargar, `repairMissingOfflineDurations()` para reparar localmente las descargas ya guardadas sin internet, y `fmtTrackDuration()` para omitir/mostrar `—` en lugar de `0:00`.
+- **Cómo comprobarlo:** recargar Sonora con descargas que tenían `0:00`; tras unos segundos en local, las duraciones reales y el total en Biblioteca → Descargas se actualizan solos.
+- **Relacionados:** [CASO-005](casos/CASO-005-modo-offline-y-duraciones.md).
+
+## ERR-016 — Modo offline no se detecta en `.exe`/`.apk` y la cola falla al quedarse sin red
+
+- **Fecha:** 2026-12-22
+- **Estado:** Resuelto
+- **Dónde:** `js/store.js` (`isAppOffline`, `setNetworkOnline`), `js/app.js` (`bindNetworkListeners`, `ensureOfflineQueueIfEmpty`), `js/audio.js` (`playTrackAsMix`, `tuneQueue`, `extendQueue`, `next`, `loadIndex`), `js/views.js` (`runSearch`), `js/overlays.js` (`renderQueue`)
+- **Síntoma:** sin internet, el servidor local `127.0.0.1` seguía respondiendo «en línea», la cola intentaba cargar canciones online hasta detenerse tras 3 errores, y el mix/búsqueda fallaban en lugar de usar las descargas locales.
+- **Causa:** faltaban oyentes `online`/`offline` del sistema y lógica offline en el motor de cola, mix, afinador de radio y buscador.
+- **Solución:** se centralizó `isAppOffline()`, se precarga la cola de descargas al entrar sin conexión, `playTrackAsMix`/`tuneQueue`/`extendQueue`/`next` operan 100% con descargas locales sin internet, y Buscar filtra descargas locales automáticamente.
+- **Cómo comprobarlo:** activar modo avión o desconectar Wi-Fi; debe aparecer la franja «Sin conexión», la cola con las descargas listas, búsqueda local funcionando y reproducción fluida sin errores.
+- **Relacionados:** [CASO-005](casos/CASO-005-modo-offline-y-duraciones.md).

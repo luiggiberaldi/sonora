@@ -182,5 +182,45 @@ check(
   JSON.stringify(cleanedNotes)
 );
 
+const noopEl = () => ({
+  addEventListener: () => {},
+  setAttribute: () => {},
+  removeAttribute: () => {},
+  play: async () => {},
+  pause: () => {},
+  load: () => {},
+  paused: true,
+  volume: 1,
+  currentTime: 0,
+  playbackRate: 1,
+});
+globalThis.window.addEventListener = () => {};
+globalThis.document = {
+  getElementById: () => noopEl(),
+  createElement: () => noopEl(),
+  querySelector: () => null,
+  querySelectorAll: () => [],
+  addEventListener: () => {},
+  visibilityState: "visible",
+};
+const syncMod = await import(pathToFileURL(path.join(ROOT, "js/sync.js")).href);
+check(
+  "18 Validación de nombre obligatorio para Sala Sonora",
+  syncMod.validateDeviceName("").valid === false &&
+    syncMod.validateDeviceName("A").valid === false &&
+    syncMod.validateDeviceName("  Luiggi  ").valid === true &&
+    syncMod.validateDeviceName("  Luiggi  ").name === "Luiggi"
+);
+check(
+  "19 Validación de mensajes y stickers de Sonora Chat",
+  syncMod.validateChatText("").valid === false &&
+    syncMod.validateChatText("a".repeat(161)).valid === false &&
+    syncMod.validateChatText("Súbele 🔥").valid === true &&
+    syncMod.validateStickerPayload("builtin:fire").valid === true &&
+    syncMod.validateStickerPayload("data:image/webp;base64,UklGRh4AAABXRUJQVlA4").valid === true &&
+    syncMod.validateStickerPayload("javascript:alert(1)").valid === false &&
+    syncMod.validateStickerPayload("data:image/webp;base64," + "A".repeat(80000)).valid === false
+);
+
 console.log(`\nResultado: ${passed}/${passed + failed} pruebas en verde.`);
 if (failed > 0) process.exit(1);

@@ -1,6 +1,6 @@
 # Memoria Viva — Cómo funciona Sonora hoy
 
-**Última actualización:** 2026-12-22 · **Versión actual:** `v1.0.11` · **Manual por pantallas:** [INICIO.md](sistema/INICIO.md) · **Publicaciones:** [RELEASES-Y-ACTUALIZACIONES.md](RELEASES-Y-ACTUALIZACIONES.md)
+**Última actualización:** 2026-12-22 · **Versión actual:** `v1.0.12` · **Manual por pantallas:** [INICIO.md](sistema/INICIO.md) · **Publicaciones:** [RELEASES-Y-ACTUALIZACIONES.md](RELEASES-Y-ACTUALIZACIONES.md)
 
 ## En resumen
 
@@ -14,8 +14,8 @@
 
 - **Fuente principal:** YouTube, reproducido sin anuncios a través del backend local en PC (`yt-dlp`) o del extractor integrado en Android (`NewPipe`).
 - **Controles y calidad:** cola de reproducción, modo aleatorio, repetición, radio infinita (canciones relacionadas), ecualizador de **10 bandas** con 10 perfiles (Plano, Estudio, Rock, Pop, Electrónica, Hip-Hop, Jazz, Voz, Graves +, Nocturno) y lectura de calidad de audio (`/api/audio-info`).
-- **Letras y sin conexión:** busca letras en [LRCLIB](https://lrclib.net) y permite guardar pistas para escuchar sin internet (`js/offline.js`).
-- **Sala Sonora (Escuchar juntos):** conecta hasta **4 dispositivos** a la vez (PC + móvil, 2 móviles o 2 PCs) por internet o misma Wi-Fi mediante código corto de 6 letras + código QR (`js/sync.js` y `js/qr.js`), con **Modo DJ** opcional, corrección suave sin saltos y ajuste manual **anti-eco** (`-250 ms` a `+250 ms`).
+- **Letras y sin conexión:** busca letras en [LRCLIB](https://lrclib.net) y permite guardar pistas para escuchar **100% sin internet** (`js/offline.js`) con portadas locales, detección real de desconexión (incluyendo `.exe` y `.apk`), precarga automática de cola de descargas, búsqueda/mix offline y autocuración de duraciones `0:00`.
+- **Sala Sonora (Escuchar juntos) y Sonora Chat:** conecta hasta **4 dispositivos** a la vez por WebRTC P2P (sin Supabase) con código corto de 6 letras + QR (`js/sync.js`, `js/qr.js`, `js/chat.js`), nombre obligatorio la primera vez, **Modo DJ**, ajuste **anti-eco**, **expulsión** y **relevo de anfitrión**, más **Sonora Chat** efímero (emojis, chips rápidos, stickers integrados e importador local de `.webp` de WhatsApp / `Ctrl+V`, alertas suaves y notificaciones del sistema vía Service Worker).
 - **Sesión de YouTube en PC (`ERR-001` resuelto):** con `server/cookies.txt` activo en local (ignorado por git y renovable desde **Ajustes → Sesión de YouTube**), las pistas resuelven al primer intento en OPUS sin bloqueos anti-bot. Si las cookies caducan, basta subir un `cookies.txt` nuevo desde Ajustes.
 
 ## 2. Inicio, Ambientes y Recomendador ([INTERFAZ-Y-RECOMENDADOR.md](sistema/modulos/INTERFAZ-Y-RECOMENDADOR.md))
@@ -23,7 +23,7 @@
 - **5 pantallas principales:** **Principal** (`discover`), **Buscar** (`search`), **Biblioteca** (`library`), **Favoritos** (`favorites`) y **Mis listas** (`playlists`).
 - **Ambientes en Principal:** 8 chips de estado de ánimo (*Relajación, Actívate, Concentración, Entrenamiento, Fiesta, Romance, Triste, Sueño*) más mixes y canciones recomendadas según tu historial.
 - **Motor de recomendaciones local:** `js/recommender.js` aprende de lo que escuchas, repites o saltas para armar mixes y sugerencias sin enviar tus datos a ninguna cuenta externa.
-- **Apariencia:** 4 colores de acento (*Lima, Coral, Cian, Orquídea*).
+- **Apariencia:** 4 colores de acento (*Coral* predeterminado con logo a juego, *Lima*, *Cian* y *Orquídea*).
 
 ## 3. Biblioteca, Respaldos e Importación desde YouTube Music
 

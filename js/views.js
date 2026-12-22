@@ -17,6 +17,7 @@ import {
   favoriteTracks,
   getPlaylist,
   getTrackPlays,
+  isAppOffline,
   offlineTracks,
   readViewCache,
   removeFromPlaylist,
@@ -557,10 +558,20 @@ async function runSearch() {
   renderSearch();
 
   try {
-    const results = await searchLocal("youtube", query, { limit: 30, signal: controller.signal });
-    if (controller.signal.aborted) return;
-    s.youtube = results;
-    if (results.length) addRecentSearch(query);
+    if (isAppOffline()) {
+      const needle = query.toLowerCase();
+      const localMatches = offlineTracks().filter((t) => {
+        const hay = `${t.title || ""} ${t.artist || ""} ${t.album || ""}`.toLowerCase();
+        return hay.includes(needle);
+      });
+      s.youtube = localMatches;
+      if (localMatches.length) addRecentSearch(query);
+    } else {
+      const results = await searchLocal("youtube", query, { limit: 30, signal: controller.signal });
+      if (controller.signal.aborted) return;
+      s.youtube = results;
+      if (results.length) addRecentSearch(query);
+    }
   } catch (error) {
     if (controller.signal.aborted || error?.name === "AbortError") return;
     s.youtubeError = apiErrorMessage(error, "la búsqueda en YouTube");
@@ -1017,7 +1028,7 @@ function renderLibrary() {
 
   const pg = paginateItems(displayTracks, "lib:downloads");
   const rowsHtml = `<ul class="track-list" role="list">${pg.slice
-    .map((t) => trackRow(t, { subSuffix: t._weight }))
+    .map((t) => trackRow(t, { subSuffix: t._weight, offlineBadge: true }))
     .join("")}</ul>`;
 
   dom.libraryBody.innerHTML = `
@@ -1029,7 +1040,7 @@ function renderLibrary() {
       <div class="toolbar-actions">
         <button class="btn btn-primary btn-sm" type="button" data-action="play-offline">${icon("play")} Reproducir</button>
         <button class="btn btn-ghost btn-sm" type="button" data-action="shuffle-offline">${icon("shuffle")} Aleatorio</button>
-        <button class="btn btn-ghost btn-sm" type="button" data-action="clear-offline">${icon("trash")} Vaciar</button>
+        <button class="btn btn-ghost btn-sm toolbar-action-danger" type="button" data-action="clear-offline">${icon("trash")} Vaciar</button>
       </div>
     </div>
     <div data-context="offline">${rowsHtml}</div>
@@ -1515,12 +1526,12 @@ function handleClick(event) {
       break;
     }
     case "play-offline": {
-      const tracks = filteredOfflineTracks();
+      const tracks = sortLibraryTracks(filteredOfflineTracks());
       if (tracks.length) playList(tracks, 0);
       break;
     }
     case "shuffle-offline": {
-      const tracks = filteredOfflineTracks();
+      const tracks = sortLibraryTracks(filteredOfflineTracks());
       if (tracks.length) playShuffled(tracks);
       break;
     }
@@ -1708,6 +1719,17 @@ export function initViews() {
       renderDiscover();
     }
   });
+
+  const refreshActiveView = debounce(() => {
+    if (state.view === "library") renderLibrary();
+    else if (state.view === "favorites") renderFavorites();
+    else if (state.view === "playlists") renderPlaylists();
+    else if (state.view === "search") renderSearch();
+    else if (state.view === "discover") renderDiscover();
+  }, 200);
+
+  on("trackmeta", refreshActiveView);
+  on("networkchange", refreshActiveView);
 
   on("offlinechange", () => {
     if (state.view === "library") renderLibrary();

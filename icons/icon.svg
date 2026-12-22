@@ -6,21 +6,21 @@
       <stop offset="100%" stop-color="#07080c"/>
     </linearGradient>
     <radialGradient id="glow" cx="72%" cy="20%" r="68%">
-      <stop offset="0%" stop-color="#d8ff3e" stop-opacity=".18"/>
-      <stop offset="55%" stop-color="#d8ff3e" stop-opacity=".04"/>
-      <stop offset="100%" stop-color="#d8ff3e" stop-opacity="0"/>
+      <stop offset="0%" stop-color="#ff7a4d" stop-opacity=".22"/>
+      <stop offset="55%" stop-color="#ff7a4d" stop-opacity=".05"/>
+      <stop offset="100%" stop-color="#ff7a4d" stop-opacity="0"/>
     </radialGradient>
     <linearGradient id="rim" x1="0" y1="0" x2="0" y2="64" gradientUnits="userSpaceOnUse">
       <stop offset="0%" stop-color="#ffffff" stop-opacity=".18"/>
       <stop offset="100%" stop-color="#ffffff" stop-opacity=".03"/>
     </linearGradient>
     <linearGradient id="waveA" x1="18" y1="13" x2="42" y2="30" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#f2ff8a"/>
-      <stop offset="100%" stop-color="#d8ff3e"/>
+      <stop offset="0%" stop-color="#ffb08a"/>
+      <stop offset="100%" stop-color="#ff7a4d"/>
     </linearGradient>
     <linearGradient id="waveB" x1="46" y1="51" x2="22" y2="34" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#9ee619"/>
-      <stop offset="100%" stop-color="#d8ff3e"/>
+      <stop offset="0%" stop-color="#e65222"/>
+      <stop offset="100%" stop-color="#ff7a4d"/>
     </linearGradient>
   </defs>
 
@@ -30,8 +30,8 @@
   <rect x=".5" y=".5" width="63" height="63" rx="15.5" fill="none" stroke="url(#rim)" stroke-width="1"/>
 
   <!-- Ondas acusticas exteriores -->
-  <path d="M50.9 19.2A22.8 22.8 0 0 1 54.8 32.8" fill="none" stroke="#d8ff3e" stroke-opacity=".32" stroke-width="2" stroke-linecap="round"/>
-  <path d="M13.1 44.8A22.8 22.8 0 0 1 9.2 31.2" fill="none" stroke="#d8ff3e" stroke-opacity=".32" stroke-width="2" stroke-linecap="round"/>
+  <path d="M50.9 19.2A22.8 22.8 0 0 1 54.8 32.8" fill="none" stroke="#ff7a4d" stroke-opacity=".34" stroke-width="2" stroke-linecap="round"/>
+  <path d="M13.1 44.8A22.8 22.8 0 0 1 9.2 31.2" fill="none" stroke="#ff7a4d" stroke-opacity=".34" stroke-width="2" stroke-linecap="round"/>
 
   <!-- Monograma S de doble onda entrelazada -->
   <path d="M42.5 17.8C39.5 13.6 33.2 12.6 27.4 14.4C20.8 16.4 18.6 21.8 22.2 25.4C25.2 28.4 31.2 28.6 37.2 29.6"

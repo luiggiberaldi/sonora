@@ -10,6 +10,7 @@ import {
   favoriteTracks,
   getPlaylist,
   hasStoredTasteProfile,
+  isAppOffline,
   isFavorite,
   isOfflineBusy,
   isOfflineSaved,
@@ -17,15 +18,24 @@ import {
   markTasteResetPending,
   offlineTracks,
   restoreTasteSnapshot,
+  setNetworkOnline,
   toggleFavorite,
 } from "./store.js";
-import { downloadTrackOffline, formatBytes, removeOfflineTrack } from "./offline.js";
+import {
+  downloadTrackOffline,
+  formatBytes,
+  getOfflineArtworkObjectUrl,
+  removeOfflineTrack,
+  repairMissingOfflineDurations,
+  verifyOfflineCacheIntegrity,
+} from "./offline.js";
 import {
   currentTrack,
   cycleRepeat,
   initAudio,
   playFromList,
   playTrackAsMix,
+  preloadOfflineQueue,
   seekBy,
   setVolume,
   syncPlayerWithSettings,
@@ -229,6 +239,17 @@ function handleActionClick(event) {
   } else if (action === "download") {
     const track = resolveTrack(el.dataset.uid || "");
     if (track) downloadTrack(track);
+  } else if (action === "load-offline-queue") {
+    const shuffle = el.dataset.shuffle === "1";
+    if (preloadOfflineQueue({ autoplay: true, shuffle })) {
+      toast(
+        shuffle ? "Reproduciendo tus descargas en aleatorio" : "Cola cargada con tus canciones descargadas",
+        "success",
+        2400
+      );
+    } else {
+      toast("Aún no tienes canciones descargadas en este dispositivo.", "info", 2800);
+    }
   }
 }
 
@@ -429,7 +450,12 @@ function registerServiceWorker() {
           const keys = await caches.keys();
           await Promise.all(
             keys
-              .filter((k) => k !== "sonora-offline-audio-v1" && k.startsWith("sonora-"))
+              .filter(
+                (k) =>
+                  k !== "sonora-offline-audio-v1" &&
+                  k !== "sonora-offline-art-v1" &&
+                  k.startsWith("sonora-")
+              )
               .map((k) => caches.delete(k))
           );
         }
@@ -616,9 +642,21 @@ function registerBusHandlers() {
   on("trackchange", syncAllUI);
   on("playerstate", syncAllUI);
   on("favoriteschange", syncAllUI);
-  on("offlinechange", syncAllUI);
+  on("offlinechange", () => {
+    syncOfflineBanner();
+    syncAllUI();
+  });
   on("ui:refresh", syncAllUI);
   on("queuechange", syncAllUI);
+  on("networkchange", () => {
+    syncOfflineBanner();
+    syncAllUI();
+  });
+  on("backendchange", () => {
+    syncOfflineBanner();
+    if (isAppOffline()) ensureOfflineQueueIfEmpty();
+  });
+  on("trackmeta", syncAllUI);
   on("tastechange", ({ reason } = {}) => {
     if (reason === "reset") {
       clearTimeout(tasteSyncTimer);
@@ -649,6 +687,93 @@ function registerBusHandlers() {
   });
 }
 
+function ensureOfflineQueueIfEmpty() {
+  if (!isAppOffline()) return false;
+  if (state.player.queue.length > 0) return false;
+  const downloads = offlineTracks();
+  if (!downloads.length) return false;
+  return preloadOfflineQueue({ autoplay: false });
+}
+
+function syncOfflineBanner() {
+  const banner = document.getElementById("offlineBanner");
+  const offline = isAppOffline();
+  document.documentElement.dataset.offline = offline ? "1" : "0";
+  if (!banner) return;
+  banner.hidden = !offline;
+  if (!offline) return;
+  const count = offlineTracks().length;
+  const textEl = document.getElementById("offlineBannerText");
+  const playBtn = document.getElementById("offlineBannerPlayBtn");
+  if (textEl) {
+    textEl.textContent = count
+      ? `Sin conexión · Tienes ${count} ${count === 1 ? "canción descargada" : "canciones descargadas"} listas para escuchar`
+      : "Sin conexión · Descarga música cuando vuelvas a tener internet para escucharla sin red";
+  }
+  if (playBtn) {
+    playBtn.hidden = count === 0;
+  }
+}
+
+function bindNetworkListeners() {
+  setNetworkOnline(typeof navigator === "undefined" ? true : navigator.onLine !== false);
+  window.addEventListener("offline", () => {
+    setNetworkOnline(false);
+    syncOfflineBanner();
+    const loaded = ensureOfflineQueueIfEmpty();
+    toast(
+      loaded
+        ? "Sin conexión · Tu biblioteca de descargas está lista en la cola"
+        : "Sin conexión · Modo descargas activo",
+      "info",
+      3200
+    );
+  });
+  window.addEventListener("online", () => {
+    setNetworkOnline(true);
+    syncOfflineBanner();
+    checkBackend({ force: true });
+    toast("Conexión restablecida", "success", 2200);
+  });
+}
+
+function bindOfflineArtworkFallback() {
+  document.addEventListener(
+    "error",
+    (event) => {
+      const img = event.target;
+      if (!(img instanceof HTMLImageElement)) return;
+      if (img.dataset.artFallbackDone === "1") {
+        img.style.display = "none";
+        img.closest(".art-box")?.classList.add("no-art");
+        return;
+      }
+      const holder = img.closest("[data-row-uid], [data-card-uid], [data-uid]");
+      const uid =
+        img.dataset.offlineArtUid ||
+        holder?.dataset?.rowUid ||
+        holder?.dataset?.cardUid ||
+        holder?.dataset?.uid ||
+        "";
+      img.dataset.artFallbackDone = "1";
+      if (uid && isOfflineSaved(uid)) {
+        getOfflineArtworkObjectUrl(uid).then((blobUrl) => {
+          if (blobUrl) {
+            img.src = blobUrl;
+          } else {
+            img.style.display = "none";
+            img.closest(".art-box")?.classList.add("no-art");
+          }
+        });
+      } else {
+        img.style.display = "none";
+        img.closest(".art-box")?.classList.add("no-art");
+      }
+    },
+    true
+  );
+}
+
 function boot() {
   if (typeof window !== "undefined" && window.SonoraAndroid) {
     document.documentElement.dataset.androidApp = "1";
@@ -673,6 +798,7 @@ function boot() {
   bindHoverPrefetch();
 
   syncAllUI();
+  syncOfflineBanner();
   syncFromHash();
   registerServiceWorker();
   checkBackend();
@@ -681,6 +807,16 @@ function boot() {
   initSync();
   initUpdater();
   bindNativeActions();
+  bindNetworkListeners();
+  bindOfflineArtworkFallback();
+  ensureOfflineQueueIfEmpty();
+
+  // Autocuración local (sin internet): verifica integridad de caché y repara duraciones 0:00.
+  setTimeout(() => {
+    verifyOfflineCacheIntegrity()
+      .then(() => repairMissingOfflineDurations())
+      .catch(() => {});
+  }, 1200);
 
   // Manejador de botón/gesto Atrás en Android: cierra paneles, listas o vuelve a Principal antes de salir.
   window.__sonoraHandleBack = () => {

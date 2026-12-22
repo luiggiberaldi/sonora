@@ -2,7 +2,20 @@
 
 import { icon } from "./icons.js";
 import { escapeHtml, fmtTime } from "./utils.js";
-import { isFavorite, isOfflineBusy, isOfflineSaved } from "./store.js";
+import { isAppOffline, isFavorite, isOfflineBusy, isOfflineSaved, state } from "./store.js";
+
+function fmtTrackDuration(duration, { empty = "—" } = {}) {
+  const sec = Number(duration) || 0;
+  return Number.isFinite(sec) && sec >= 1 ? fmtTime(sec) : empty;
+}
+
+function offlineSourcePill(track) {
+  const codec = String(track?.audioInfo?.codec || state.offline.get(track?.uid)?.audioInfo?.codec || "")
+    .trim()
+    .toUpperCase();
+  const label = codec && codec !== "OFFLINE" && codec !== "STREAM" ? `LOCAL · ${codec}` : "LOCAL";
+  return `<span class="source-pill source-offline"><span class="source-dot offline"></span>${escapeHtml(label)}</span>`;
+}
 
 export const SOURCE_LABEL = {
   youtube: "YouTube",
@@ -43,12 +56,12 @@ function getToastHost() {
   return document.getElementById("toasts");
 }
 
-export function toast(message, type = "info", duration = 3400) {
+export function toast(message, type = "info", duration = 3400, opts = null) {
   const host = getToastHost();
   if (!host) return;
-  const iconName = type === "success" ? "check" : type === "error" ? "alert" : "info";
+  const iconName = type === "success" ? "check" : type === "error" ? "alert" : type === "chat" ? "chat" : "info";
   const node = document.createElement("div");
-  node.className = `toast toast--${type}`;
+  node.className = `toast toast--${type}${opts?.onClick ? " is-clickable" : ""}`;
   node.setAttribute("role", type === "error" ? "alert" : "status");
   node.innerHTML = `<span class="toast-icon">${icon(iconName)}</span><span class="toast-text"></span><button class="toast-close" type="button" aria-label="Cerrar aviso">${icon("close")}</button>`;
   node.querySelector(".toast-text").textContent = message;
@@ -56,7 +69,16 @@ export function toast(message, type = "info", duration = 3400) {
     node.classList.add("is-leaving");
     setTimeout(() => node.remove(), 220);
   };
-  node.querySelector(".toast-close").addEventListener("click", remove);
+  node.querySelector(".toast-close").addEventListener("click", (ev) => {
+    ev.stopPropagation();
+    remove();
+  });
+  if (typeof opts?.onClick === "function") {
+    node.addEventListener("click", () => {
+      remove();
+      opts.onClick();
+    });
+  }
   host.appendChild(node);
   while (host.children.length > 3) host.firstElementChild?.remove();
   if (duration > 0) setTimeout(remove, duration);
@@ -67,10 +89,11 @@ export function sourcePill(source, extraClass = "") {
   return `<span class="source-pill source-${source}${extraClass ? " " + extraClass : ""}"><span class="source-dot ${source}"></span>${escapeHtml(label)}</span>`;
 }
 
-export function artBox(url, className = "", alt = "") {
+export function artBox(url, className = "", alt = "", uid = "") {
   const safeUrl = typeof url === "string" ? url.trim() : "";
+  const uidAttr = uid ? ` data-offline-art-uid="${escapeHtml(uid)}"` : "";
   const img = safeUrl
-    ? `<img src="${escapeHtml(safeUrl)}" alt="${escapeHtml(alt)}" loading="lazy" decoding="async" referrerpolicy="no-referrer">`
+    ? `<img src="${escapeHtml(safeUrl)}" alt="${escapeHtml(alt)}" loading="lazy" decoding="async" referrerpolicy="no-referrer"${uidAttr}>`
     : "";
   return `<span class="art-box${className ? " " + className : ""}${safeUrl ? "" : " no-art"}">${img}</span>`;
 }
@@ -104,9 +127,9 @@ export function trackCard(track, { dismissible = false } = {}) {
     ? `<button class="card-dismiss" type="button" data-action="dismiss-rec" data-uid="${uid}" aria-label="No me interesa ${title}" title="No me interesa">${icon("close")}</button>`
     : "";
   return `
-  <article class="track-card" data-card-uid="${uid}">
+  <article class="track-card${isAppOffline() && !isOfflineSaved(track.uid) ? " is-offline-unavailable" : ""}" data-card-uid="${uid}">
     <div class="card-art-wrap">
-      ${artBox(track.artwork, "card-art", "")}
+      ${artBox(track.artwork, "card-art", "", track.uid)}
       <button class="card-play" type="button" data-action="play" data-uid="${uid}" aria-label="Reproducir ${title}" aria-pressed="false">${playStateIcons()}</button>
       ${sourcePill(track.source)}
       ${dismissBtn}
@@ -130,8 +153,10 @@ export function trackRow(track, opts = {}) {
     hideAdd = false,
     subSuffix = "",
     queueMode = false,
+    offlineBadge = false,
     index = 0,
     total = 0,
+    queueOffset = 0,
   } = opts;
   const uid = escapeHtml(track.uid);
   const title = escapeHtml(track.title);
@@ -141,26 +166,35 @@ export function trackRow(track, opts = {}) {
   const sourceLabel = String(SOURCE_LABEL[track.source] || "").trim();
   const genre = rawGenre && rawGenre.toLowerCase() !== sourceLabel.toLowerCase() ? escapeHtml(rawGenre) : "";
   const subSuffixHtml = subSuffix ? `<span class="dot-sep">·</span><span class="row-extra">${escapeHtml(subSuffix)}</span>` : "";
+  const offlineNow = isAppOffline();
+  const savedOffline = isOfflineSaved(track.uid);
+  const unavailableOffline = offlineNow && !savedOffline;
+  const offlineNoteHtml = unavailableOffline
+    ? `<span class="dot-sep">·</span><span class="row-offline-note">Requiere conexión</span>`
+    : "";
 
   if (queueMode) {
-    const isFirst = index <= 0;
-    const isLast = total > 0 && index >= total - 1;
+    const realIndex = queueOffset + index;
+    const isFirst = realIndex <= 0;
+    const isLast = total > 0 && realIndex >= total - 1;
+    const durStr = fmtTrackDuration(track.duration, { empty: "" });
+    const durHtml = durStr ? `<span class="row-dur">${durStr}</span>` : "";
     return `
-  <li class="track-row track-row--queue" data-row-uid="${uid}" data-queue-index="${index}">
-    <button class="queue-handle" type="button" data-queue-drag="${index}" aria-label="Arrastrar para cambiar posición de ${title}" title="Arrastrar para reordenar">${icon("grip")}</button>
+  <li class="track-row track-row--queue${unavailableOffline ? " is-offline-unavailable" : ""}" data-row-uid="${uid}" data-queue-index="${realIndex}">
+    <button class="queue-handle" type="button" data-queue-drag="${realIndex}" aria-label="Arrastrar para cambiar posición de ${title}" title="Arrastrar para reordenar">${icon("grip")}</button>
     <button class="row-art art-box${track.artwork ? "" : " no-art"}" type="button" data-action="play" data-uid="${uid}" aria-label="Reproducir ${title}" aria-pressed="false">
-      ${track.artwork ? `<img src="${escapeHtml(track.artwork)}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer">` : ""}
+      ${track.artwork ? `<img src="${escapeHtml(track.artwork)}" data-offline-art-uid="${uid}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer">` : ""}
       <span class="row-art-overlay">${playStateIcons()}</span>
     </button>
     <button class="row-text" type="button" data-action="play" data-uid="${uid}">
       <span class="row-title" title="${title}">${title}</span>
-      <span class="row-sub"><span class="row-artist">${artist}</span>${album}${subSuffixHtml}</span>
+      <span class="row-sub"><span class="row-artist">${artist}</span>${album}${subSuffixHtml}${offlineNoteHtml}</span>
     </button>
-    <span class="row-dur">${fmtTime(track.duration)}</span>
+    ${durHtml}
     <div class="row-actions row-actions--queue">
-      <button class="icon-btn queue-move-btn" type="button" data-action="queue-move-up" data-queue-index="${index}" aria-label="Subir en la cola" title="Subir"${isFirst ? " disabled" : ""}>${icon("chevronUp")}</button>
-      <button class="icon-btn queue-move-btn" type="button" data-action="queue-move-down" data-queue-index="${index}" aria-label="Bajar en la cola" title="Bajar"${isLast ? " disabled" : ""}>${icon("chevronDown")}</button>
-      <button class="icon-btn row-remove" type="button" data-action="queue-remove" data-queue-index="${index}" aria-label="Quitar de la cola" title="Quitar de la cola">${icon("close")}</button>
+      <button class="icon-btn queue-move-btn" type="button" data-action="queue-move-up" data-queue-index="${realIndex}" aria-label="Subir en la cola" title="Subir"${isFirst ? " disabled" : ""}>${icon("chevronUp")}</button>
+      <button class="icon-btn queue-move-btn" type="button" data-action="queue-move-down" data-queue-index="${realIndex}" aria-label="Bajar en la cola" title="Bajar"${isLast ? " disabled" : ""}>${icon("chevronDown")}</button>
+      <button class="icon-btn row-remove" type="button" data-action="queue-remove" data-queue-index="${realIndex}" aria-label="Quitar de la cola" title="Quitar de la cola">${icon("close")}</button>
     </div>
   </li>`;
   }
@@ -172,19 +206,20 @@ export function trackRow(track, opts = {}) {
     ? `<button class="icon-btn row-remove" type="button" data-action="remove-from-playlist" data-playlist-id="${escapeHtml(removePlaylistId)}" data-uid="${uid}" aria-label="Quitar de la lista" title="Quitar de la lista">${icon("close")}</button>`
     : "";
   const downloadBtn = offlineButton(track);
+  const pillHtml = offlineBadge && savedOffline ? offlineSourcePill(track) : sourcePill(track.source);
   return `
-  <li class="track-row" data-row-uid="${uid}">
+  <li class="track-row${unavailableOffline ? " is-offline-unavailable" : ""}" data-row-uid="${uid}">
     <button class="row-art art-box${track.artwork ? "" : " no-art"}" type="button" data-action="play" data-uid="${uid}" aria-label="Reproducir ${title}" aria-pressed="false">
-      ${track.artwork ? `<img src="${escapeHtml(track.artwork)}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer">` : ""}
+      ${track.artwork ? `<img src="${escapeHtml(track.artwork)}" data-offline-art-uid="${uid}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer">` : ""}
       <span class="row-art-overlay">${playStateIcons()}</span>
     </button>
     <button class="row-text" type="button" data-action="play" data-uid="${uid}">
       <span class="row-title" title="${title}">${title}</span>
-      <span class="row-sub"><span class="row-artist">${artist}</span>${album}${subSuffixHtml}</span>
+      <span class="row-sub"><span class="row-artist">${artist}</span>${album}${subSuffixHtml}${offlineNoteHtml}</span>
     </button>
     <span class="row-genre">${genre}</span>
-    <span class="row-source-cell">${sourcePill(track.source)}</span>
-    <span class="row-dur">${fmtTime(track.duration)}</span>
+    <span class="row-source-cell">${pillHtml}</span>
+    <span class="row-dur">${fmtTrackDuration(track.duration)}</span>
     <div class="row-actions">
       ${likeButton(track)}
       ${removeBtn}
@@ -196,7 +231,7 @@ export function trackRow(track, opts = {}) {
 }
 
 export function trackList(tracks, opts = {}) {
-  const total = tracks.length;
+  const total = Number(opts.totalCount) || tracks.length;
   return `<ul class="track-list${opts.queueMode ? " track-list--queue" : ""}" role="list">${tracks.map((t, index) => trackRow(t, { ...opts, index, total })).join("")}</ul>`;
 }
 

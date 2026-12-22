@@ -263,3 +263,44 @@
 - Versión alineada en **`1.0.11`** (`versionCode = 12`) y copia web Android sincronizada.
 **Casos y errores:** ninguno nuevo.
 **Verificación:** `node --check`, `npm test` (13/13 en verde), `npm run docs:check`, compilación de `dist/Sonora-v1.0.11.apk` y `dist/Sonora-Setup-1.0.11.exe`, y Release `v1.0.11`. *No verificado:* prueba física en teléfono Android real.
+
+
+## 2026-12-22 — Sonora Chat P2P, tema y logo Coral predeterminados y fix del sidebar (`v1.0.12`)
+
+**Contexto:** el dueño pidió añadir un intercomunicador P2P sin Supabase dentro de *Escuchar juntos* (**Sonora Chat**), cambiar el acento predeterminado y el logo oficial a **Coral (`#ff7a4d`)**, y corregir el recorte de la tarjeta *"Hecho para ti."* en el sidebar.
+**Cambios:**
+- **Sonora Chat y moderación P2P:** [js/sync.js](js/sync.js), [js/chat.js](js/chat.js), [js/overlays.js](js/overlays.js), [index.html](index.html), [css/components.css](css/components.css), [js/ui.js](js/ui.js), [js/icons.js](js/icons.js) y [sw.js](sw.js) incorporan nombre obligatorio antes de conectar, pestañas *Sala* y *Sonora Chat*, chat efímero (se borra al cerrar la sala), chips rápidos, selector de emojis, 8 stickers integrados, colección local *Mis stickers* (`IndexedDB`) con importación múltiple de `.webp` de WhatsApp y pegado `Ctrl+V`, alertas suaves (Web Audio API + vibración + toast clickeable + notificaciones del sistema vía Service Worker), **Expulsar** (solo anfitrión) y **Relevo de anfitrión** (en vivo o al salir).
+- **Color Coral predeterminado y logo actualizado:** [css/base.css](css/base.css), [js/config.js](js/config.js), [js/store.js](js/store.js), [icons/icon.svg](icons/icon.svg) y [tools/make_icons.py](tools/make_icons.py) regeneraron los PNG PWA, `icons/sonora.ico` y `android/app/src/main/res/mipmap-xxxhdpi/ic_launcher.png` en Coral (`#ff7a4d`).
+- **Sidebar sin recortes:** [css/layout.css](css/layout.css) añade `flex-shrink: 0` en `.sidebar-card` / `.sidebar-settings`, `overflow-y: auto` en `.sidebar` y reduce/reubica el ícono de ondas junto al título *"Hecho para ti."* para evitar solapamiento con el texto.
+- Versión subida a **`1.0.12`** (`versionCode = 13`) en todos los módulos y [instalador-windows.iss](instalador-windows.iss).
+**Casos y errores:** relacionado con [CASO-004](docs/casos/CASO-004-sala-sonora-sincronizada.md).
+**Verificación:** `node --check`, `npm test` (15/15 en verde), `npm run docs:check`, compilación de `dist/Sonora/Sonora.exe`, `dist/Sonora-Setup-1.0.12.exe` y `dist/Sonora-v1.0.12.apk`. *No verificado:* prueba física multi-dispositivo en teléfono Android real.
+
+
+## 2026-12-22 — Modo 100% offline, cola de descargas, portadas locales y fin del `0:00`
+
+**Contexto:** auditoría `/auditar-sonora` del flujo sin conexión, del panel de Cola y del fallo de canciones mostrando `0:00`, seguida de la aprobación completa del plan en 3 bloques.  
+**Cambios:**
+- Detección real de red (`isAppOffline`, `setNetworkOnline`, oyentes `online`/`offline`) en [js/store.js](js/store.js) y [js/app.js](js/app.js) para Web/PWA, Windows `.exe` y Android `.apk`.
+- Cola offline automática al abrir sin internet, Mix/Radio Infinita/Afinador 100% con descargas, salto inteligente de pistas no descargadas en [js/audio.js](js/audio.js), y respeto del orden elegido al reproducir Descargas en [js/views.js](js/views.js).
+- Autocuración de duraciones `0:00` al reproducir, descargar y en escaneo local silencioso (`repairMissingOfflineDurations`), más caché de portadas `sonora-offline-art-v1` en [js/offline.js](js/offline.js) y [sw.js](sw.js).
+- Interfaz offline y pulido de Cola (banner sin conexión, búsqueda local offline en *Buscar*, encabezado limpio de Cola, paginación cada 30 pistas, pastilla `LOCAL` y botón *Vaciar* separado) en [index.html](index.html), [js/ui.js](js/ui.js), [js/overlays.js](js/overlays.js) y [css/components.css](css/components.css).
+- Copia web de Android (`android/app/src/main/assets/www/`) sincronizada `24/24`.
+**Casos y errores:** [CASO-005](docs/casos/CASO-005-modo-offline-y-duraciones.md), `ERR-015`, `ERR-016`.  
+**Verificación:** `node --check` en los 8 módulos JS + `sw.js` (0 errores), paridad `24/24` con Android, prueba unitaria aislada en Node (`ALL_ISOLATED_TESTS_PASSED`) y `npm run docs:check`. Prueba física en modo avión en `.exe`/`.apk` pendiente.
+
+
+## 2026-12-22 — Plan pendiente P-006: Estación Sonora (control de acceso, presencia online y baneo)
+
+**Contexto:** el dueño pidió registrar como pendiente el plan de una estación de control para ver quién usa Sonora en vivo y poder banear personas con control total, respetando calidad de audio, velocidad, responsividad y privacidad.
+**Cambios:** creado el plan [docs/plans/2026-12-22-estacion-control-sonora.md](docs/plans/2026-12-22-estacion-control-sonora.md) y registrado como `P-006` en [PENDIENTES.md](PENDIENTES.md). Sin cambios de código ni datos del usuario.
+**Casos y errores:** ninguno nuevo (solo planificación).
+**Verificación:** `npm run docs:check` ejecutado al cierre.
+
+
+## 2026-12-22 — Actualización de P-006: demo inteligente y seguro de 7 días
+
+**Contexto:** el dueño pidió añadir al plan `P-006` un demo de 7 días diseñado de la forma más inteligente y segura, validado con los principios de `/auditar-sonora`.
+**Cambios:** actualizado [docs/plans/2026-12-22-estacion-control-sonora.md](docs/plans/2026-12-22-estacion-control-sonora.md) con reloj en servidor (Supabase), huella cifrada de dispositivo para Android (`.apk`) y Windows (`.exe`) que resiste reinstalaciones, control antitrampa de modo avión, preservación intacta de la biblioteca al vencer el demo y botones rápidos en la Estación (`+7 días`, `Aprobar permanente`, interruptor Auto-Demo); actualizado `P-006` en [PENDIENTES.md](PENDIENTES.md). Sin cambios de código ni datos del usuario.
+**Casos y errores:** ninguno nuevo (solo planificación).
+**Verificación:** `npm run docs:check` ejecutado al cierre.

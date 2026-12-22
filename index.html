@@ -96,6 +96,18 @@
         <p class="noscript">Sonora necesita JavaScript para reproducir música. Actívalo en tu navegador y recarga la página.</p>
       </noscript>
 
+      <!-- Aviso discreto de modo sin conexión -->
+      <div class="offline-banner" id="offlineBanner" role="status" aria-live="polite" hidden>
+        <span class="offline-banner-icon" data-icon="download" aria-hidden="true"></span>
+        <span class="offline-banner-text" id="offlineBannerText">Sin conexión · Modo descargas activo</span>
+        <div class="offline-banner-actions">
+          <button class="btn btn-primary btn-sm" id="offlineBannerPlayBtn" type="button" data-action="load-offline-queue">
+            <span data-icon="play"></span> Reproducir
+          </button>
+          <button class="btn btn-ghost btn-sm" type="button" data-nav="library">Descargas</button>
+        </div>
+      </div>
+
       <!-- Principal (estilo YouTube Music) -->
       <section class="view view--home" data-view="discover" id="view-discover" aria-label="Principal">
         <div class="mood-bar" id="homeMoods" role="group" aria-label="Estados de ánimo"></div>
@@ -307,7 +319,8 @@
       <header class="drawer-head">
         <div>
           <p class="eyebrow" id="queueEyebrow">Sesión actual</p>
-          <h2 id="queueTitle">Cola de reproducción <span class="count-note" id="queueCount"></span></h2>
+          <h2 id="queueTitle">Cola de reproducción</h2>
+          <p class="queue-subtitle count-note" id="queueCount"></p>
         </div>
         <div class="drawer-head-actions">
           <button class="btn btn-ghost btn-sm" id="queueSaveMix" type="button" data-action="save-mix" hidden>
@@ -770,8 +783,8 @@
         <p class="settings-help" id="syncDialogLead">Conecta hasta 4 dispositivos (PC + móvil, 2 móviles o 2 PCs) para escuchar la misma canción al compás, en casa o a distancia.</p>
 
         <div class="sync-name-row">
-          <label class="sync-label" for="syncDeviceNameInput">Tu nombre en la sala</label>
-          <input id="syncDeviceNameInput" class="sync-input" type="text" maxlength="24" placeholder="Ej. Mi PC, Mi Móvil" autocomplete="off">
+          <label class="sync-label" for="syncDeviceNameInput">Tu nombre en la sala y Sonora Chat</label>
+          <input id="syncDeviceNameInput" class="sync-input" type="text" maxlength="24" placeholder="Escribe tu nombre (ej. Luiggi, Ana)" autocomplete="off">
         </div>
 
         <p class="sync-error" id="syncErrorText" hidden></p>
@@ -822,73 +835,151 @@
 
         <!-- Vista activa: Sala conectada -->
         <div id="syncActivePanel" class="sync-panel" hidden>
-          <div class="sync-room-hero">
-            <div class="sync-room-info">
-              <span class="status-badge sync-role-badge" id="syncRoleBadge">Anfitrión</span>
-              <div class="sync-code-display" id="syncCodeDisplay">---</div>
-              <div class="sync-code-actions">
-                <button class="btn btn-ghost btn-sm" type="button" id="syncCopyCodeBtn">
-                  <span data-icon="copy"></span> Copiar código
-                </button>
-                <button class="btn btn-ghost btn-sm" type="button" id="syncResyncBtn">
-                  <span data-icon="radio"></span> Emparejar ahora
-                </button>
-              </div>
-              <p class="sync-meta-line" id="syncStatsText">1 de 4 equipos conectados</p>
-            </div>
-            <div class="sync-qr-box" id="syncQrBox" aria-label="Código QR de la sala"></div>
-          </div>
-
-          <div class="sync-autoplay-banner" id="syncAutoplayBanner" hidden>
-            <p>Tu navegador pausó el sonido automático. Toca una vez para sonar en sincronía:</p>
-            <button class="btn btn-primary btn-sm" type="button" id="syncUnlockAudioBtn">
-              <span data-icon="play"></span> Activar sonido sincronizado
+          <!-- Pestañas: Sala / Sonora Chat -->
+          <div class="sync-tabs" role="tablist" aria-label="Secciones de la sala">
+            <button class="sync-tab is-active" type="button" role="tab" id="syncTabBtnRoom" data-sync-tab="room" aria-selected="true" aria-controls="syncTabRoom">
+              <span data-icon="users"></span>
+              <span>Sala</span>
+            </button>
+            <button class="sync-tab" type="button" role="tab" id="syncTabBtnChat" data-sync-tab="chat" aria-selected="false" aria-controls="syncTabChat">
+              <span data-icon="chat"></span>
+              <span>Sonora Chat</span>
+              <span class="sync-tab-badge" id="syncChatTabBadge" hidden>0</span>
             </button>
           </div>
 
-          <!-- Interruptor Modo DJ (solo visible para el anfitrión) -->
-          <div class="sync-dj-box" id="syncDjBox" hidden>
-            <label class="switch-row" for="syncDjToggle">
-              <span class="switch-text">
-                <strong>Modo DJ (solo yo controlo)</strong>
-                <small>Si lo activas, los demás escuchan en vivo pero no pueden pausar ni cambiar la canción.</small>
-              </span>
-              <span class="switch">
-                <input id="syncDjToggle" type="checkbox">
-                <span class="switch-track" aria-hidden="true"></span>
-              </span>
-            </label>
-          </div>
-
-          <p class="sync-dj-notice" id="syncDjNotice" hidden>Modo DJ activo: solo el anfitrión controla la música en este momento.</p>
-
-          <!-- Ajuste fino anti-eco (visible para invitados o cuando se usan dos altavoces juntos) -->
-          <div class="sync-offset-box" id="syncOffsetBox" hidden>
-            <div class="sync-offset-head">
-              <div>
-                <strong>Ajuste anti-eco (altavoces en el mismo cuarto)</strong>
-                <small>Si oyes un leve eco entre dos equipos, mueve unos milisegundos hasta clavar el ritmo.</small>
+          <!-- Pestaña 1: Sala -->
+          <div id="syncTabRoom" class="sync-tab-panel" role="tabpanel" aria-labelledby="syncTabBtnRoom">
+            <div class="sync-room-hero">
+              <div class="sync-room-info">
+                <span class="status-badge sync-role-badge" id="syncRoleBadge">Anfitrión</span>
+                <div class="sync-code-display" id="syncCodeDisplay">---</div>
+                <div class="sync-code-actions">
+                  <button class="btn btn-ghost btn-sm" type="button" id="syncCopyCodeBtn">
+                    <span data-icon="copy"></span> Copiar código
+                  </button>
+                  <button class="btn btn-ghost btn-sm" type="button" id="syncResyncBtn">
+                    <span data-icon="radio"></span> Emparejar ahora
+                  </button>
+                </div>
+                <p class="sync-meta-line" id="syncStatsText">1 de 4 equipos conectados</p>
               </div>
-              <span class="status-badge" id="syncOffsetValue">0 ms</span>
+              <div class="sync-qr-box" id="syncQrBox" aria-label="Código QR de la sala"></div>
             </div>
-            <div class="sync-offset-controls">
-              <button class="btn btn-ghost btn-sm" type="button" data-sync-offset-step="-10">-10 ms</button>
-              <input id="syncOffsetRange" class="seek" type="range" min="-250" max="250" step="10" value="0" aria-label="Ajuste anti-eco en milisegundos">
-              <button class="btn btn-ghost btn-sm" type="button" data-sync-offset-step="10">+10 ms</button>
-              <button class="btn btn-ghost btn-sm" type="button" id="syncOffsetResetBtn">0</button>
+
+            <div class="sync-autoplay-banner" id="syncAutoplayBanner" hidden>
+              <p>Tu navegador pausó el sonido automático. Toca una vez para sonar en sincronía:</p>
+              <button class="btn btn-primary btn-sm" type="button" id="syncUnlockAudioBtn">
+                <span data-icon="play"></span> Activar sonido sincronizado
+              </button>
+            </div>
+
+            <!-- Interruptor Modo DJ (solo visible para el anfitrión) -->
+            <div class="sync-dj-box" id="syncDjBox" hidden>
+              <label class="switch-row" for="syncDjToggle">
+                <span class="switch-text">
+                  <strong>Modo DJ (solo yo controlo)</strong>
+                  <small>Si lo activas, los demás escuchan en vivo pero no pueden pausar ni cambiar la canción.</small>
+                </span>
+                <span class="switch">
+                  <input id="syncDjToggle" type="checkbox">
+                  <span class="switch-track" aria-hidden="true"></span>
+                </span>
+              </label>
+            </div>
+
+            <p class="sync-dj-notice" id="syncDjNotice" hidden>Modo DJ activo: solo el anfitrión controla la música en este momento.</p>
+
+            <!-- Ajuste fino anti-eco (visible para invitados o cuando se usan dos altavoces juntos) -->
+            <div class="sync-offset-box" id="syncOffsetBox" hidden>
+              <div class="sync-offset-head">
+                <div>
+                  <strong>Ajuste anti-eco (altavoces en el mismo cuarto)</strong>
+                  <small>Si oyes un leve eco entre dos equipos, mueve unos milisegundos hasta clavar el ritmo.</small>
+                </div>
+                <span class="status-badge" id="syncOffsetValue">0 ms</span>
+              </div>
+              <div class="sync-offset-controls">
+                <button class="btn btn-ghost btn-sm" type="button" data-sync-offset-step="-10">-10 ms</button>
+                <input id="syncOffsetRange" class="seek" type="range" min="-250" max="250" step="10" value="0" aria-label="Ajuste anti-eco en milisegundos">
+                <button class="btn btn-ghost btn-sm" type="button" data-sync-offset-step="10">+10 ms</button>
+                <button class="btn btn-ghost btn-sm" type="button" id="syncOffsetResetBtn">0</button>
+              </div>
+            </div>
+
+            <!-- Lista de dispositivos conectados -->
+            <div class="sync-peers-section">
+              <h3 class="sync-subhead">Equipos en la sala</h3>
+              <ul class="sync-peers-list" id="syncPeersList"></ul>
+            </div>
+
+            <div class="sync-footer-actions">
+              <button class="btn btn-ghost btn-sm" type="button" id="syncLeaveHandoffBtn" hidden>
+                <span data-icon="crown"></span> Pasar relevo y salir
+              </button>
+              <button class="btn btn-ghost btn-sm btn-danger" type="button" id="syncLeaveBtn">
+                <span data-icon="close"></span> Salir de la sala
+              </button>
             </div>
           </div>
 
-          <!-- Lista de dispositivos conectados -->
-          <div class="sync-peers-section">
-            <h3 class="sync-subhead">Equipos en la sala</h3>
-            <ul class="sync-peers-list" id="syncPeersList"></ul>
-          </div>
+          <!-- Pestaña 2: Sonora Chat -->
+          <div id="syncTabChat" class="sync-tab-panel sc-panel" role="tabpanel" aria-labelledby="syncTabBtnChat" hidden>
+            <div class="sc-toolbar">
+              <span class="sc-ephemeral-note">Chat efímero · se borra al cerrar la sala</span>
+              <div class="sc-toolbar-actions">
+                <button class="btn btn-ghost btn-xs" type="button" id="syncChatNotifBtn" title="Activar notificaciones del sistema">
+                  <span data-icon="bell"></span> <span id="syncChatNotifLabel">Notificaciones</span>
+                </button>
+                <button class="icon-btn sc-icon-btn" type="button" id="syncChatMuteBtn" aria-label="Silenciar alertas del chat" title="Silenciar alertas del chat">
+                  <span data-icon="volume" id="syncChatMuteIcon"></span>
+                </button>
+              </div>
+            </div>
 
-          <div class="sync-footer-actions">
-            <button class="btn btn-ghost btn-sm btn-danger" type="button" id="syncLeaveBtn">
-              <span data-icon="close"></span> Salir de la sala
-            </button>
+            <div class="sc-messages" id="syncChatMessages" aria-live="polite"></div>
+
+            <div class="sc-chips" id="syncChatChips" aria-label="Mensajes rápidos"></div>
+
+            <!-- Bandeja desplegable de Emojis y Stickers -->
+            <div class="sc-tray" id="syncChatTray" hidden>
+              <div class="sc-tray-head">
+                <div class="sc-tray-tabs" role="tablist">
+                  <button class="sc-tray-tab is-active" type="button" data-chat-tray-tab="emoji">Emojis</button>
+                  <button class="sc-tray-tab" type="button" data-chat-tray-tab="builtin">Stickers</button>
+                  <button class="sc-tray-tab" type="button" data-chat-tray-tab="custom">Mis stickers</button>
+                </div>
+                <button class="icon-btn sc-icon-btn" type="button" id="syncChatTrayCloseBtn" aria-label="Cerrar panel">
+                  <span data-icon="close"></span>
+                </button>
+              </div>
+
+              <div class="sc-tray-body" id="syncEmojiGrid"></div>
+              <div class="sc-tray-body" id="syncBuiltinStickerGrid" hidden></div>
+              <div class="sc-tray-body sc-custom-body" id="syncCustomStickerPanel" hidden>
+                <div class="sc-custom-head">
+                  <small>Importa tus <code>.webp</code> de WhatsApp o pega con <code>Ctrl+V</code>.</small>
+                  <button class="btn btn-primary btn-xs" type="button" id="syncStickerImportBtn">
+                    <span data-icon="plus"></span> Importar
+                  </button>
+                  <input id="syncStickerFileInput" type="file" accept="image/webp,image/png,image/jpeg,image/gif" multiple hidden>
+                </div>
+                <div class="sc-sticker-grid" id="syncCustomStickerGrid"></div>
+              </div>
+            </div>
+
+            <form class="sc-compose" id="syncChatForm" autocomplete="off">
+              <button class="icon-btn sc-icon-btn" type="button" id="syncChatEmojiBtn" aria-label="Insertar emoji" title="Emojis">
+                <span data-icon="smile"></span>
+              </button>
+              <button class="icon-btn sc-icon-btn" type="button" id="syncChatStickerBtn" aria-label="Enviar sticker" title="Stickers">
+                <span data-icon="sticker"></span>
+              </button>
+              <input id="syncChatInput" class="sync-input sc-input" type="text" maxlength="160" placeholder="Escribe en Sonora Chat…" autocomplete="off">
+              <button class="btn btn-primary btn-sm sc-send-btn" type="submit" id="syncChatSendBtn" aria-label="Enviar mensaje">
+                <span data-icon="send"></span>
+              </button>
+            </form>
           </div>
         </div>
       </div>

@@ -5,7 +5,17 @@
 
 import { EQ_BANDS, isLocalSource } from "./config.js";
 import { clamp } from "./utils.js";
-import { state, saveSettings, addHistory, recordTasteSignal, isOfflineSaved } from "./store.js";
+import {
+  state,
+  saveSettings,
+  addHistory,
+  recordTasteSignal,
+  isOfflineSaved,
+  isAppOffline,
+  normalizeArtistKey,
+  offlineTracks,
+  updateTrackDuration,
+} from "./store.js";
 import { emit } from "./bus.js";
 import { fetchAudioInfo, fetchYouTubeDiscover, getLastAudioMeta, prefetchLocalTrack, searchLocal, streamUrlFor } from "./api.js";
 import { getRadioRecommendations, warmUpRelated } from "./recommender.js";
@@ -274,14 +284,99 @@ function clearPendingError() {
   }
 }
 
+function findNextPlayableIndex(startIndex, { allowWrap = false, shuffle = false } = {}) {
+  const p = state.player;
+  const len = p.queue.length;
+  if (!len) return -1;
+  const offlineOnly = isAppOffline();
+  const isPlayable = (idx) => {
+    const tr = p.queue[idx];
+    if (!tr?.uid) return false;
+    return !offlineOnly || isOfflineSaved(tr.uid);
+  };
+
+  if (shuffle && len > 1) {
+    const candidates = [];
+    for (let i = 0; i < len; i += 1) {
+      if (i !== startIndex && isPlayable(i)) candidates.push(i);
+    }
+    if (candidates.length) {
+      return candidates[Math.floor(Math.random() * candidates.length)];
+    }
+    return -1;
+  }
+
+  for (let i = startIndex + 1; i < len; i += 1) {
+    if (isPlayable(i)) return i;
+  }
+  if (p.repeat === "all" || allowWrap) {
+    for (let i = 0; i <= startIndex && i < len; i += 1) {
+      if (i !== startIndex && isPlayable(i)) return i;
+    }
+    if (len === 1 && isPlayable(0)) return 0;
+  }
+  return -1;
+}
+
 function computeNextIndex({ allowWrap = false } = {}) {
   const p = state.player;
   const len = p.queue.length;
   if (!len) return -1;
-  if (p.shuffle && len > 1) return randomOtherIndex(len, p.index);
-  if (p.index + 1 < len) return p.index + 1;
-  if (p.repeat === "all" || allowWrap) return 0;
-  return -1;
+  return findNextPlayableIndex(p.index, { allowWrap, shuffle: p.shuffle });
+}
+
+function shuffleCopy(list) {
+  const arr = [...list];
+  for (let i = arr.length - 1; i > 0; i -= 1) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [arr[i], arr[j]] = [arr[j], arr[i]];
+  }
+  return arr;
+}
+
+/**
+ * Construye una cola 100% local usando solo canciones descargadas.
+ */
+function buildOfflineMix(seed, excludeUids = new Set(), { mode = "balanced", limit = 60 } = {}) {
+  const all = offlineTracks().filter((t) => t?.uid && !excludeUids.has(t.uid));
+  if (!all.length) return [];
+
+  if (mode === "discover") {
+    return shuffleCopy(all).slice(0, limit);
+  }
+
+  const seedArtist = normalizeArtistKey(seed?.artist || "");
+  if (mode === "artist" && seedArtist) {
+    const sameArtist = all.filter((t) => normalizeArtistKey(t.artist) === seedArtist);
+    if (sameArtist.length) return sameArtist.slice(0, limit);
+  }
+
+  // Modo equilibrado: prioriza mismo artista descargado al inicio y luego el resto por reproducciones.
+  if (seedArtist) {
+    const sameArtist = all.filter((t) => normalizeArtistKey(t.artist) === seedArtist);
+    const others = all.filter((t) => normalizeArtistKey(t.artist) !== seedArtist);
+    return [...sameArtist.slice(0, 4), ...others].slice(0, limit);
+  }
+  return all.slice(0, limit);
+}
+
+/**
+ * Precarga la biblioteca de descargas en la cola (en pausa por defecto al entrar offline).
+ */
+export function preloadOfflineQueue({ autoplay = false, shuffle = false } = {}) {
+  const list = offlineTracks();
+  if (!list.length) return false;
+  const p = state.player;
+  mixToken += 1;
+  p.mixSeed = { uid: list[0].uid, title: "Tus descargas", artist: "", offline: true };
+  p.mixLoading = false;
+  p.queue = (shuffle ? shuffleCopy(list) : list).map((track) => ({ ...track }));
+  p.index = 0;
+  errorStreak = 0;
+  clearPendingError();
+  emit("queuechange", { reason: "offline-preload" });
+  loadIndex(0, { autoplay });
+  return true;
 }
 
 /* ---------------------------------- Motor DSP Web Audio ------------------------- */
@@ -685,8 +780,14 @@ function prepareStandbyDeck(index) {
   if (isOfflineSaved(track.uid)) {
     getOfflineObjectUrl(track.uid).then((blobUrl) => {
       if (blobUrl) loadIntoStandby(blobUrl, true);
-      else loadIntoStandby(streamUrlFor(track), false);
+      else if (!isAppOffline()) loadIntoStandby(streamUrlFor(track), false);
+      else standbyMeta.loading = false;
     });
+    return;
+  }
+
+  if (isAppOffline()) {
+    standbyMeta.loading = false;
     return;
   }
 
@@ -712,7 +813,7 @@ let queuePrefetchToken = 0;
 function prefetchQueueAhead(startIndex, count = 4) {
   const token = ++queuePrefetchToken;
   const p = state.player;
-  if (!p.queue.length || startIndex < 0) return;
+  if (!p.queue.length || startIndex < 0 || isAppOffline()) return;
 
   const upcoming = [];
   for (let offset = 1; offset <= count; offset += 1) {
@@ -943,8 +1044,25 @@ export function loadIndex(index, { autoplay = true, fromError = false, fromSync 
   if (offline) {
     getOfflineObjectUrl(track.uid).then((blobUrl) => {
       if (blobUrl) startSource(blobUrl, true);
-      else startSource(streamUrlFor(track), false);
+      else if (!isAppOffline()) startSource(streamUrlFor(track), false);
+      else {
+        p.playing = false;
+        p.buffering = false;
+        emitPlayerState();
+        toast("Esta descarga ya no está en el dispositivo y no hay conexión.", "error", 3600);
+      }
     });
+  } else if (isAppOffline()) {
+    p.playing = false;
+    p.buffering = false;
+    emitPlayerState();
+    const fallbackIdx = findNextPlayableIndex(i, { allowWrap: true, shuffle: false });
+    if (fallbackIdx >= 0 && fallbackIdx !== i) {
+      toast(`«${track.title}» requiere internet. Saltando a tu música descargada…`, "info", 2800);
+      loadIndex(fallbackIdx, { autoplay });
+      return;
+    }
+    toast("Sin conexión: esta canción no está descargada. Reproduce tu biblioteca de Descargas.", "info", 3800);
   } else {
     startSource(streamUrlFor(track), false);
   }
@@ -1012,6 +1130,21 @@ export async function playTrackAsMix(track) {
   if (interceptSync("play-track", { track })) return;
   const p = state.player;
   const token = ++mixToken;
+  const offlineNow = isAppOffline();
+
+  if (offlineNow) {
+    const offlineRest = buildOfflineMix(track, new Set([track.uid]), { mode: "balanced", limit: 80 });
+    p.queue = [{ ...track }, ...offlineRest];
+    p.index = 0;
+    p.mixSeed = { uid: track.uid, title: track.title || "", artist: track.artist || "", offline: true };
+    p.mixLoading = false;
+    errorStreak = 0;
+    clearPendingError();
+    emit("queuechange", { reason: "mix-offline", seed: p.mixSeed });
+    loadIndex(0, { autoplay: true });
+    return;
+  }
+
   p.queue = [{ ...track }];
   p.index = 0;
   p.mixSeed = { uid: track.uid, title: track.title || "", artist: track.artist || "" };
@@ -1270,7 +1403,9 @@ export async function tuneQueue(mode = "balanced") {
     const exclude = new Set(kept.map((t) => t.uid));
     let nextTracks = [];
 
-    if (mode === "artist" && seed.artist) {
+    if (isAppOffline()) {
+      nextTracks = buildOfflineMix(seed, exclude, { mode, limit: 60 });
+    } else if (mode === "artist" && seed.artist) {
       const cleanArtist = seed.artist.replace(/\s*-\s*Topic$/i, "").trim();
       const found = await searchLocal("youtube", cleanArtist, { limit: 18 });
       nextTracks = found.filter((t) => t?.uid && !exclude.has(t.uid));
@@ -1409,11 +1544,19 @@ async function extendQueue() {
     const room = Math.max(0, Math.min(20, 200 - p.queue.length));
     if (room <= 0) return false;
 
-    const fresh = await getRadioRecommendations(seed, existing, { limit: room });
+    const fresh = isAppOffline()
+      ? buildOfflineMix(seed, existing, { mode: "discover", limit: room })
+      : await getRadioRecommendations(seed, existing, { limit: room });
     if (fresh.length) {
       p.queue.push(...fresh);
       emit("queuechange", { reason: "extend", added: fresh.length });
-      toast(`Radio infinita: ${fresh.length} pistas nuevas en la cola`, "info", 3000);
+      toast(
+        isAppOffline()
+          ? `Cola sin conexión: ${fresh.length} descargas añadidas`
+          : `Radio infinita: ${fresh.length} pistas nuevas en la cola`,
+        "info",
+        3000
+      );
       return true;
     }
     return false;
@@ -1447,19 +1590,26 @@ export async function next({ auto = false } = {}) {
   }
 
   let nextIndex = -1;
-  if (plannedNextIndex >= 0 && plannedNextIndex < len && (auto || p.shuffle)) {
+  const offlineNow = isAppOffline();
+  if (
+    plannedNextIndex >= 0 &&
+    plannedNextIndex < len &&
+    (auto || p.shuffle) &&
+    (!offlineNow || isOfflineSaved(p.queue[plannedNextIndex]?.uid))
+  ) {
     nextIndex = plannedNextIndex;
-  } else if (p.shuffle && len > 1) {
-    nextIndex = randomOtherIndex(len, p.index);
-  } else if (p.index + 1 < len) {
-    nextIndex = p.index + 1;
-  } else if (auto && p.repeat === "all") {
-    nextIndex = 0;
-  } else if (auto && state.settings.infiniteAutoplay) {
+  } else {
+    nextIndex = findNextPlayableIndex(p.index, {
+      allowWrap: !auto || p.repeat === "all",
+      shuffle: p.shuffle,
+    });
+  }
+
+  if (nextIndex < 0 && auto && state.settings.infiniteAutoplay) {
     const extended = await extendQueue();
-    if (extended && p.index + 1 < p.queue.length) nextIndex = p.index + 1;
-  } else if (!auto && len > 0) {
-    nextIndex = (p.index + 1) % len;
+    if (extended) {
+      nextIndex = findNextPlayableIndex(p.index, { allowWrap: false, shuffle: false });
+    }
   }
 
   plannedNextIndex = -1;
@@ -1597,6 +1747,8 @@ function bindDeckEvents(deck) {
     const p = state.player;
     if (Number.isFinite(deck.duration) && deck.duration > 0) {
       p.duration = deck.duration;
+      const cur = currentTrack();
+      if (cur?.uid) updateTrackDuration(cur.uid, deck.duration);
     }
     updatePositionState();
     emitProgress();

@@ -2,7 +2,7 @@
 
 const PATHS = {
   logo: {
-    raw: `<rect width="64" height="64" rx="16" fill="#10131c"/><rect x=".75" y=".75" width="62.5" height="62.5" rx="15.25" fill="none" stroke="#ffffff" stroke-opacity=".14" stroke-width="1.2"/><path d="M50.9 19.2A22.8 22.8 0 0 1 54.8 32.8" fill="none" stroke="var(--accent, #d8ff3e)" stroke-opacity=".34" stroke-width="2" stroke-linecap="round"/><path d="M13.1 44.8A22.8 22.8 0 0 1 9.2 31.2" fill="none" stroke="var(--accent, #d8ff3e)" stroke-opacity=".34" stroke-width="2" stroke-linecap="round"/><path d="M42.5 17.8C39.5 13.6 33.2 12.6 27.4 14.4C20.8 16.4 18.6 21.8 22.2 25.4C25.2 28.4 31.2 28.6 37.2 29.6" fill="none" stroke="var(--accent, #d8ff3e)" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/><path d="M21.5 46.2C24.5 50.4 30.8 51.4 36.6 49.6C43.2 47.6 45.4 42.2 41.8 38.6C38.8 35.6 32.8 35.4 26.8 34.4" fill="none" stroke="var(--accent, #d8ff3e)" stroke-opacity=".82" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>`,
+    raw: `<rect width="64" height="64" rx="16" fill="#10131c"/><rect x=".75" y=".75" width="62.5" height="62.5" rx="15.25" fill="none" stroke="#ffffff" stroke-opacity=".14" stroke-width="1.2"/><path d="M50.9 19.2A22.8 22.8 0 0 1 54.8 32.8" fill="none" stroke="var(--accent, #ff7a4d)" stroke-opacity=".34" stroke-width="2" stroke-linecap="round"/><path d="M13.1 44.8A22.8 22.8 0 0 1 9.2 31.2" fill="none" stroke="var(--accent, #ff7a4d)" stroke-opacity=".34" stroke-width="2" stroke-linecap="round"/><path d="M42.5 17.8C39.5 13.6 33.2 12.6 27.4 14.4C20.8 16.4 18.6 21.8 22.2 25.4C25.2 28.4 31.2 28.6 37.2 29.6" fill="none" stroke="var(--accent, #ff7a4d)" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/><path d="M21.5 46.2C24.5 50.4 30.8 51.4 36.6 49.6C43.2 47.6 45.4 42.2 41.8 38.6C38.8 35.6 32.8 35.4 26.8 34.4" fill="none" stroke="var(--accent, #ff7a4d)" stroke-opacity=".82" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>`,
     viewBox: "0 0 64 64",
     plain: true,
   },
@@ -50,6 +50,13 @@ const PATHS = {
   users: { body: `<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/>` },
   copy: { body: `<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>` },
   qr: { body: `<rect x="3" y="3" width="7" height="7" rx="1.2"/><rect x="14" y="3" width="7" height="7" rx="1.2"/><rect x="3" y="14" width="7" height="7" rx="1.2"/><path d="M14 14h3v3h-3z"/><path d="M19 14h2v2"/><path d="M14 19h2v2"/><path d="M19 19h2v2"/>` },
+  chat: { body: `<path d="M21 12a8.5 8.5 0 0 1-12.3 7.6L3 21l1.4-5.1A8.5 8.5 0 1 1 21 12Z"/>` },
+  send: { body: `<path d="M22 2 11 13"/><path d="m22 2-7 20-4-9-9-4 20-7Z"/>` },
+  smile: { body: `<circle cx="12" cy="12" r="9"/><path d="M8.5 14.5s1.3 2 3.5 2 3.5-2 3.5-2"/><circle cx="9" cy="10" r=".9" fill="currentColor" stroke="none"/><circle cx="15" cy="10" r=".9" fill="currentColor" stroke="none"/>` },
+  sticker: { body: `<path d="M15.5 3H6a3 3 0 0 0-3 3v12a3 3 0 0 0 3 3h12a3 3 0 0 0 3-3v-9.5L15.5 3Z"/><path d="M15 3v4a2 2 0 0 0 2 2h4"/><path d="M8 14s1.5 2 4 2 4-2 4-2"/>` },
+  bell: { body: `<path d="M6 8a6 6 0 1 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/>` },
+  bellOff: { body: `<path d="M8.7 3A6 6 0 0 1 18 8a21.3 21.3 0 0 0 .6 5"/><path d="M17 17H3s3-2 3-9a4.67 4.67 0 0 1 .3-1.7"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/><path d="m2 2 20 20"/>` },
+  crown: { body: `<path d="m2 18 2-10 5 4 3-7 3 7 5-4 2 10H2Z"/>` },
 };
 
 export function icon(name, className = "") {

@@ -1,8 +1,9 @@
 /* Sonora — service worker: cachea el shell de la app para uso offline.
    Las APIs (LRCLIB), el backend local (/api/), el audio y las
    fuentes externas van directos a la red: nunca se cachean. */
-const VERSION = "sonora-v1.0.8-r15";
+const VERSION = "sonora-v1.0.12-r2";
 const OFFLINE_AUDIO_CACHE = "sonora-offline-audio-v1";
+const OFFLINE_ART_CACHE = "sonora-offline-art-v1";
 const APP_SHELL = [
   "./",
   "./index.html",
@@ -22,6 +23,7 @@ const APP_SHELL = [
   "./js/offline.js",
   "./js/qr.js",
   "./js/sync.js",
+  "./js/chat.js",
   "./js/updater.js",
   "./js/ui.js",
   "./js/audio.js",
@@ -48,7 +50,11 @@ self.addEventListener("activate", (event) => {
     caches
       .keys()
       .then((keys) =>
-        Promise.all(keys.filter((key) => key !== VERSION && key !== OFFLINE_AUDIO_CACHE).map((key) => caches.delete(key)))
+        Promise.all(
+          keys
+            .filter((key) => key !== VERSION && key !== OFFLINE_AUDIO_CACHE && key !== OFFLINE_ART_CACHE)
+            .map((key) => caches.delete(key))
+        )
       )
       .then(() => self.clients.claim())
   );
@@ -60,6 +66,17 @@ self.addEventListener("fetch", (event) => {
 
   const url = new URL(request.url);
   if (url.origin !== self.location.origin) return;
+
+  // Portadas guardadas para modo sin conexión: servidas directo desde caché local.
+  if (url.pathname.includes("/offline-art/")) {
+    event.respondWith(
+      caches
+        .open(OFFLINE_ART_CACHE)
+        .then((cache) => cache.match(request))
+        .then((hit) => hit || new Response("", { status: 404 }))
+    );
+    return;
+  }
 
   // Backend local (búsqueda, salud y streaming de audio): siempre a la red.
   if (url.pathname.startsWith("/api/")) return;
@@ -93,4 +110,23 @@ self.addEventListener("fetch", (event) => {
 
 self.addEventListener("message", (event) => {
   if (event.data === "SKIP_WAITING") self.skipWaiting();
+});
+
+self.addEventListener("notificationclick", (event) => {
+  event.notification.close();
+  event.waitUntil(
+    self.clients.matchAll({ type: "window", includeUncontrolled: true }).then((clients) => {
+      for (const client of clients) {
+        if ("focus" in client) {
+          client.focus();
+          client.postMessage({ type: "OPEN_SONORA_CHAT" });
+          return;
+        }
+      }
+      if (self.clients.openWindow) {
+        return self.clients.openWindow("./");
+      }
+      return undefined;
+    })
+  );
 });

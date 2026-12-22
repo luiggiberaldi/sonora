@@ -14,9 +14,9 @@
   --text-3: #7c8394;
   --text-inv: #0b0d10;
 
-  --accent: #d8ff3e;
-  --accent-rgb: 216, 255, 62;
-  --accent-ink: #0e1104;
+  --accent: #ff7a4d;
+  --accent-rgb: 255, 122, 77;
+  --accent-ink: #1c0800;
   --accent-soft: rgba(var(--accent-rgb), 0.12);
   --accent-line: rgba(var(--accent-rgb), 0.32);
 
@@ -54,6 +54,12 @@ html[data-accent="coral"] {
   --accent: #ff7a4d;
   --accent-rgb: 255, 122, 77;
   --accent-ink: #1c0800;
+}
+
+html[data-accent="lime"] {
+  --accent: #d8ff3e;
+  --accent-rgb: 216, 255, 62;
+  --accent-ink: #0e1104;
 }
 
 html[data-accent="cyan"] {

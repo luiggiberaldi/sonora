@@ -13,6 +13,7 @@
 | P-003 | Decidir si se activa el hook `githooks/pre-commit` (`git config core.hooksPath githooks`) para validar la documentación en cada commit | CASO-001, 2026-12-22 | Hecho (2026-12-22) |
 | P-004 | Decidir el alcance de la [corrección general](docs/propuestas/2026-12-22-correccion-general-sonora.md) | CASO-002, 2026-12-22 | En curso (Fases 1, 2 y 3 aplicadas) |
 | P-005 | Evaluar [velocidad sin pérdida de calidad ni fluidez](docs/propuestas/2026-12-22-velocidad-y-calidad-audio.md) | CASO-003, 2026-12-22 | En curso (PC/Web completo; falta probar en dispositivos) |
+| P-006 | Definir y construir la [Estación Sonora](docs/plans/2026-12-22-estacion-control-sonora.md) (control de acceso, presencia online en vivo, demo seguro de 7 días y baneo) | Auditoría `/auditar-sonora`, 2026-12-22 | Pendiente de decisión |
 
 ---
 
@@ -25,6 +26,12 @@ Revisar la [auditoría de 20 puntos](docs/auditorias/AUDITORIA-SONORA-2026-12-22
 ## P-005 · Velocidad de inicio y calidad de audio
 
 Las [pruebas reales](docs/auditorias/AUDITORIA-VELOCIDAD-AUDIO-2026-12-22.md) sitúan la mayor espera en obtener la dirección musical. **Aplicados (`12`, `03`, `10`, `04`, `08`, `06`, `05` y `02`):** preparación compartida, caché acotado con purga de vencidas, diagnóstico local ligero, recomendaciones aplazadas al arrancar, búsquedas idénticas compartidas, información real en descargas offline, paginación obligatoria en listas/Buscar, dropdown redondeado en Ajustes y anticipación acotada (copia web Android sincronizada; compilación APK y prueba física pendientes). Quedan pendientes solo las medidas de prueba física en dispositivo (`01`, `07`, `11`, `09`). Coordinar con P-001 y la fase 1/2 de P-004. Descartar cambios que deterioren calidad, estabilidad o rendimiento general.
+
+---
+
+## P-006 · Estación Sonora (control de acceso, presencia en vivo, demo 7 días y baneo)
+
+Plan guardado en [docs/plans/2026-12-22-estacion-control-sonora.md](docs/plans/2026-12-22-estacion-control-sonora.md). Incluye **demo inteligente de 7 días** con reloj en servidor (Supabase), huella cifrada del dispositivo en Android/Windows (resiste reinstalación y cambio de hora), antitrampa en modo avión y botones rápidos en la Estación (`+7 días`, `Aprobar permanente`, `Banear`, interruptor de Auto-Demo). Falta decidir: (1) nivel de control (**Opción A/B/C**), (2) si el demo entra automático o solo con llave demo, y (3) si la Estación muestra solo estado o también reproducción en vivo. Sin impacto en calidad de audio, velocidad ni biblioteca local.
 
 ---
 

@@ -19,7 +19,7 @@ const KEYS = {
 
 export const DEFAULT_SETTINGS = {
   backendUrl: "",
-  accent: "lime",
+  accent: "coral",
   infiniteAutoplay: true,
   eqEnabled: false,
   eqPreset: "flat",
@@ -63,7 +63,7 @@ function sanitizeSettings(raw) {
   const rawBackend = typeof src.backendUrl === "string" ? src.backendUrl.trim() : "";
   return {
     backendUrl: /^https?:\/\/[^\s]+$/i.test(rawBackend) ? rawBackend.replace(/\/+$/, "") : "",
-    accent: accentIds.includes(src.accent) ? src.accent : "lime",
+    accent: accentIds.includes(src.accent) ? src.accent : "coral",
     infiniteAutoplay: src.infiniteAutoplay !== false,
     eqEnabled: src.eqEnabled === true,
     eqPreset: typeof src.eqPreset === "string" ? src.eqPreset : "flat",
@@ -286,6 +286,7 @@ export const state = {
   discover: { genre: "", time: "week", tracks: [], loading: false, error: null },
   forYou: { tracks: [], pool: [], loading: false, error: null, basedOn: "", updatedAt: 0 },
   backend: { status: "unknown", info: null, error: null, checkedAt: 0 },
+  network: { online: typeof navigator === "undefined" ? true : navigator.onLine !== false },
   search: {
     query: "",
     youtube: [],
@@ -617,6 +618,104 @@ export function isOfflineSaved(uid) {
 
 export function isOfflineBusy(uid) {
   return state.offlineBusy.has(uid);
+}
+
+export function isAppOffline() {
+  if (state.network?.online === false) return true;
+  if (typeof navigator !== "undefined" && navigator.onLine === false) return true;
+  if (state.backend?.status === "offline") return true;
+  return false;
+}
+
+export function setNetworkOnline(online) {
+  const next = Boolean(online);
+  const prev = state.network?.online !== false;
+  state.network = { online: next };
+  if (prev !== next) {
+    emit("networkchange", { online: next, offline: isAppOffline() });
+  }
+  return next;
+}
+
+/**
+ * Autocuración de duración: cuando el audio real revela su duración (al reproducir
+ * o al analizar una descarga local), propaga el dato a Descargas, Favoritos,
+ * Listas, Historial y Cola para eliminar los «0:00».
+ */
+export function updateTrackDuration(uid, durationSec) {
+  if (!uid) return false;
+  const dur = Math.round(Number(durationSec) || 0);
+  if (!Number.isFinite(dur) || dur < 3 || dur > 43200) return false;
+
+  let changed = false;
+  let saveFav = false;
+  let savePl = false;
+  let saveHist = false;
+  let saveOff = false;
+  let saveTaste = false;
+
+  const shouldUpdate = (item) => {
+    if (!item || typeof item !== "object") return false;
+    const prev = Math.round(Number(item.duration) || 0);
+    return prev <= 0 || Math.abs(prev - dur) >= 3;
+  };
+
+  const offItem = state.offline.get(uid);
+  if (shouldUpdate(offItem)) {
+    offItem.duration = dur;
+    saveOff = true;
+    changed = true;
+  }
+
+  const favItem = state.favorites.get(uid);
+  if (shouldUpdate(favItem)) {
+    favItem.duration = dur;
+    saveFav = true;
+    changed = true;
+  }
+
+  for (const pl of state.playlists) {
+    if (!Array.isArray(pl?.tracks)) continue;
+    for (const tr of pl.tracks) {
+      if (tr?.uid === uid && shouldUpdate(tr)) {
+        tr.duration = dur;
+        savePl = true;
+        changed = true;
+      }
+    }
+  }
+
+  for (const entry of state.history) {
+    if (entry?.track?.uid === uid && shouldUpdate(entry.track)) {
+      entry.track.duration = dur;
+      saveHist = true;
+      changed = true;
+    }
+  }
+
+  if (state.taste?.tracks?.[uid]?.track && shouldUpdate(state.taste.tracks[uid].track)) {
+    state.taste.tracks[uid].track.duration = dur;
+    saveTaste = true;
+    changed = true;
+  }
+
+  for (const qItem of state.player.queue) {
+    if (qItem?.uid === uid && shouldUpdate(qItem)) {
+      qItem.duration = dur;
+      changed = true;
+    }
+  }
+
+  if (saveOff) saveOfflineMeta();
+  if (saveFav) writeJSON(KEYS.favorites, [...state.favorites.values()]);
+  if (savePl) writeJSON(KEYS.playlists, state.playlists);
+  if (saveHist) writeJSON(KEYS.history, state.history);
+  if (saveTaste) writeJSON(KEYS.taste, state.taste);
+
+  if (changed) {
+    emit("trackmeta", { uid, duration: dur });
+  }
+  return changed;
 }
 
 /* ------------------------ Caché rápida de vistas ---------------------------- */

@@ -13,8 +13,11 @@
   width: var(--sidebar-w);
   display: flex;
   flex-direction: column;
-  gap: 22px;
-  padding: 26px 18px 18px;
+  gap: 14px;
+  padding: 22px 18px 14px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
   background: linear-gradient(180deg, rgba(15, 17, 23, 0.94), rgba(8, 9, 13, 0.96));
   border-right: 1px solid var(--line);
   backdrop-filter: blur(18px);
@@ -132,8 +135,9 @@
 
 .sidebar-card {
   position: relative;
+  flex-shrink: 0;
   margin-top: auto;
-  padding: 16px;
+  padding: 14px 15px;
   border-radius: 18px;
   border: 1px solid var(--line);
   background:
@@ -144,32 +148,36 @@
 
 .sidebar-card-mark {
   position: absolute;
-  right: 10px;
+  right: 12px;
   top: 10px;
-  color: rgba(var(--accent-rgb), 0.32);
+  color: rgba(var(--accent-rgb), 0.42);
+  pointer-events: none;
+  line-height: 0;
 }
 
 .sidebar-card-mark .ic {
-  width: 46px;
-  height: 46px;
+  width: 24px;
+  height: 24px;
 }
 
 .sidebar-card p {
   position: relative;
-  font-size: 0.82rem;
-  line-height: 1.55;
+  font-size: 0.81rem;
+  line-height: 1.48;
   color: var(--text-2);
 }
 
 .sidebar-card strong {
   display: block;
-  margin-bottom: 3px;
+  margin-bottom: 6px;
+  padding-right: 32px;
   font-family: var(--font-display);
-  font-size: 0.96rem;
+  font-size: 0.95rem;
   color: var(--text);
 }
 
 .sidebar-settings {
+  flex-shrink: 0;
   display: flex;
   align-items: center;
   gap: 11px;
