@@ -1,7 +1,7 @@
 // Sonora — constantes y configuración estática.
 
 export const APP_NAME = "Sonora";
-export const APP_VERSION = "1.0.10";
+export const APP_VERSION = "1.0.11";
 export const GITHUB_REPO = "luiggiberaldi/sonora";
 export const RELEASES_API_URL = `https://api.github.com/repos/${GITHUB_REPO}/releases/latest`;
 export const RELEASES_PAGE_URL = `https://github.com/${GITHUB_REPO}/releases/latest`;

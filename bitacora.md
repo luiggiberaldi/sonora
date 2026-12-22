@@ -250,3 +250,16 @@
 - Versión subida a **`1.0.10`** (`versionCode = 11`) y copia web Android sincronizada.
 **Casos y errores:** relacionado con [CASO-004](docs/casos/CASO-004-sala-sonora-sincronizada.md).
 **Verificación:** `node --check`, `npm test` (13/13 en verde), `npm run docs:check`, compilación de `dist/Sonora-v1.0.10.apk` y `dist/Sonora-Setup-1.0.10.exe`, y Release `v1.0.10`. *No verificado:* prueba física en segundo plano en teléfono real.
+
+
+## 2026-12-22 — Funciones nativas de Android (Compartir, Haptics, Pantalla activa en Letras y App Shortcuts · `v1.0.11`)
+
+**Contexto:** el dueño pidió añadir las mejoras nativas de Android recomendadas para elevar la UI/UX al nivel de apps referentes sin sumar peso ni consumo de batería.
+**Cambios:**
+- **Compartir hacia Sonora:** [AndroidManifest.xml](android/app/src/main/AndroidManifest.xml), [MainActivity.kt](android/app/src/main/java/app/sonora/android/MainActivity.kt) y [js/app.js](js/app.js) reciben enlaces de YouTube o texto desde el menú *Compartir* de Android para reproducir al instante sin anuncios o buscar directo.
+- **Vibración táctil suave (*Haptic Feedback*):** puente `SonoraAndroid.haptic()` en [MainActivity.kt](android/app/src/main/java/app/sonora/android/MainActivity.kt) y `haptic()` en [js/ui.js](js/ui.js), aplicado a *Me gusta*, Play/Pausa, barra inferior, QR detectado, Modo DJ y ajuste anti-eco.
+- **Pantalla despierta en Letras:** `SonoraAndroid.setKeepScreenOn()` en [MainActivity.kt](android/app/src/main/java/app/sonora/android/MainActivity.kt) conectado a la pestaña *Letra* de pantalla completa en [js/overlays.js](js/overlays.js).
+- **Accesos rápidos en el ícono (*App Shortcuts*):** creados [shortcuts.xml](android/app/src/main/res/xml/shortcuts.xml) y [strings.xml](android/app/src/main/res/values/strings.xml) para saltar directo a *Buscar*, *Favoritos*, *Descargas* y *Escuchar juntos*.
+- Versión alineada en **`1.0.11`** (`versionCode = 12`) y copia web Android sincronizada.
+**Casos y errores:** ninguno nuevo.
+**Verificación:** `node --check`, `npm test` (13/13 en verde), `npm run docs:check`, compilación de `dist/Sonora-v1.0.11.apk` y `dist/Sonora-Setup-1.0.11.exe`, y Release `v1.0.11`. *No verificado:* prueba física en teléfono Android real.

@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="shortcut_search_short">Buscar</string>
+    <string name="shortcut_search_long">Buscar música</string>
+    <string name="shortcut_favorites_short">Favoritos</string>
+    <string name="shortcut_favorites_long">Abrir favoritos</string>
+    <string name="shortcut_library_short">Descargas</string>
+    <string name="shortcut_library_long">Biblioteca y descargas</string>
+    <string name="shortcut_sync_short">Escuchar juntos</string>
+    <string name="shortcut_sync_long">Abrir Sala Sonora</string>
+</resources>

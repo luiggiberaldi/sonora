@@ -8,6 +8,15 @@ export const SOURCE_LABEL = {
   youtube: "YouTube",
 };
 
+// Micro-vibración táctil nativa en Android (respeta el ajuste de vibración del sistema).
+export function haptic(kind = "light") {
+  try {
+    window.SonoraAndroid?.haptic?.(kind);
+  } catch {
+    /* noop */
+  }
+}
+
 function getToastHost() {
   const openDialogs = [...document.querySelectorAll("dialog[open]")];
   const dialog = openDialogs[openDialogs.length - 1];

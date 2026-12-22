@@ -12,6 +12,8 @@ import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
 import android.util.Log
+import android.view.HapticFeedbackConstants
+import android.view.WindowManager
 import android.webkit.ConsoleMessage
 import android.webkit.JavascriptInterface
 import android.webkit.PermissionRequest
@@ -41,11 +43,52 @@ class MainActivity : AppCompatActivity() {
     private var loaded = false
     private var pendingWebPermission: PermissionRequest? = null
     @Volatile
+    private var pendingNativeAction: String = ""
+    @Volatile
     private var updateDownloading = false
 
     inner class SonoraBridge {
         @JavascriptInterface
         fun getVersionName(): String = BuildConfig.VERSION_NAME
+
+        @JavascriptInterface
+        fun haptic(kind: String?) {
+            handler.post {
+                if (!::webView.isInitialized) return@post
+                val code = when (kind) {
+                    "success" -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                        HapticFeedbackConstants.CONFIRM
+                    } else {
+                        HapticFeedbackConstants.VIRTUAL_KEY
+                    }
+                    "tick" -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                        HapticFeedbackConstants.CLOCK_TICK
+                    } else {
+                        HapticFeedbackConstants.KEYBOARD_TAP
+                    }
+                    else -> HapticFeedbackConstants.KEYBOARD_TAP
+                }
+                webView.performHapticFeedback(code)
+            }
+        }
+
+        @JavascriptInterface
+        fun setKeepScreenOn(enabled: Boolean) {
+            handler.post {
+                if (enabled) {
+                    window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                } else {
+                    window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                }
+            }
+        }
+
+        @JavascriptInterface
+        fun consumePendingAction(): String {
+            val payload = pendingNativeAction
+            pendingNativeAction = ""
+            return payload
+        }
 
         @JavascriptInterface
         fun openExternalUrl(url: String?) {
@@ -333,6 +376,55 @@ class MainActivity : AppCompatActivity() {
         handler.post {
             startSonoraService()
             waitForServerAndLoad()
+            handleIncomingIntent(intent)
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleIncomingIntent(intent)
+    }
+
+    private fun handleIncomingIntent(incoming: Intent?) {
+        if (incoming == null) return
+        val action = incoming.action ?: return
+        var payloadObj: JSONObject? = null
+
+        if (action == Intent.ACTION_SEND && incoming.type == "text/plain") {
+            val sharedText = incoming.getStringExtra(Intent.EXTRA_TEXT)?.trim().orEmpty()
+            val sharedSubject = incoming.getStringExtra(Intent.EXTRA_SUBJECT)?.trim().orEmpty()
+            if (sharedText.isNotEmpty() || sharedSubject.isNotEmpty()) {
+                payloadObj = JSONObject().apply {
+                    put("type", "share")
+                    put("text", sharedText)
+                    put("subject", sharedSubject)
+                }
+            }
+        } else if (action == Intent.ACTION_VIEW) {
+            val uri = incoming.data
+            if (uri != null && uri.scheme == "sonora" && uri.host == "shortcut") {
+                val target = uri.lastPathSegment?.trim().orEmpty()
+                if (target.isNotEmpty()) {
+                    payloadObj = JSONObject().apply {
+                        put("type", "shortcut")
+                        put("target", target)
+                    }
+                }
+            }
+        }
+
+        if (payloadObj != null) {
+            val jsonStr = payloadObj.toString()
+            pendingNativeAction = jsonStr
+            handler.post {
+                if (::webView.isInitialized && loaded) {
+                    webView.evaluateJavascript(
+                        "window.__sonoraHandleNativeAction && window.__sonoraHandleNativeAction($jsonStr);",
+                        null
+                    )
+                }
+            }
         }
     }
 

@@ -46,7 +46,7 @@ import {
   fetchLyrics,
   getBackendBase,
 } from "./api.js";
-import { SOURCE_LABEL, emptyState, sourcePill, toast, trackList } from "./ui.js";
+import { SOURCE_LABEL, emptyState, haptic, sourcePill, toast, trackList } from "./ui.js";
 import { emit, on } from "./bus.js";
 import {
   createRoom,
@@ -356,11 +356,13 @@ function bindDialogs() {
     if (stepBtn) {
       const delta = Number(stepBtn.dataset.syncOffsetStep) || 0;
       const st = getSyncStatus();
+      haptic("tick");
       setManualOffsetMs((st.manualOffsetMs || 0) + delta);
       return;
     }
 
     if (target.closest("#syncOffsetResetBtn")) {
+      haptic("tick");
       setManualOffsetMs(0);
     }
   });
@@ -408,6 +410,7 @@ function bindDialogs() {
     const target = event.target;
     if (!(target instanceof HTMLInputElement)) return;
     if (target.id === "syncDjToggle") {
+      haptic("tick");
       setDjOnly(target.checked);
       return;
     }
@@ -692,6 +695,15 @@ function updateCurrentTrackUI(track) {
 
 let activeNpTab = "upnext";
 
+function syncLyricsKeepScreenOn() {
+  try {
+    const keep = Boolean(dom.nowPlaying?.open && activeNpTab === "lyrics");
+    window.SonoraAndroid?.setKeepScreenOn?.(keep);
+  } catch {
+    /* noop */
+  }
+}
+
 function setNowPlayingTab(tab) {
   activeNpTab = tab === "lyrics" ? "lyrics" : "upnext";
   const isUpNext = activeNpTab === "upnext";
@@ -703,6 +715,7 @@ function setNowPlayingTab(tab) {
   if (dom.npLyricsBadge) {
     dom.npLyricsBadge.hidden = isUpNext || !lyricsState.data?.syncedLines?.length;
   }
+  syncLyricsKeepScreenOn();
   if (!isUpNext) {
     loadLyrics(currentTrack());
   } else {
@@ -2094,6 +2107,10 @@ export function initOverlays() {
     stopQrScanner();
   });
 
+  dom.nowPlaying?.addEventListener("close", () => {
+    syncLyricsKeepScreenOn();
+  });
+
   renderSyncUI(getSyncStatus());
 }
 
@@ -2176,6 +2193,7 @@ async function startQrScanner() {
             if (input instanceof HTMLInputElement) {
               input.value = formatRoomCode(code);
             }
+            haptic("success");
             toast(`Código detectado: ${formatRoomCode(code)}`, "success", 2000);
             joinRoom(code);
             break;

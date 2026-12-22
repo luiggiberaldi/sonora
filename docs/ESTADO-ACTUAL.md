@@ -1,6 +1,6 @@
 # Memoria Viva — Cómo funciona Sonora hoy
 
-**Última actualización:** 2026-12-22 · **Versión actual:** `v1.0.10` · **Manual por pantallas:** [INICIO.md](sistema/INICIO.md) · **Publicaciones:** [RELEASES-Y-ACTUALIZACIONES.md](RELEASES-Y-ACTUALIZACIONES.md)
+**Última actualización:** 2026-12-22 · **Versión actual:** `v1.0.11` · **Manual por pantallas:** [INICIO.md](sistema/INICIO.md) · **Publicaciones:** [RELEASES-Y-ACTUALIZACIONES.md](RELEASES-Y-ACTUALIZACIONES.md)
 
 ## En resumen
 
@@ -39,6 +39,6 @@
 
 ## 5. App Android (APK) y Actualizaciones ([ANDROID-Y-ACTUALIZACIONES.md](sistema/modulos/ANDROID-Y-ACTUALIZACIONES.md))
 
-- **Autónoma en el teléfono:** el APK (`app.sonora.android`) trae un servidor local propio en Kotlin (`LocalSonoraServer.kt` + `SonoraExtractor.kt` con NewPipe) y servicio en segundo plano (`SonoraService.kt`), por lo que no depende de la PC para sonar.
+- **Autónoma en el teléfono:** el APK (`app.sonora.android`) trae un servidor local propio en Kotlin (`LocalSonoraServer.kt` + `SonoraExtractor.kt` con NewPipe) y servicio en segundo plano (`SonoraService.kt`), además de **Compartir desde YouTube/WhatsApp → Sonora**, **vibración táctil suave**, **pantalla despierta en Letras**, **lector QR con cámara** y **accesos rápidos en el ícono**.
 - **Auto-actualizador:** `js/updater.js` y `AppUpdater.kt` revisan el último release de GitHub (`luiggiberaldi/sonora`), descargan el APK con barra de progreso y abren el instalador de Android.
 - **Publicación automática:** al subir una etiqueta `vX.Y.Z`, `.github/workflows/release.yml` compila y publica el APK en GitHub Releases (y también el instalador Electron si existiera `electron/main.js`).

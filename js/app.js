@@ -44,11 +44,12 @@ import {
   initOverlays,
   openAddDialog,
   openSleepTimerDialog,
+  openSyncDialog,
   openTrackMenu,
   toggleQueueDialog,
 } from "./overlays.js";
-import { toast } from "./ui.js";
-import { checkBackend, fetchBackupShare, getBackendBase, prefetchLocalTrack } from "./api.js";
+import { haptic, toast } from "./ui.js";
+import { checkBackend, fetchBackupShare, getBackendBase, prefetchLocalTrack, searchLocal } from "./api.js";
 import { initUpdater } from "./updater.js";
 import { initSync } from "./sync.js";
 import { emit, on } from "./bus.js";
@@ -148,6 +149,7 @@ function handleLikeClick(el) {
   const track = resolveTrack(uid);
   if (!track) return;
   const liked = toggleFavorite(track);
+  haptic(liked ? "success" : "light");
   toast(liked ? "Añadido a favoritos" : "Quitado de favoritos", liked ? "success" : "info", 1800);
 }
 
@@ -659,7 +661,13 @@ function boot() {
   initViews();
   registerBusHandlers();
 
-  document.addEventListener("click", handleActionClick);
+  document.addEventListener("click", (event) => {
+    const t = event.target instanceof Element ? event.target : null;
+    if (t?.closest(".bottom-nav-item, [data-player='toggle']")) {
+      haptic("light");
+    }
+    handleActionClick(event);
+  });
   document.addEventListener("keydown", handleKeydown);
   window.addEventListener("hashchange", syncFromHash);
   bindHoverPrefetch();
@@ -672,6 +680,7 @@ function boot() {
   checkIncomingBackupToken();
   initSync();
   initUpdater();
+  bindNativeActions();
 
   // Manejador de botón/gesto Atrás en Android: cierra paneles, listas o vuelve a Principal antes de salir.
   window.__sonoraHandleBack = () => {
@@ -709,6 +718,96 @@ function boot() {
 
   // API minima de depuracion manual en la consola del navegador.
   window.__sonora = { state, emit, checkBackend };
+}
+
+function extractSharedYouTubeId(text) {
+  const raw = String(text || "");
+  const m =
+    raw.match(/(?:youtube\.com\/(?:watch\?.*?v=|shorts\/|embed\/|live\/)|youtu\.be\/)([A-Za-z0-9_-]{11})/i) ||
+    raw.match(/[?&]v=([A-Za-z0-9_-]{11})/i);
+  return m ? m[1] : "";
+}
+
+async function handleNativeAction(payload) {
+  if (!payload || typeof payload !== "object") return;
+  if (payload.type === "shortcut") {
+    const target = String(payload.target || "");
+    if (target === "search") {
+      focusSearchInput();
+    } else if (target === "favorites") {
+      navigateTo("favorites");
+    } else if (target === "library") {
+      navigateTo("library");
+    } else if (target === "sync") {
+      openSyncDialog();
+    }
+    return;
+  }
+
+  if (payload.type === "share") {
+    const text = String(payload.text || "").trim();
+    const subject = String(payload.subject || "").trim();
+    const ytId = extractSharedYouTubeId(`${text} ${subject}`);
+    if (ytId) {
+      toast("Abriendo canción compartida…", "info", 2400);
+      try {
+        const found = await searchLocal("youtube", ytId, { limit: 1 });
+        if (found?.length) {
+          playTrackAsMix(found[0]);
+          return;
+        }
+      } catch {
+        /* fallback directo por ID */
+      }
+      const fallbackTrack = {
+        uid: `youtube:${ytId}`,
+        source: "youtube",
+        id: ytId,
+        title: subject || "Canción compartida",
+        artist: "YouTube",
+        artistHandle: "",
+        album: "",
+        artwork: `https://i.ytimg.com/vi/${ytId}/hqdefault.jpg`,
+        artworkLarge: `https://i.ytimg.com/vi/${ytId}/hqdefault.jpg`,
+        duration: 0,
+        genre: "",
+        mood: "",
+        playCount: 0,
+        streamUrl: `${getBackendBase()}/api/stream?source=youtube&id=${encodeURIComponent(ytId)}`,
+        pageUrl: `https://www.youtube.com/watch?v=${ytId}`,
+        downloadUrl: "",
+        licenseUrl: "",
+      };
+      playTrackAsMix(fallbackTrack);
+      return;
+    }
+
+    const query = (subject || text).replace(/https?:\/\/\S+/gi, "").trim().slice(0, 80);
+    if (query) {
+      focusSearchInput();
+      const input = document.getElementById("searchInput");
+      const form = document.getElementById("searchForm");
+      if (input instanceof HTMLInputElement) {
+        input.value = query;
+        form?.dispatchEvent(new Event("submit", { cancelable: true, bubbles: true }));
+      }
+    }
+  }
+}
+
+function bindNativeActions() {
+  window.__sonoraHandleNativeAction = (payload) => {
+    handleNativeAction(payload);
+  };
+  try {
+    const raw = window.SonoraAndroid?.consumePendingAction?.();
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      setTimeout(() => handleNativeAction(parsed), 250);
+    }
+  } catch {
+    /* noop */
+  }
 }
 
 async function checkIncomingBackupToken() {
