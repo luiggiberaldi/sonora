@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import logging
 import os
+import shutil
 import socket
 import sys
 import threading
@@ -78,11 +79,34 @@ def _configure_logging() -> None:
     logging.getLogger("httpcore").setLevel(logging.WARNING)
 
 
+def _purge_stale_webview_http_cache(storage_dir: Path) -> None:
+    """Al cambiar de versión, limpia solo la caché HTTP/bytecode de WebView2.
+    Nunca toca Local Storage, IndexedDB ni CacheStorage (favoritos, listas, gustos ni descargas offline).
+    """
+    marker = DATA_DIR / "last_app_version.txt"
+    try:
+        prev = marker.read_text(encoding="utf-8").strip() if marker.exists() else ""
+    except OSError:
+        prev = ""
+    if prev == APP_VERSION:
+        return
+    default_profile = storage_dir / "EBWebView" / "Default"
+    for rel in ("Cache", "Code Cache", "GPUCache"):
+        target = default_profile / rel
+        if target.exists():
+            shutil.rmtree(target, ignore_errors=True)
+    try:
+        marker.write_text(APP_VERSION, encoding="utf-8")
+    except OSError:
+        pass
+
+
 def main() -> None:
     _configure_logging()
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     storage_dir = DATA_DIR / "webview"
     storage_dir.mkdir(parents=True, exist_ok=True)
+    _purge_stale_webview_http_cache(storage_dir)
 
     preferred = int(os.environ.get("SONORA_PORT", "8787") or 8787)
     preferred_url = f"http://127.0.0.1:{preferred}"

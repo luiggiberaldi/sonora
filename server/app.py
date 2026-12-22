@@ -64,7 +64,7 @@ CACHE_DIR = DATA_DIR / "cache"
 AUDIO_CACHE_DIR = CACHE_DIR / "audio"
 YTDLP_CACHE_DIR = CACHE_DIR / "ytdlp"
 
-APP_VERSION = "1.0.8"
+APP_VERSION = "1.0.9"
 SOURCES = ("youtube",)
 YT_ID_RE = re.compile(r"^[A-Za-z0-9_-]{6,20}$")
 ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
@@ -1990,8 +1990,9 @@ if (ROOT_DIR / "icons").is_dir():
 async def _no_cache_app_shell(request: Request, call_next: Any) -> Response:
     response = await call_next(request)
     path = request.url.path or ""
-    if path.startswith("/js/") or path.startswith("/css/") or path in ("/", "/index.html", "/sw.js"):
-        response.headers["Cache-Control"] = "no-cache"
+    if path.startswith("/js/") or path.startswith("/css/") or path in ("/", "/index.html", "/sw.js", "/manifest.webmanifest"):
+        response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
+        response.headers["Pragma"] = "no-cache"
     return response
 
 

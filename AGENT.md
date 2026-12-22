@@ -1,6 +1,6 @@
 # AGENT.md — Guía rápida para asistentes de IA (`sonora`)
 
-> **Última actualización:** 2026-12-22 · **Versión actual:** `v1.0.8`
+> **Última actualización:** 2026-12-22 · **Versión actual:** `v1.0.9`
 > **Cómo funciona el sistema HOY (leer primero):** [docs/ESTADO-ACTUAL.md](docs/ESTADO-ACTUAL.md)
 
 ---

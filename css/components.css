@@ -2923,8 +2923,9 @@ dialog::backdrop {
 .update-dialog-body {
   display: flex;
   flex-direction: column;
-  gap: 14px;
-  padding-top: 4px;
+  gap: 16px;
+  padding: 20px 24px 24px;
+  overflow-y: auto;
 }
 
 #updateDialogVersion {
@@ -3833,14 +3834,15 @@ dialog::backdrop {
 /* ---------------------------- Sala Sonora (Escuchar juntos) ---------------------------- */
 
 .sync-card {
-  width: min(560px, 100%);
+  width: min(580px, 100%);
 }
 
 .sync-body {
   display: flex;
   flex-direction: column;
-  gap: 14px;
-  padding-top: 4px;
+  gap: 16px;
+  padding: 20px 24px 24px;
+  overflow-y: auto;
 }
 
 .sync-name-row {
@@ -4125,6 +4127,10 @@ dialog::backdrop {
 }
 
 @media (max-width: 600px) {
+  .sync-body,
+  .update-dialog-body {
+    padding: 16px 18px 20px;
+  }
   .sync-room-hero {
     justify-content: center;
   }

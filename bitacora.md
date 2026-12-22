@@ -227,3 +227,15 @@
 - Versión subida a **`1.0.8`** (`versionCode = 9`) y copia web Android sincronizada.
 **Casos y errores:** relacionado con [CASO-004](docs/casos/CASO-004-sala-sonora-sincronizada.md).
 **Verificación:** `node --check`, `py_compile`, `npm test` (13/13 en verde), `python tools/bump_version.py --check`, `npm run docs:check`, compilación de `dist/Sonora-v1.0.8.apk` y `dist/Sonora-Setup-1.0.8.exe`, y Release `v1.0.8`. *No verificado:* actualización física en PC y móvil.
+
+
+## 2026-12-22 — Eliminación definitiva de caché de versiones viejas en PC y Android (`v1.0.9`)
+
+**Contexto:** el dueño exigió que toda versión empaquetada e instalada muestre el 100 % de los archivos nuevos sin heredar nunca caché ni Service Worker de versiones anteriores.
+**Cambios:**
+- [desktop.py](desktop.py): al detectar un cambio de versión (`last_app_version.txt`), purga únicamente las carpetas de caché HTTP/bytecode (`Cache`, `Code Cache`, `GPUCache`) de WebView2 sin tocar `Local Storage`, `IndexedDB` ni `CacheStorage` (favoritos, listas, gustos y descargas offline intactos).
+- [js/app.js](js/app.js): en ejecución local (`127.0.0.1` / `localhost`, tanto `.exe` como APK), desregistra cualquier Service Worker previo y borra cachés `sonora-v*` antiguos conservando intacto `sonora-offline-audio-v1`.
+- [server/app.py](server/app.py): endurece la cabecera a `Cache-Control: no-store, no-cache, must-revalidate, max-age=0` y `Pragma: no-cache` para la interfaz.
+- Versión subida a **`1.0.9`** (`versionCode = 10`) y copia web Android sincronizada.
+**Casos y errores:** relacionado con [CASO-004](docs/casos/CASO-004-sala-sonora-sincronizada.md).
+**Verificación:** `node --check`, `py_compile` (`desktop.py` y `server/app.py`), `npm test` (13/13 en verde), `npm run docs:check`, compilación de `dist/Sonora-v1.0.9.apk` y `dist/Sonora-Setup-1.0.9.exe`, y Release `v1.0.9`. *No verificado:* ejecución física del instalador en tu PC.

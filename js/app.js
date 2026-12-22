@@ -413,6 +413,32 @@ function syncFromHash() {
 
 function registerServiceWorker() {
   if (!("serviceWorker" in navigator) || location.protocol === "file:") return;
+  const isLocalHost = location.hostname === "127.0.0.1" || location.hostname === "localhost";
+  if (isLocalHost) {
+    // En app local (Windows .exe / Android APK / localhost), los archivos ya están en disco.
+    // Desregistramos cualquier Service Worker viejo para que jamás sirva una versión anterior,
+    // preservando intacto el caché de canciones sin conexión (sonora-offline-audio-v1).
+    const hadController = Boolean(navigator.serviceWorker.controller);
+    navigator.serviceWorker
+      .getRegistrations()
+      .then((regs) => Promise.all(regs.map((r) => r.unregister())))
+      .then(async (results) => {
+        if ("caches" in window) {
+          const keys = await caches.keys();
+          await Promise.all(
+            keys
+              .filter((k) => k !== "sonora-offline-audio-v1" && k.startsWith("sonora-"))
+              .map((k) => caches.delete(k))
+          );
+        }
+        if (hadController && results.some(Boolean)) {
+          window.location.reload();
+        }
+      })
+      .catch(() => {});
+    return;
+  }
+
   let reloading = false;
   navigator.serviceWorker.addEventListener("controllerchange", () => {
     if (reloading) return;
