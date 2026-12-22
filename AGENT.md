@@ -47,6 +47,7 @@
 - **Dos motores de extracción:** en PC/Web el backend local es Python (`server/app.py` con FastAPI + `yt-dlp`); en Android el servidor local corre dentro del teléfono (`LocalSonoraServer.kt` + `SonoraExtractor.kt` con NewPipe). Ambos deben respetar los mismos contratos `/api/*`.
 - **Service Worker limpio:** `sw.js` solo guarda la carcasa de la app para abrir sin internet; nunca debe cachear llamadas a `/api/` ni streams de audio.
 - **Versiones sincronizadas:** al preparar una entrega nueva, usar `python tools/bump_version.py X.Y.Z` para alinear versión entre `package.json`, `js/config.js` y `android/app/build.gradle.kts` (y revisar `APP_VERSION` en `server/app.py`).
+- **Ley de retención de releases (obligatoria):** al crear un nuevo release, **borrar las versiones antiguas y conservar únicamente la versión actual y la inmediatamente anterior (máximo 2)**, tanto en `dist/` local (`Sonora-Setup-*.exe` y `Sonora-v*.apk`) como en GitHub Releases. Ejecutar `python tools/clean_old_releases.py` (y `--github` si se publica release).
 
 ---
 

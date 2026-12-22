@@ -304,3 +304,15 @@
 **Cambios:** actualizado [docs/plans/2026-12-22-estacion-control-sonora.md](docs/plans/2026-12-22-estacion-control-sonora.md) con reloj en servidor (Supabase), huella cifrada de dispositivo para Android (`.apk`) y Windows (`.exe`) que resiste reinstalaciones, control antitrampa de modo avión, preservación intacta de la biblioteca al vencer el demo y botones rápidos en la Estación (`+7 días`, `Aprobar permanente`, interruptor Auto-Demo); actualizado `P-006` en [PENDIENTES.md](PENDIENTES.md). Sin cambios de código ni datos del usuario.
 **Casos y errores:** ninguno nuevo (solo planificación).
 **Verificación:** `npm run docs:check` ejecutado al cierre.
+
+
+## 2026-12-22 — Ley de retención de releases (conservar solo actual + anterior)
+
+**Contexto:** el dueño pidió establecer como ley que al crear un nuevo release se borren las versiones antiguas y solo se conserve la actual y la inmediatamente anterior (máximo 2).  
+**Cambios:**
+- Documentada la regla obligatoria en [AGENT.md](AGENT.md) y [docs/RELEASES-Y-ACTUALIZACIONES.md](docs/RELEASES-Y-ACTUALIZACIONES.md).
+- Creado [tools/clean_old_releases.py](tools/clean_old_releases.py) para limpiar instaladores y APKs antiguos en `dist/` (y con `--github` en GitHub Releases) conservando siempre los 2 más recientes.
+- Integrada la limpieza automática al cierre de [.github/workflows/release.yml](.github/workflows/release.yml).
+- Aplicada la limpieza en `dist/` local (conservados `1.0.12` y `1.0.11`).
+**Casos y errores:** ninguno nuevo.  
+**Verificación:** `python tools/clean_old_releases.py` ejecutado sobre `dist/` y `npm run docs:check` ejecutado al cierre.

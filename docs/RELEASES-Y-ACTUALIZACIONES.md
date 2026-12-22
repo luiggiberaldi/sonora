@@ -29,6 +29,14 @@ git push origin main --tags
 3. **GitHub Actions** (`.github/workflows/release.yml`) se ejecutará automáticamente:
    - Compila el APK de Android y lo publica como `Sonora-v1.4.2.apk` en el Release.
    - Si ya existe la carpeta `electron/` con `electron/main.js`, también compila el instalador de Windows (`.exe`) y `latest.yml` y los adjunta al mismo Release.
+   - Limpia automáticamente los releases antiguos de GitHub dejando solo **la versión actual y la anterior (máx. 2)**.
+
+4. **Ley de retención de releases (obligatoria):** al publicar una versión nueva, borrar los instaladores/APKs antiguos para **conservar únicamente la versión actual y la inmediatamente anterior** (2 en total):
+
+```bash
+python tools/clean_old_releases.py           # Limpia dist/ local (conserva actual + anterior)
+python tools/clean_old_releases.py --github  # Limpia también releases antiguos en GitHub
+```
 
 ---
 

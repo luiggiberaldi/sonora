@@ -68,6 +68,11 @@ jobs:
           generate_release_notes: false
           files: ${{ steps.apk.outputs.apk_path }}
 
+      - name: Prune old GitHub releases (keep current + previous)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 tools/clean_old_releases.py --github
+
   check-electron:
     name: Detect Electron app
     runs-on: ubuntu-latest
