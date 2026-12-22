@@ -22,6 +22,7 @@ Cada error encontrado va aquí, con su solución. Reglas en [LEY-DOCUMENTACION.m
 | ERR-014 | En Android APK la canción se pausa sola al pulsar Play | 2026-12-22 | Resuelto | — |
 | ERR-015 | Canciones importadas o descargadas muestran `0:00` de duración | 2026-12-22 | Resuelto | CASO-005 |
 | ERR-016 | Modo offline no se detecta en `.exe`/`.apk` y la cola falla al quedarse sin red | 2026-12-22 | Resuelto | CASO-005 |
+| ERR-017 | «Conflicto con un paquete» al actualizar APK desde GitHub Releases (firma distinta) | 2026-12-22 | Resuelto | — |
 
 ---
 
@@ -200,3 +201,15 @@ Cada error encontrado va aquí, con su solución. Reglas en [LEY-DOCUMENTACION.m
 - **Solución:** se centralizó `isAppOffline()`, se precarga la cola de descargas al entrar sin conexión, `playTrackAsMix`/`tuneQueue`/`extendQueue`/`next` operan 100% con descargas locales sin internet, y Buscar filtra descargas locales automáticamente.
 - **Cómo comprobarlo:** activar modo avión o desconectar Wi-Fi; debe aparecer la franja «Sin conexión», la cola con las descargas listas, búsqueda local funcionando y reproducción fluida sin errores.
 - **Relacionados:** [CASO-005](casos/CASO-005-modo-offline-y-duraciones.md).
+
+
+## ERR-017 — «Conflicto con un paquete» al actualizar APK desde GitHub Releases (firma distinta)
+
+- **Fecha:** 2026-12-22
+- **Estado:** Resuelto
+- **Dónde:** GitHub Secrets (`ANDROID_KEYSTORE_*`) y `.github/workflows/release.yml`
+- **Síntoma:** al actualizar desde Sonora `v1.0.8` a `v1.0.12`, Android mostraba *«No se instaló la app debido a un conflicto con un paquete»*.
+- **Causa:** GitHub Actions no tenía configurados los 4 secretos de la llave fija (`sonora-release.jks`), por lo que compilaba con una firma de debug aleatoria y sobrescribía el `Sonora-v1.0.12.apk` firmado en local.
+- **Solución:** se configuraron los 4 secretos cifrados en GitHub (`ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`) con la misma llave local y se restauró el `Sonora-v1.0.12.apk` firmado en el Release `v1.0.12`.
+- **Cómo comprobarlo:** descargar `Sonora-v1.0.12.apk` desde el auto-actualizador o Releases; todos los futuros releases firmados por PC o GitHub Actions compartirán la misma firma.
+- **Relacionados:** [RELEASES-Y-ACTUALIZACIONES.md](RELEASES-Y-ACTUALIZACIONES.md).

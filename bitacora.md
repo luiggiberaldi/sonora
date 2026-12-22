@@ -316,3 +316,11 @@
 - Aplicada la limpieza en `dist/` local (conservados `1.0.12` y `1.0.11`).
 **Casos y errores:** ninguno nuevo.  
 **Verificación:** `python tools/clean_old_releases.py` ejecutado sobre `dist/` y `npm run docs:check` ejecutado al cierre.
+
+
+## 2026-12-22 — Firma fija de Android configurada en GitHub Secrets (`ERR-017`)
+
+**Contexto:** al actualizar Android desde el auto-actualizador apareció *«conflicto con un paquete»* porque GitHub Actions sobrescribía el APK con firma temporal aleatoria al no tener los secretos configurados.  
+**Cambios:** configurados los 4 secretos cifrados (`ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`) en GitHub desde la llave local y restaurado `Sonora-v1.0.12.apk` correctamente firmado en el Release `v1.0.12`. Sin cambios de código ni exposición de claves.  
+**Casos y errores:** `ERR-017`.  
+**Verificación:** `gh secret list` (4/4 configurados), `gh release view v1.0.12` (APK actualizado) y `npm run docs:check`.
