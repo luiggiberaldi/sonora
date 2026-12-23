@@ -53,7 +53,8 @@ data class ResolvedStream(
     val expiresAtMs: Long,
     val ext: String = "m4a",
     val bitrate: Int = 128,
-    val userAgent: String = NewPipeDownloader.USER_AGENT
+    val userAgent: String = NewPipeDownloader.USER_AGENT,
+    val isHlsManifest: Boolean = false
 )
 
 object SonoraExtractor {
@@ -434,8 +435,15 @@ object SonoraExtractor {
             try {
                 val swReq = Request.Builder()
                     .url("https://www.youtube.com/sw.js_data")
-                    .header("User-Agent", NewPipeDownloader.USER_AGENT)
-                    .apply { if (cookieHdr.isNotEmpty()) header("Cookie", cookieHdr) }
+                    .header("User-Agent", VISIONOS_UA)
+                    .header("Origin", "https://www.youtube.com")
+                    .apply {
+                        if (cookieHdr.isNotEmpty()) header("Cookie", cookieHdr)
+                        if (authHdr.isNotEmpty()) {
+                            header("Authorization", authHdr)
+                            header("X-Goog-AuthUser", "0")
+                        }
+                    }
                     .get()
                     .build()
                 downloader.client.newCall(swReq).execute().use { resp ->
@@ -612,15 +620,36 @@ object SonoraExtractor {
                     expiresAtMs = now + STREAM_TTL_MS,
                     ext = ext,
                     bitrate = kbps,
-                    userAgent = NewPipeDownloader.USER_AGENT
+                    userAgent = VISIONOS_UA
                 )
             )
         }
 
-        return candidates
+        val ordered = candidates
             .sortedByDescending { it.first }
             .map { it.second }
             .distinctBy { it.url }
+            .toMutableList()
+
+        // Respaldo HLS AAC (itag 234 / 128 kbps): YouTube no aplica el bloqueo GVS PoToken 403
+        // a los segmentos HLS de VISIONOS/iOS, por lo que sirve como salvavidas infalible si los
+        // adaptiveFormats devuelven HTTP 403 en el dispositivo.
+        val hlsManifestUrl = streamingData.optString("hlsManifestUrl", "").trim()
+        if (hlsManifestUrl.isNotEmpty()) {
+            ordered.add(
+                ResolvedStream(
+                    url = hlsManifestUrl,
+                    mimeType = "audio/aac",
+                    expiresAtMs = now + STREAM_TTL_MS,
+                    ext = "aac",
+                    bitrate = 128,
+                    userAgent = VISIONOS_UA,
+                    isHlsManifest = true
+                )
+            )
+        }
+
+        return ordered
     }
 
     private fun extractAudioStreamsNow(src: String, id: String): List<ResolvedStream> {

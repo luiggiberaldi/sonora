@@ -328,9 +328,15 @@ class LocalSonoraServer(
 
         val rangeHeader = session.headers["range"]
         val isHead = session.method == Method.HEAD
+        val forceHls = params["forceHls"]?.firstOrNull() == "1"
         return try {
             val result = SonoraExtractor.resolveAudioStreamsWithMeta(source, id)
-            val resp = proxyAudioCandidates(source, id, result.streams, rangeHeader, isHead = isHead, retried = false)
+            val streams = if (forceHls) {
+                result.streams.filter { it.isHlsManifest }.ifEmpty { result.streams }
+            } else {
+                result.streams
+            }
+            val resp = proxyAudioCandidates(source, id, streams, rangeHeader, isHead = isHead, retried = false)
             resp.addHeader("X-Sonora-Cache", result.cacheState)
             resp.addHeader("X-Sonora-Resolve-Ms", result.resolveMs.toString())
             resp
@@ -349,7 +355,18 @@ class LocalSonoraServer(
         retried: Boolean
     ): Response {
         var lastCode = 502
+        var sawAdaptiveError = false
         for (resolved in candidates) {
+            if (resolved.isHlsManifest) {
+                val hlsResp = proxyHlsAudioStream(source, id, resolved, isHead = isHead)
+                if (hlsResp != null) {
+                    if (sawAdaptiveError) {
+                        lastStreamError = "recovered-hls [$source:$id] vis=${SonoraExtractor.lastVisitorSource}"
+                    }
+                    return hlsResp
+                }
+                continue
+            }
             if (isHead) {
                 val cookieHdr = SonoraExtractor.downloader.getCookieHeaderForUrl(resolved.url)
                 val headReq = Request.Builder()
@@ -418,6 +435,7 @@ class LocalSonoraServer(
 
             if (upstream.code in listOf(401, 403, 404, 410) || (!upstream.isSuccessful && upstream.code != 206)) {
                 lastCode = upstream.code
+                sawAdaptiveError = true
                 lastStreamError = "first ${upstream.code} [$source:$id] vis=${SonoraExtractor.lastVisitorSource}"
                 upstream.close()
                 continue
@@ -482,6 +500,190 @@ class LocalSonoraServer(
         }
 
         return jsonError(Response.Status.INTERNAL_ERROR, "La fuente de audio respondió $lastCode.")
+    }
+
+    private fun proxyHlsAudioStream(
+        source: String,
+        id: String,
+        resolved: ResolvedStream,
+        isHead: Boolean
+    ): Response? {
+        if (isHead) {
+            val headResp = newFixedLengthResponse(Response.Status.OK, "audio/aac", "")
+            headResp.addHeader("Accept-Ranges", "none")
+            headResp.addHeader("Cache-Control", "no-store")
+            headResp.addHeader("Connection", "close")
+            headResp.addHeader("X-Sonora-Codec", "AAC")
+            headResp.addHeader("X-Sonora-Bitrate", resolved.bitrate.toString())
+            headResp.addHeader("X-Sonora-Mode", "hls-fallback")
+            return withCors(headResp)
+        }
+
+        val masterBody = try {
+            val req = Request.Builder()
+                .url(resolved.url)
+                .header("User-Agent", resolved.userAgent)
+                .get()
+                .build()
+            SonoraExtractor.downloader.client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) {
+                    lastStreamError = "hls-master ${resp.code} [$source:$id]"
+                    return null
+                }
+                resp.body?.string().orEmpty()
+            }
+        } catch (e: Exception) {
+            lastStreamError = "hls-master ex (${e.message}) [$source:$id]"
+            return null
+        }
+
+        // Extrae las pistas TYPE=AUDIO del manifiesto maestro; prioriza itag/234 (128 kbps AAC)
+        val audioPlaylists = masterBody.lineSequence()
+            .filter { it.contains("TYPE=AUDIO") && it.contains("URI=\"") }
+            .mapNotNull { line -> HLS_URI_RE.find(line)?.groupValues?.getOrNull(1) }
+            .toList()
+        if (audioPlaylists.isEmpty()) {
+            lastStreamError = "hls-no-audio [$source:$id]"
+            return null
+        }
+
+        val orderedPlaylists = audioPlaylists.sortedByDescending { u ->
+            when {
+                u.contains("/itag/234/") -> 300
+                u.contains("/itag/140/") -> 250
+                u.contains("/itag/233/") -> 100
+                else -> 150
+            }
+        }
+
+        for (playlistUrl in orderedPlaylists) {
+            val segments = try {
+                val plReq = Request.Builder()
+                    .url(playlistUrl)
+                    .header("User-Agent", resolved.userAgent)
+                    .get()
+                    .build()
+                SonoraExtractor.downloader.client.newCall(plReq).execute().use { resp ->
+                    if (!resp.isSuccessful) {
+                        emptyList()
+                    } else {
+                        resp.body?.string().orEmpty()
+                            .lineSequence()
+                            .map { it.trim() }
+                            .filter { it.startsWith("http://") || it.startsWith("https://") }
+                            .toList()
+                    }
+                }
+            } catch (_: Exception) {
+                continue
+            }
+            if (segments.isEmpty()) continue
+
+            val firstBytes = fetchHlsAdtsSegment(segments.first(), resolved.userAgent) ?: continue
+            val bitrate = if (playlistUrl.contains("/itag/233/")) 48 else 128
+            val hlsStream = HlsAdtsAudioInputStream(
+                segments = segments,
+                firstSegment = firstBytes,
+                userAgent = resolved.userAgent
+            )
+            val resp = newChunkedResponse(Response.Status.OK, "audio/aac", hlsStream)
+            resp.addHeader("Accept-Ranges", "none")
+            resp.addHeader("Cache-Control", "no-store")
+            resp.addHeader("Connection", "close")
+            resp.addHeader("X-Sonora-Codec", "AAC")
+            resp.addHeader("X-Sonora-Bitrate", bitrate.toString())
+            resp.addHeader("X-Sonora-Mode", "hls-fallback")
+            return withCors(resp)
+        }
+
+        return null
+    }
+
+    private fun fetchHlsAdtsSegment(url: String, userAgent: String): ByteArray? {
+        for (attempt in 0 until 2) {
+            try {
+                val req = Request.Builder()
+                    .url(url)
+                    .header("User-Agent", userAgent)
+                    .header("Accept-Encoding", "identity")
+                    .get()
+                    .build()
+                val result = SonoraExtractor.downloader.streamClient.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) {
+                        null
+                    } else {
+                        resp.body?.bytes()?.let { stripId3Header(it) }
+                    }
+                }
+                if (result != null) return result
+            } catch (_: Exception) {
+            }
+        }
+        return null
+    }
+
+    private fun stripId3Header(data: ByteArray): ByteArray {
+        if (data.size >= 10 && data[0] == 'I'.code.toByte() && data[1] == 'D'.code.toByte() && data[2] == '3'.code.toByte()) {
+            val size =
+                ((data[6].toInt() and 0x7F) shl 21) or
+                ((data[7].toInt() and 0x7F) shl 14) or
+                ((data[8].toInt() and 0x7F) shl 7) or
+                (data[9].toInt() and 0x7F)
+            val offset = 10 + size
+            if (offset in 10 until data.size) {
+                return data.copyOfRange(offset, data.size)
+            }
+        }
+        return data
+    }
+
+    private inner class HlsAdtsAudioInputStream(
+        private val segments: List<String>,
+        firstSegment: ByteArray,
+        private val userAgent: String
+    ) : InputStream() {
+        private var segIndex = 1
+        private var current: ByteArray = firstSegment
+        private var pos = 0
+        @Volatile
+        private var closed = false
+
+        private fun advanceSegment(): Boolean {
+            if (closed || segIndex >= segments.size) return false
+            val next = fetchHlsAdtsSegment(segments[segIndex++], userAgent) ?: return false
+            current = next
+            pos = 0
+            return true
+        }
+
+        override fun read(): Int {
+            while (!closed) {
+                if (pos < current.size) {
+                    return current[pos++].toInt() and 0xFF
+                }
+                if (!advanceSegment()) return -1
+            }
+            return -1
+        }
+
+        override fun read(b: ByteArray, off: Int, len: Int): Int {
+            if (len == 0) return 0
+            while (!closed) {
+                if (pos < current.size) {
+                    val toCopy = minOf(len, current.size - pos)
+                    System.arraycopy(current, pos, b, off, toCopy)
+                    pos += toCopy
+                    return toCopy
+                }
+                if (!advanceSegment()) return -1
+            }
+            return -1
+        }
+
+        override fun close() {
+            closed = true
+            super.close()
+        }
     }
 
     private fun handleStatic(rawUri: String): Response {
@@ -699,5 +901,6 @@ class LocalSonoraServer(
         private val BACKUP_TOKEN_RE = Regex("^[A-Za-z0-9_-]{4,24}$")
         private val backupStore = ConcurrentHashMap<String, Pair<Long, String>>()
         private val RANGE_RE = Regex("^bytes=(\\d+)-(\\d*)$", RegexOption.IGNORE_CASE)
+        private val HLS_URI_RE = Regex("URI=\"([^\"]+)\"")
     }
 }

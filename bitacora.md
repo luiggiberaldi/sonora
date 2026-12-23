@@ -498,3 +498,13 @@
 - Versión actualizada a `v1.0.24` en todos los módulos.
 **Casos y errores:** ninguno nuevo.
 **Verificación:** `SpeedBenchTest` en verde (autenticado `9960 KB/s`, anónimo `1776 KB/s`), `npm test` (19/19) y `npm run docs:check` en verde.
+
+## 2026-12-22 — Respaldo automático HLS AAC inmune a 403 en Android y test de 15 canciones aleatorias (`v1.0.25`)
+
+**Contexto:** en el teléfono con `v1.0.24`, ciertas canciones (como `je988Jri_pU` *Liquid Bop* y `gJtC-LlXaNE` *Eugene*) seguían devolviendo `first 403` en los streams progresivos (`adaptiveFormats`) de `VISIONOS` porque YouTube aplica bloqueo GVS PoToken selectivo por cuenta/dispositivo. Además, el dueño propuso añadir un test automatizado que reproduzca 15 canciones aleatorias durante al menos 5 segundos reales cada una.
+**Cambios:**
+- `android/app/src/main/java/app/sonora/android/SonoraExtractor.kt`: unificado `User-Agent` de `VISIONOS` en `/sw.js_data` y descargas directas, y agregado `hlsManifestUrl` como candidato de respaldo automático (`isHlsManifest = true`, `audio/aac` 128 kbps) al final de los streams de `VISIONOS`.
+- `android/app/src/main/java/app/sonora/android/LocalSonoraServer.kt`: implementado `proxyHlsAudioStream` y `HlsAdtsAudioInputStream`, que ante un `403` en los formatos directos cambia automáticamente a la pista de audio HLS (`itag/234`, 128 kbps AAC) de YouTube —inmune al bloqueo PoToken 403—, elimina el encabezado `ID3` de cada segmento para entregar frames ADTS AAC puros (`FF F1`) en streaming continuo y reporta `recovered-hls` en `/api/health`.
+- `android/app/src/test/java/app/sonora/android/SpeedBenchTest.kt`: añadidos `testHlsFallbackProducesValidAdtsAac` (verifica `audio/aac` y firma ADTS `FF F1` en `je988Jri_pU` y `gJtC-LlXaNE`) y `stressTest15RandomTracksPlayback` (busca y reproduce 15 canciones reales variadas descargando >128 KB / ~8 segundos de audio cada una).
+- Versión sincronizada a `1.0.25` en `package.json`, `js/config.js`, `server/app.py`, `android/app/build.gradle.kts`, `sw.js`, `instalador-windows.iss` y `docs/ESTADO-ACTUAL.md`.
+**Verificación:** `SpeedBenchTest` 4/4 en verde (`15/15` canciones aleatorias OK sin fallos, respaldo HLS verificado en `je988Jri_pU` y `gJtC-LlXaNE` con `magic=fff1`), `npm test` 19/19 en verde y `npm run docs:check` sin errores.
