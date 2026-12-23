@@ -1,5 +1,6 @@
 package app.sonora.android
 
+import okhttp3.Dns
 import okhttp3.OkHttpClient
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.schabi.newpipe.extractor.downloader.Downloader
@@ -8,6 +9,8 @@ import org.schabi.newpipe.extractor.downloader.Response
 import org.schabi.newpipe.extractor.exceptions.ReCaptchaException
 import java.io.File
 import java.io.IOException
+import java.net.Inet4Address
+import java.net.InetAddress
 import java.net.URI
 import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
@@ -192,7 +195,19 @@ class NewPipeDownloader : Downloader() {
         return map
     }
 
+    // Fuerza IPv4 cuando está disponible para que youtube.com y googlevideo.com usen
+    // siempre la misma familia de IP (evita "first 403" por discrepancia IPv6 vs IPv4
+    // en redes móviles/dual-stack al reproducir videos de caché regional).
+    private val ipv4FirstDns = object : Dns {
+        override fun lookup(hostname: String): List<InetAddress> {
+            val all = Dns.SYSTEM.lookup(hostname)
+            val v4 = all.filterIsInstance<Inet4Address>()
+            return if (v4.isNotEmpty()) v4 else all
+        }
+    }
+
     val client: OkHttpClient = OkHttpClient.Builder()
+        .dns(ipv4FirstDns)
         .connectTimeout(8, TimeUnit.SECONDS)
         .readTimeout(12, TimeUnit.SECONDS)
         .writeTimeout(12, TimeUnit.SECONDS)
@@ -200,6 +215,7 @@ class NewPipeDownloader : Downloader() {
         .build()
 
     val streamClient: OkHttpClient = OkHttpClient.Builder()
+        .dns(ipv4FirstDns)
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(90, TimeUnit.SECONDS)
         .writeTimeout(60, TimeUnit.SECONDS)

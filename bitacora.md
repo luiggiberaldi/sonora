@@ -489,3 +489,12 @@
 - Versión actualizada a `v1.0.23` en todos los módulos.
 **Casos y errores:** ninguno nuevo.
 **Verificación:** `SpeedBenchTest` en verde tanto autenticado (`2659 KB` en `291 ms` -> `9139 KB/s`, `sw.js_data`) como anónimo (`2959 KB` en `154 ms` -> `19216 KB/s`), `npm test` (19/19) y `npm run docs:check` en verde.
+
+## 2026-12-22 — DNS IPv4-first en Android para eliminar `first 403` en redes dual-stack (v1.0.24)
+
+**Contexto:** en redes móviles/dual-stack (IPv4 + IPv6), algunas canciones menos populares (alojadas en nodos regionales IPv4 de `googlevideo.com`) fallaban con `first 403` porque YouTube firmaba la URL con la IPv6 de `youtube.com` y la descarga entraba por IPv4.
+**Cambios:**
+- `android/app/src/main/java/app/sonora/android/NewPipeDownloader.kt`: configurado resolver DNS `ipv4FirstDns` en `client` y `streamClient` (prefiere IPv4 cuando existe y hace respaldo automático a IPv6 en redes solo-IPv6) para garantizar la misma IP entre `youtube.com` y `googlevideo.com`.
+- Versión actualizada a `v1.0.24` en todos los módulos.
+**Casos y errores:** ninguno nuevo.
+**Verificación:** `SpeedBenchTest` en verde (autenticado `9960 KB/s`, anónimo `1776 KB/s`), `npm test` (19/19) y `npm run docs:check` en verde.
