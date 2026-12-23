@@ -65,7 +65,7 @@ CACHE_DIR = DATA_DIR / "cache"
 AUDIO_CACHE_DIR = CACHE_DIR / "audio"
 YTDLP_CACHE_DIR = CACHE_DIR / "ytdlp"
 
-APP_VERSION = "1.0.30"
+APP_VERSION = "1.0.31"
 SOURCES = ("youtube",)
 YT_ID_RE = re.compile(r"^[A-Za-z0-9_-]{6,20}$")
 ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
@@ -2781,6 +2781,108 @@ async def api_backup_get(token: str) -> dict[str, Any]:
         _backup_store.pop(clean, None)
         raise HTTPException(status_code=404, detail="El respaldo expiró o no existe. Genera un nuevo código QR.")
     return {"ok": True, "backup": entry[1]}
+
+
+TRANSFER_TOPIC_RE = re.compile(r"^sonora-bk-[a-f0-9]{18}$")
+TRANSFER_MAX_BYTES = 4 * 1024 * 1024
+TRANSFER_RELAY_BASE = "https://ntfy.sh"
+
+
+@app.post("/api/transfer/relay/{topic}")
+async def api_transfer_relay_upload(topic: str, request: Request) -> dict[str, Any]:
+    clean = (topic or "").strip()
+    if not TRANSFER_TOPIC_RE.match(clean):
+        raise HTTPException(status_code=400, detail="Identificador de transferencia no válido.")
+    raw = await request.body()
+    if not raw or len(raw) > TRANSFER_MAX_BYTES:
+        raise HTTPException(status_code=400, detail="El respaldo cifrado está vacío o supera el límite de 4 MB.")
+    client = _get_http_client()
+    try:
+        resp = await client.put(
+            f"{TRANSFER_RELAY_BASE}/{clean}",
+            content=raw,
+            headers={
+                "Filename": "sonora-backup.enc",
+                "Content-Type": "text/plain; charset=utf-8",
+            },
+            timeout=15.0,
+        )
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(
+            status_code=502,
+            detail="No se pudo subir el respaldo cifrado. Comprueba tu conexión a internet.",
+        ) from exc
+    if resp.status_code >= 400:
+        raise HTTPException(
+            status_code=502,
+            detail=f"El servidor de transferencia respondió {resp.status_code}.",
+        )
+    return {"ok": True}
+
+
+@app.get("/api/transfer/relay/{topic}")
+async def api_transfer_relay_download(topic: str) -> Response:
+    clean = (topic or "").strip()
+    if not TRANSFER_TOPIC_RE.match(clean):
+        raise HTTPException(status_code=400, detail="Identificador de transferencia no válido.")
+    client = _get_http_client()
+    attachment_url = ""
+    inline_message = ""
+    for attempt in range(2):
+        try:
+            poll_resp = await client.get(
+                f"{TRANSFER_RELAY_BASE}/{clean}/json?poll=1&since=1h",
+                timeout=15.0,
+            )
+        except Exception as exc:  # noqa: BLE001
+            raise HTTPException(
+                status_code=502,
+                detail="No se pudo conectar para descargar el respaldo. Comprueba tu conexión a internet.",
+            ) from exc
+        if poll_resp.status_code >= 400:
+            raise HTTPException(status_code=404, detail="No se encontró ningún respaldo con ese código.")
+        lines = [line.strip() for line in poll_resp.text.splitlines() if line.strip()]
+        for line in reversed(lines):
+            try:
+                msg = json.loads(line)
+            except Exception:  # noqa: BLE001
+                continue
+            att = msg.get("attachment") if isinstance(msg, dict) else None
+            if isinstance(att, dict) and isinstance(att.get("url"), str) and att["url"].startswith(f"{TRANSFER_RELAY_BASE}/file/"):
+                attachment_url = att["url"]
+                break
+            body_msg = msg.get("message") if isinstance(msg, dict) else None
+            if isinstance(body_msg, str) and body_msg.startswith('{"v":2'):
+                inline_message = body_msg
+                break
+        if attachment_url or inline_message:
+            break
+        if attempt == 0:
+            await asyncio.sleep(0.8)
+
+    if not attachment_url and not inline_message:
+        raise HTTPException(
+            status_code=404,
+            detail="Código no encontrado o expirado. Verifica las 6 letras o genera un código nuevo.",
+        )
+
+    envelope_text = inline_message
+    if attachment_url:
+        try:
+            dl_resp = await client.get(attachment_url, timeout=15.0)
+        except Exception as exc:  # noqa: BLE001
+            raise HTTPException(
+                status_code=502,
+                detail="Se interrumpió la descarga del respaldo. Intenta de nuevo.",
+            ) from exc
+        if dl_resp.status_code >= 400:
+            raise HTTPException(
+                status_code=404,
+                detail="El respaldo expiró o ya no está disponible. Genera un código nuevo.",
+            )
+        envelope_text = dl_resp.text
+
+    return Response(content=envelope_text, media_type="text/plain; charset=utf-8")
 
 
 @app.api_route("/api/stream", methods=["GET", "HEAD"])

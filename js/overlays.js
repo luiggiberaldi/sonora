@@ -2369,12 +2369,15 @@ async function handleShareQr() {
       const svg = renderQrSvg(session.qrText);
       if (codeBox) codeBox.innerHTML = svg;
       if (urlInput instanceof HTMLInputElement) urlInput.value = session.code;
-      if (statusEl) statusEl.textContent = `Esperando al otro dispositivo… Código: ${session.code}`;
+      if (statusEl) {
+        statusEl.textContent = `Listo para escanear o escribir el código ${session.code} (cifrado E2E, sin Firewall).`;
+      }
       if (panel) panel.hidden = false;
-      toast(`Código P2P listo: ${session.code} (sin Firewall)`, "success", 3000);
+      toast(`Código listo: ${session.code} (sin Firewall)`, "success", 3000);
       return;
-    } catch {
-      // Si no hay internet o falla el servidor de señalización, cae al modo Wi-Fi local (LAN)
+    } catch (err) {
+      // Si no hay internet o falla el relay cifrado, cae al modo Wi-Fi local (LAN)
+      console.warn("[Sonora transfer] Relay E2E no disponible, usando modo LAN:", err);
     }
 
     // 2. Respaldo LAN local

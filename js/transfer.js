@@ -2,6 +2,8 @@
 // de biblioteca y algoritmo entre dispositivos, sin Firewall y sin requerir la misma Wi-Fi.
 // Usa un relay HTTPS efímero (ntfy.sh) que solo almacena bytes cifrados opacos.
 
+import { getBackendBase } from "./api.js";
+
 const RELAY_BASE = "https://ntfy.sh";
 const CODE_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"; // Sin 0/O ni 1/I/L
 const TOPIC_SALT = "sonora:e2e:topic:v2";
@@ -170,25 +172,55 @@ export async function startP2PBackupShare(payload, { onStatus } = {}) {
 
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 15000);
-  let resp;
+  let uploaded = false;
+  let lastError = "";
+
+  // 1. Subir a través del proxy local (PC/Android) para evitar el bloqueo de ntfy.sh a la cabecera Origin
   try {
-    resp = await fetch(`${RELAY_BASE}/${encodeURIComponent(topic)}`, {
-      method: "PUT",
-      headers: {
-        Filename: "sonora-backup.enc",
-        "Content-Type": "text/plain; charset=utf-8",
-      },
-      body: envelope,
-      signal: controller.signal,
-    });
+    const base = getBackendBase();
+    if (base) {
+      const proxyResp = await fetch(`${base}/api/transfer/relay/${encodeURIComponent(topic)}`, {
+        method: "POST",
+        headers: { "Content-Type": "text/plain; charset=utf-8" },
+        body: envelope,
+        signal: controller.signal,
+      });
+      if (proxyResp.ok) {
+        uploaded = true;
+      } else if (proxyResp.status !== 404) {
+        lastError = `El servidor de transferencia respondió ${proxyResp.status}.`;
+      }
+    }
   } catch {
-    throw new Error("No se pudo subir el respaldo cifrado. Comprueba tu conexión a internet.");
-  } finally {
-    clearTimeout(timer);
+    /* intenta directo como respaldo */
   }
 
-  if (!resp.ok) {
-    throw new Error(`El servidor de transferencia respondió ${resp.status}. Intenta de nuevo.`);
+  // 2. Respaldo directo (entornos sin backend local)
+  if (!uploaded) {
+    try {
+      const resp = await fetch(`${RELAY_BASE}/${encodeURIComponent(topic)}`, {
+        method: "PUT",
+        headers: {
+          Filename: "sonora-backup.enc",
+          "Content-Type": "text/plain; charset=utf-8",
+        },
+        body: envelope,
+        signal: controller.signal,
+      });
+      if (resp.ok) {
+        uploaded = true;
+      } else {
+        lastError = `El servidor de transferencia respondió ${resp.status}. Intenta de nuevo.`;
+      }
+    } catch {
+      lastError = lastError || "No se pudo subir el respaldo cifrado. Comprueba tu conexión a internet.";
+    }
+  }
+
+  clearTimeout(timer);
+
+  if (!uploaded) {
+    throw new Error(lastError || "No se pudo subir el respaldo cifrado. Comprueba tu conexión a internet.");
   }
 
   if (typeof onStatus === "function") {
@@ -215,6 +247,40 @@ export async function receiveP2PBackup(rawCode, { timeoutMs = 15000 } = {}) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
 
+  // 1. Descargar a través del proxy local si está disponible
+  try {
+    const base = getBackendBase();
+    if (base) {
+      const proxyResp = await fetch(`${base}/api/transfer/relay/${encodeURIComponent(topic)}`, {
+        cache: "no-store",
+        signal: controller.signal,
+      });
+      if (proxyResp.ok) {
+        const envelopeText = await proxyResp.text();
+        clearTimeout(timer);
+        return decryptBackupEnvelope(envelopeText, code);
+      }
+      if (proxyResp.status === 404) {
+        const contentType = proxyResp.headers.get("content-type") || "";
+        if (contentType.includes("application/json")) {
+          const errData = await proxyResp.json().catch(() => null);
+          const detail = errData?.detail || errData?.error || "";
+          if (detail && /código no encontrado|expir/i.test(detail)) {
+            clearTimeout(timer);
+            throw new Error(detail);
+          }
+        }
+      }
+    }
+  } catch (err) {
+    if (err?.message && /código no encontrado|expir/i.test(err.message)) {
+      clearTimeout(timer);
+      throw err;
+    }
+    /* cae a descarga directa desde ntfy.sh */
+  }
+
+  // 2. Descarga directa desde ntfy.sh (compatible con versiones anteriores y PWA sin backend)
   let attachmentUrl = "";
   let inlineMessage = "";
 

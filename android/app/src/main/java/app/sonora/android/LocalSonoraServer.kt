@@ -3,7 +3,9 @@ package app.sonora.android
 import android.content.res.AssetManager
 import android.util.Log
 import fi.iki.elonen.NanoHTTPD
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayInputStream
@@ -42,6 +44,8 @@ class LocalSonoraServer(
                 uri == "/api/audio-info" -> handleAudioInfo(session)
                 uri == "/api/backup" && method == Method.POST -> handleBackupCreate(session)
                 uri.startsWith("/api/backup/") && method == Method.GET -> handleBackupGet(uri.removePrefix("/api/backup/"))
+                uri.startsWith("/api/transfer/relay/") && method == Method.POST -> handleTransferRelayUpload(session, uri.removePrefix("/api/transfer/relay/"))
+                uri.startsWith("/api/transfer/relay/") && method == Method.GET -> handleTransferRelayDownload(uri.removePrefix("/api/transfer/relay/"))
                 uri == "/api/cookies/status" -> handleCookiesStatus()
                 uri == "/api/cookies/upload" && method == Method.POST -> handleCookiesUpload(session)
                 uri == "/api/cookies/clear" && method == Method.POST -> handleCookiesClear()
@@ -330,6 +334,113 @@ class LocalSonoraServer(
             put("backup", JSONObject(entry.second))
         }
         return jsonOk(json)
+    }
+
+    private fun handleTransferRelayUpload(session: IHTTPSession, rawTopic: String): Response {
+        val topic = rawTopic.trim()
+        if (!TRANSFER_TOPIC_RE.matches(topic)) {
+            return jsonError(Response.Status.BAD_REQUEST, "Identificador de transferencia no válido.")
+        }
+        val files = HashMap<String, String>()
+        try {
+            session.parseBody(files)
+        } catch (_: Exception) {
+            return jsonError(Response.Status.BAD_REQUEST, "No se pudo leer el respaldo cifrado.")
+        }
+        val raw = files["postData"].orEmpty()
+        if (raw.isEmpty() || raw.toByteArray(Charsets.UTF_8).size > TRANSFER_MAX_BYTES) {
+            return jsonError(Response.Status.BAD_REQUEST, "El respaldo cifrado está vacío o supera el límite de 4 MB.")
+        }
+        val reqBody = raw.toRequestBody("text/plain; charset=utf-8".toMediaType())
+        val req = Request.Builder()
+            .url("$TRANSFER_RELAY_BASE/$topic")
+            .put(reqBody)
+            .header("Filename", "sonora-backup.enc")
+            .build()
+        return try {
+            SonoraExtractor.downloader.client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) {
+                    jsonError(Response.Status.INTERNAL_ERROR, "El servidor de transferencia respondió ${resp.code}.")
+                } else {
+                    jsonOk(JSONObject().put("ok", true))
+                }
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Transfer relay upload failed", e)
+            jsonError(Response.Status.INTERNAL_ERROR, "No se pudo subir el respaldo cifrado. Comprueba tu conexión a internet.")
+        }
+    }
+
+    private fun handleTransferRelayDownload(rawTopic: String): Response {
+        val topic = rawTopic.trim()
+        if (!TRANSFER_TOPIC_RE.matches(topic)) {
+            return jsonError(Response.Status.BAD_REQUEST, "Identificador de transferencia no válido.")
+        }
+        var attachmentUrl = ""
+        var inlineMessage = ""
+        for (attempt in 0..1) {
+            val pollReq = Request.Builder()
+                .url("$TRANSFER_RELAY_BASE/$topic/json?poll=1&since=1h")
+                .get()
+                .build()
+            val bodyText = try {
+                SonoraExtractor.downloader.client.newCall(pollReq).execute().use { resp ->
+                    if (!resp.isSuccessful) {
+                        return jsonError(Response.Status.NOT_FOUND, "No se encontró ningún respaldo con ese código.")
+                    }
+                    resp.body?.string().orEmpty()
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "Transfer relay poll failed", e)
+                return jsonError(Response.Status.INTERNAL_ERROR, "No se pudo conectar para descargar el respaldo.")
+            }
+            val lines = bodyText.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.toList()
+            for (i in lines.lastIndex downTo 0) {
+                try {
+                    val msg = JSONObject(lines[i])
+                    val attUrl = msg.optJSONObject("attachment")?.optString("url").orEmpty()
+                    if (attUrl.startsWith("$TRANSFER_RELAY_BASE/file/")) {
+                        attachmentUrl = attUrl
+                        break
+                    }
+                    val m = msg.optString("message")
+                    if (m.startsWith("{\"v\":2")) {
+                        inlineMessage = m
+                        break
+                    }
+                } catch (_: Exception) {
+                    // ignora líneas no JSON
+                }
+            }
+            if (attachmentUrl.isNotEmpty() || inlineMessage.isNotEmpty()) break
+            if (attempt == 0) {
+                try {
+                    Thread.sleep(800L)
+                } catch (_: InterruptedException) {
+                    break
+                }
+            }
+        }
+        if (attachmentUrl.isEmpty() && inlineMessage.isEmpty()) {
+            return jsonError(Response.Status.NOT_FOUND, "Código no encontrado o expirado. Verifica las 6 letras o genera un código nuevo.")
+        }
+        val envelope = if (attachmentUrl.isNotEmpty()) {
+            val dlReq = Request.Builder().url(attachmentUrl).get().build()
+            try {
+                SonoraExtractor.downloader.client.newCall(dlReq).execute().use { resp ->
+                    if (!resp.isSuccessful) {
+                        return jsonError(Response.Status.NOT_FOUND, "El respaldo expiró o ya no está disponible.")
+                    }
+                    resp.body?.string().orEmpty()
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "Transfer relay attachment download failed", e)
+                return jsonError(Response.Status.INTERNAL_ERROR, "Se interrumpió la descarga del respaldo.")
+            }
+        } else {
+            inlineMessage
+        }
+        return withCors(newFixedLengthResponse(Response.Status.OK, "text/plain; charset=utf-8", envelope))
     }
 
     private fun generateBackupToken(): String {
@@ -1004,6 +1115,9 @@ class LocalSonoraServer(
         private const val CHUNK_SIZE = 8L * 1024L * 1024L
         private const val BACKUP_TTL_MS = 10 * 60 * 1000L
         private val BACKUP_TOKEN_RE = Regex("^[A-Za-z0-9_-]{4,24}$")
+        private const val TRANSFER_RELAY_BASE = "https://ntfy.sh"
+        private const val TRANSFER_MAX_BYTES = 4 * 1024 * 1024
+        private val TRANSFER_TOPIC_RE = Regex("^sonora-bk-[a-f0-9]{18}$")
         private val backupStore = ConcurrentHashMap<String, Pair<Long, String>>()
         private val RANGE_RE = Regex("^bytes=(\\d+)-(\\d*)$", RegexOption.IGNORE_CASE)
         private val HLS_URI_RE = Regex("URI=\"([^\"]+)\"")
