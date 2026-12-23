@@ -436,3 +436,23 @@
 - Assets sincronizados en `android/app/src/main/assets/www/` y `sw.js` (`sonora-v1.0.18-r2`).
 **Casos y errores:** ninguno nuevo.
 **Verificación:** `node --check`, `npm test` (19/19 en verde) y `npm run docs:check`.
+
+
+## 2026-12-22 — Pulido del botón Play en tarjetas de PC (vidrio oscuro + coral en pista activa)
+
+**Contexto:** tras la auditoría `/auditar-sonora`, el botón `.card-play` de PC (`44×44 px` sólido) resultaba grande y plano sobre portadas compactas en comparación con el acabado traslúcido de móvil.
+**Cambios:**
+- Estilos ([css/components.css](css/components.css)): compactado `.card-play` en PC a `38×38 px` (ícono `16 px`) con acabado vidrio oscuro traslúcido en `hover` de tarjeta, acento coral con escala suave al pasar el cursor sobre el botón y degradado coral con halo sutil únicamente en la canción sonando (`.is-current`).
+- Sincronizado en `android/app/src/main/assets/www/` y `sw.js` (`sonora-v1.0.19-r2`).
+**Casos y errores:** ninguno nuevo.
+**Verificación:** `npm test` (19/19 en verde) y `npm run docs:check`.
+
+
+## 2026-12-22 — Firma criptográfica `SAPISIDHASH` en Android para autenticar sesiones de YouTube (`v1.0.20`)
+
+**Contexto:** aunque el inicio de sesión en Android guardaba correctamente las cookies, YouTube seguía devolviendo `LOGIN_REQUIRED` en `/youtubei/v1/player` porque InnerTube ignora el encabezado `Cookie` sin el token `Authorization: SAPISIDHASH` + `Origin`/`X-Origin`.
+**Cambios:**
+- Motor Android ([NewPipeDownloader.kt](android/app/src/main/java/app/sonora/android/NewPipeDownloader.kt)): generación automática de `Authorization: SAPISIDHASH / SAPISID1PHASH / SAPISID3PHASH` (SHA-1 con timestamp y origen) + `Origin`, `X-Origin` y `X-Goog-AuthUser: 0` en todas las llamadas a `youtube.com/youtubei/`.
+- Empaquetado junto con el rediseño vidrio del botón Play en PC (`v1.0.20`).
+**Casos y errores:** ninguno nuevo.
+**Verificación:** `SpeedBenchTest` (`BUILD SUCCESSFUL`), `npm test` (19/19 en verde) y `npm run docs:check`.

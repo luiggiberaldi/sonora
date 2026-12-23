@@ -9,6 +9,7 @@ import org.schabi.newpipe.extractor.exceptions.ReCaptchaException
 import java.io.File
 import java.io.IOException
 import java.net.URI
+import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
 
 class NewPipeDownloader : Downloader() {
@@ -18,6 +19,8 @@ class NewPipeDownloader : Downloader() {
     private var cookiesFile: File? = null
     @Volatile
     private var youtubeCookieHeader: String = ""
+    @Volatile
+    private var cookieMap: Map<String, String> = emptyMap()
     @Volatile
     private var cookieCount: Int = 0
 
@@ -52,6 +55,7 @@ class NewPipeDownloader : Downloader() {
                 file.writeText(content, Charsets.UTF_8)
             }
             youtubeCookieHeader = parsed.entries.joinToString("; ") { "${it.key}=${it.value}" }
+            cookieMap = parsed
             cookieCount = parsed.size
             return cookieCount
         }
@@ -82,6 +86,7 @@ class NewPipeDownloader : Downloader() {
                 file.writeText(sb.toString(), Charsets.UTF_8)
             }
             youtubeCookieHeader = clean.entries.joinToString("; ") { "${it.key}=${it.value}" }
+            cookieMap = clean
             cookieCount = clean.size
             return cookieCount
         }
@@ -90,6 +95,7 @@ class NewPipeDownloader : Downloader() {
     fun clearCookies() {
         synchronized(cookieLock) {
             youtubeCookieHeader = ""
+            cookieMap = emptyMap()
             cookieCount = 0
             try {
                 cookiesFile?.let { if (it.exists()) it.delete() }
@@ -121,7 +127,39 @@ class NewPipeDownloader : Downloader() {
     private fun applyCookiesContentLocked(content: String) {
         val parsed = parseNetscapeCookies(content)
         youtubeCookieHeader = parsed.entries.joinToString("; ") { "${it.key}=${it.value}" }
+        cookieMap = parsed
         cookieCount = parsed.size
+    }
+
+    private fun sha1Hex(input: String): String {
+        val digest = MessageDigest.getInstance("SHA-1").digest(input.toByteArray(Charsets.UTF_8))
+        val sb = StringBuilder(digest.size * 2)
+        for (b in digest) {
+            sb.append(String.format("%02x", b))
+        }
+        return sb.toString()
+    }
+
+    private fun buildSapisidAuthHeader(origin: String = "https://www.youtube.com"): String {
+        val map = cookieMap
+        if (map.isEmpty()) return ""
+        val sapisid = map["SAPISID"] ?: map["__Secure-3PAPISID"] ?: ""
+        val sapisid1p = map["__Secure-1PAPISID"] ?: ""
+        val sapisid3p = map["__Secure-3PAPISID"] ?: ""
+        if (sapisid.isEmpty() && sapisid1p.isEmpty() && sapisid3p.isEmpty()) return ""
+
+        val ts = System.currentTimeMillis() / 1000L
+        val parts = ArrayList<String>(3)
+        if (sapisid.isNotEmpty()) {
+            parts.add("SAPISIDHASH ${ts}_${sha1Hex("$ts $sapisid $origin")}")
+        }
+        if (sapisid1p.isNotEmpty()) {
+            parts.add("SAPISID1PHASH ${ts}_${sha1Hex("$ts $sapisid1p $origin")}")
+        }
+        if (sapisid3p.isNotEmpty()) {
+            parts.add("SAPISID3PHASH ${ts}_${sha1Hex("$ts $sapisid3p $origin")}")
+        }
+        return parts.joinToString(" ")
     }
 
     private fun parseNetscapeCookies(content: String): LinkedHashMap<String, String> {
@@ -207,6 +245,22 @@ class NewPipeDownloader : Downloader() {
         }
         if (mergedCookie.isNotEmpty()) {
             builder.header("Cookie", mergedCookie)
+            // YouTube InnerTube (/youtubei/v1/*) ignora el header Cookie a menos que vaya acompañado
+            // del token criptográfico Authorization: SAPISIDHASH + Origin/X-Origin.
+            if (url.contains("youtube.com/youtubei/", ignoreCase = true)) {
+                val origin = if (url.contains("music.youtube.com", ignoreCase = true)) {
+                    "https://music.youtube.com"
+                } else {
+                    "https://www.youtube.com"
+                }
+                val auth = buildSapisidAuthHeader(origin)
+                if (auth.isNotEmpty()) {
+                    builder.header("Authorization", auth)
+                    builder.header("Origin", origin)
+                    builder.header("X-Origin", origin)
+                    builder.header("X-Goog-AuthUser", "0")
+                }
+            }
         }
 
         client.newCall(builder.build()).execute().use { resp ->
