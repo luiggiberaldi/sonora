@@ -532,10 +532,15 @@ async function loadVideoHome(category = "all", page = 1) {
       items = Array.isArray(data.items) ? data.items : [];
       hasMore = Boolean(data.hasMore);
     } else if (category === "all" && page === 1) {
-      // Algoritmo Video v2: 45% Suscripciones recientes + 35% Gustos locales + 20% Descubrimiento
-      const followed = (videoState.channels || []).slice(0, 4);
-      const seeds = getRankedVideoSeeds().slice(0, 2);
-      const discoverPromise = fetchVideoDiscover({ category: "all", limit: 12, page: 1, signal: homeAbort.signal });
+      // Algoritmo Video v2: prioriza tus canales más vistos + suscripciones + gustos locales
+      const chTaste = videoState.taste?.channels || {};
+      const sortedSubs = [...(videoState.channels || [])].sort(
+        (a, b) => (chTaste[b.channel] || 0) - (chTaste[a.channel] || 0)
+      );
+      const followed = sortedSubs.slice(0, 6);
+      const seeds = getRankedVideoSeeds().slice(0, 3);
+      const hasStrongAlgo = followed.length >= 2 || seeds.length >= 2;
+      const discoverPromise = fetchVideoDiscover({ category: "all", limit: hasStrongAlgo ? 6 : 12, page: 1, signal: homeAbort.signal });
       const subsPromises = followed.map((ch) =>
         fetchVideoChannelFeed({ channelId: ch.channelId, channel: ch.channel, limit: 4, signal: homeAbort.signal })
           .then((res) => {
@@ -560,7 +565,7 @@ async function loadVideoHome(category = "all", page = 1) {
         .sort((a, b) => String(b.publishedAt || b.uploaded || "").localeCompare(String(a.publishedAt || a.uploaded || "")));
       const tasteItems = interleaveVideoLists(tasteLists);
       const discoverItems = Array.isArray(baseData?.items) ? baseData.items : [];
-      items = rankAndFilterHomeFeed({ subsItems, tasteItems, discoverItems, limit: 18 });
+      items = rankAndFilterHomeFeed({ subsItems, tasteItems, discoverItems, limit: 24 });
     } else {
       const data = await fetchVideoDiscover({ category, limit: 12, page, signal: homeAbort.signal });
       items = Array.isArray(data.items) ? data.items : [];
@@ -2595,5 +2600,16 @@ export function initVideoZone() {
   });
   on("video:historychange", () => {
     if (videoState.zone === "video" && videoState.view === "video-home") renderContinueWatching();
+  });
+  on("video:backupimported", () => {
+    videoState.homeItems = [];
+    renderSidebarChannels();
+    renderVideoHomeCategories();
+    renderContinueWatching();
+    if (videoState.zone === "video" && videoState.view === "video-home") {
+      loadVideoHome("all", 1);
+    } else if (videoState.zone === "video" && videoState.view === "video-subs") {
+      loadSubscriptionsFeed({ channelFilter: subsChannelFilter });
+    }
   });
 }

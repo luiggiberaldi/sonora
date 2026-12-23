@@ -942,12 +942,20 @@ def main():
 
     video_channels_list = []
     seen_ch_names: set[str] = set()
+    # Puntaje de afinidad por canal para ordenar primero los canales que el usuario realmente ve más
+    video_artist_scores: dict[str, float] = {}
+    for _k, a in video_agg["taste"]["artists"].items():
+        aname = str(a.get("name") or "").strip().lower()
+        if aname:
+            video_artist_scores[aname] = float(a.get("plays", 0)) * 2.2 - float(a.get("skips", 0)) * 0.8
+
     for s in subs:
-        cname = str(s.get("title") or "").strip()
+        cname = str(s.get("name") or s.get("title") or "").strip()
         cid = str(s.get("channelId") or "").strip()
         if not cname or cname.lower() in seen_ch_names:
             continue
         seen_ch_names.add(cname.lower())
+        affinity = video_artist_scores.get(cname.lower(), 0.0)
         video_channels_list.append({
             "channel": cname[:120],
             "channelId": cid[:80],
@@ -957,7 +965,11 @@ def main():
             "latestVideoId": "",
             "hasNew": False,
             "notify": True,
+            "_affinity": affinity,
         })
+    video_channels_list.sort(key=lambda item: (-item["_affinity"], item["channel"].lower()))
+    for item in video_channels_list:
+        item.pop("_affinity", None)
 
     video_history_items = []
     for h in (video_agg["history"] or [])[:100]:
@@ -994,14 +1006,24 @@ def main():
                 video_taste_channels[ch_name] = score
 
     video_topic_counts: Counter = Counter()
-    for _k, tr in video_agg["taste"]["tracks"].items():
-        for w in re.findall(r"[a-z0-9áéíóúñü]{4,}", str(tr.get("title") or "").lower()):
-            if w not in {"para", "como", "esta", "este", "esto", "todo", "pero", "porque", "cuando", "donde", "video", "oficial", "completo", "parte", "with", "from", "that", "this"}:
-                video_topic_counts[w] += int(tr.get("plays") or 1)
+    stop_topic_words = {
+        "para", "como", "esta", "este", "esto", "todo", "toda", "todos", "pero", "porque",
+        "cuando", "donde", "video", "oficial", "completo", "parte", "with", "from", "that",
+        "this", "have", "what", "sobre", "entre", "desde", "hasta", "contra", "mejor", "peor",
+        "youtube", "shorts", "short", "directo", "capitulo", "episodio", "nuevo", "nueva",
+    }
+    for ev in video_events[:1500]:
+        for w in re.findall(r"[a-z0-9áéíóúñü]{4,}", str(ev.get("title") or "").lower()):
+            if w not in stop_topic_words and not w.isdigit():
+                video_topic_counts[w] += 1
+    for s in yt_searches[:300]:
+        for w in re.findall(r"[a-z0-9áéíóúñü]{4,}", str(s.get("query") or "").lower()):
+            if w not in stop_topic_words and not w.isdigit():
+                video_topic_counts[w] += 3
     video_taste_topics = {w: min(40.0, round(float(c) * 1.2, 2)) for w, c in video_topic_counts.most_common(80)}
 
     sonora_video_slice = {
-        "channels": video_channels_list[:100],
+        "channels": video_channels_list[:600],
         "history": video_history_items[:100],
         "watchLater": video_watch_later[:200],
         "playlists": video_custom_playlists[:50],

@@ -294,7 +294,7 @@ export function getRankedVideoSeeds() {
   Object.entries(taste.channels || {})
     .filter(([, score]) => score > 1)
     .sort((a, b) => b[1] - a[1])
-    .slice(0, 2)
+    .slice(0, 4)
     .forEach(([ch]) => push(ch));
   // 2) Combinación de 2 temas fuertes
   const topWords = Object.entries(taste.topics || {})
@@ -306,7 +306,7 @@ export function getRankedVideoSeeds() {
   // 3) Respaldo con historial / búsquedas recientes
   for (const h of videoState.history.slice(0, 3)) push(h.channel);
   for (const q of videoState.recentSearches.slice(0, 2)) push(q);
-  return seeds.slice(0, 3);
+  return seeds.slice(0, 5);
 }
 
 export function rankAndFilterHomeFeed({ subsItems = [], tasteItems = [], discoverItems = [], limit = 18 } = {}) {
@@ -532,7 +532,9 @@ export function importVideoBackupSlice(slice, { replaceTaste = false } = {}) {
     writeJSON(KEYS.watchLater, videoState.watchLater);
   }
   if (Array.isArray(slice.channels)) {
-    const merged = [...(videoState.channels || []), ...slice.channels];
+    const merged = replaceTaste
+      ? slice.channels
+      : [...(videoState.channels || []), ...slice.channels];
     const byKey = new Map();
     for (const c of merged) {
       const k = String(c?.channel || "").trim().toLowerCase();
@@ -540,7 +542,7 @@ export function importVideoBackupSlice(slice, { replaceTaste = false } = {}) {
       const prev = byKey.get(k);
       byKey.set(k, prev ? { ...c, ...prev, channelId: prev.channelId || c.channelId || "" } : c);
     }
-    videoState.channels = [...byKey.values()].slice(0, 100);
+    videoState.channels = [...byKey.values()].slice(0, 600);
     writeJSON(KEYS.channels, videoState.channels);
   }
   if (Array.isArray(slice.playlists)) {
@@ -582,6 +584,7 @@ export function importVideoBackupSlice(slice, { replaceTaste = false } = {}) {
   emit("video:watchlaterchange");
   emit("video:channelschange");
   emit("video:playlistschange");
+  emit("video:backupimported");
   return {
     channels: Array.isArray(slice.channels) ? slice.channels.length : 0,
     history: Array.isArray(slice.history) ? slice.history.length : 0,

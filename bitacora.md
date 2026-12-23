@@ -680,3 +680,14 @@
 - Lanzamiento `v1.0.33`: versión alineada con `tools/bump_version.py 1.0.33` y `instalador-windows.iss`, compilados `dist/Sonora-Setup-1.0.33.exe` (Inno Setup + PyInstaller) y `dist/Sonora-v1.0.33.apk` (Gradle `assembleRelease`), y ejecutado `python tools/clean_old_releases.py` (conservando máximo 2 versiones en `dist/`).
 **Casos y errores:** P-007 (cerrado).
 **Verificación:** `python tools/bump_version.py --check`, `npm test` (`28/28`: 22 core + 6 arnés de video), compilación completa de `Sonora-Setup-1.0.33.exe` y `Sonora-v1.0.33.apk`, `python tools/clean_old_releases.py` y `npm run docs:check`. *No verificado:* instalación manual del `.exe` y prueba física del `.apk` en el teléfono del dueño.
+
+
+## 2026-12-23 — Corrección de suscripciones Takeout + portada personalizada de Video y lanzamiento `v1.0.34`
+
+**Contexto:** el dueño importó su algoritmo unificado y notó que no aparecían sus suscripciones ni su portada personalizada en Zona Video.
+**Cambios:**
+- Extractor Takeout (`tools/import_takeout.py`): corregida la lectura del nombre del canal (`name` en lugar de `title`), ordenamiento por afinidad real de visualización (los canales más vistos primero) y extracción de hasta 600 suscripciones + 80 temas reales desde el historial de videos y búsquedas de YouTube.
+- Importación y portada de Video (`js/video-store.js`, `js/video-views.js`, `sw.js`): subido el tope de suscripciones de 100 a 600, recarga automática e inmediata de Inicio y Suscripciones al importar respaldo (`video:backupimported`) y refuerzo del algoritmo de portada (toma los 6 canales más vistos + 3 temas fuertes).
+- Lanzamiento `v1.0.34`: versión alineada con `tools/bump_version.py 1.0.34`, compilados `dist/Sonora-Setup-1.0.34.exe` y `dist/Sonora-v1.0.34.apk`, publicado Release en GitHub con `latest.json` y ejecutada limpieza de releases antiguos (`clean_old_releases.py --github`, máx. 2 versiones).
+**Casos y errores:** P-007.
+**Verificación:** `python tools/bump_version.py --check`, `npm test` (`28/28`), compilación `.exe` y `.apk`, `npm run docs:check` y publicación verificada en GitHub Releases (`v1.0.34` Latest). *No verificado:* instalación física final en dispositivos del dueño.
