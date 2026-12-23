@@ -176,7 +176,14 @@ class LocalSonoraServer(
             })
         } catch (e: Exception) {
             Log.w(TAG, "AudioInfo/Prefetch failed ($source:$id)", e)
-            jsonOk(JSONObject().put("ok", false))
+            val msg = e.message.orEmpty()
+            val botBlock = msg.contains("LOGIN_REQUIRED", ignoreCase = true) ||
+                msg.contains("not a bot", ignoreCase = true) ||
+                msg.contains("Sign in to confirm", ignoreCase = true)
+            jsonOk(JSONObject().apply {
+                put("ok", false)
+                if (botBlock) put("botBlock", true)
+            })
         }
     }
 

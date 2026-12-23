@@ -317,6 +317,16 @@ function bindDialogs() {
       return;
     }
 
+    if (target.closest("#loginYouTubeBtn")) {
+      haptic("tick");
+      if (typeof window.SonoraAndroid?.openYouTubeLogin === "function") {
+        window.SonoraAndroid.openYouTubeLogin();
+      } else {
+        toast("Usa Subir cookies.txt en PC o Firefox automático.", "info", 2800);
+      }
+      return;
+    }
+
     if (target.closest("#uploadCookiesBtn")) {
       el("uploadCookiesInput")?.click();
       return;
@@ -1680,15 +1690,35 @@ function isAndroidRuntime() {
 async function refreshCookiesUI() {
   const section = el("settingsCookiesSection");
   const browserDrop = el("cookiesBrowserDropdown");
+  const loginBtn = el("loginYouTubeBtn");
+  const uploadBtn = el("uploadCookiesBtn");
+  const cookiesHelp = el("settingCookiesHelp");
   const dataHelp = el("settingDataHelp");
-  if (isAndroidRuntime()) {
+  const isAndroid = isAndroidRuntime();
+  if (isAndroid) {
     if (browserDrop) browserDrop.hidden = true;
+    const hasNativeLogin = typeof window.SonoraAndroid?.openYouTubeLogin === "function";
+    if (loginBtn) loginBtn.hidden = !hasNativeLogin;
+    if (uploadBtn) {
+      uploadBtn.classList.toggle("btn-primary", !hasNativeLogin);
+      uploadBtn.classList.toggle("btn-ghost", hasNativeLogin);
+    }
+    if (cookiesHelp) {
+      cookiesHelp.textContent = hasNativeLogin
+        ? "Si YouTube bloquea canciones en tu red, inicia sesión aquí en 1 toque (se guarda privado solo en tu teléfono) o sube un archivo cookies.txt."
+        : "Si YouTube bloquea canciones en tu red, sube un archivo cookies.txt para conectar tu sesión en este teléfono.";
+    }
     if (dataHelp) {
       dataHelp.textContent =
         "Tu algoritmo, favoritos, listas y descargas se guardan en este dispositivo. Puedes pasarlos a otro dispositivo por código QR en tu misma Wi-Fi.";
     }
-  } else if (browserDrop) {
-    browserDrop.hidden = false;
+  } else {
+    if (browserDrop) browserDrop.hidden = false;
+    if (loginBtn) loginBtn.hidden = true;
+    if (uploadBtn) {
+      uploadBtn.classList.add("btn-primary");
+      uploadBtn.classList.remove("btn-ghost");
+    }
   }
   try {
     const res = await fetch(`${getBackendBase()}/api/cookies/status`, { cache: "no-store" });
@@ -2452,6 +2482,26 @@ export function initOverlays() {
       ev.preventDefault();
       handleStickerImport(files, { sendFirst: true });
     }
+  });
+
+  if (typeof window !== "undefined") {
+    window.addEventListener("sonora:cookies-changed", (ev) => {
+      const detail = ev?.detail || {};
+      refreshCookiesUI();
+      checkBackend({ force: true });
+      if (detail.ok) {
+        toast(detail.message || "Sesión de YouTube conectada. Ya puedes dar Play.", "success", 3800);
+      } else if (detail.message) {
+        toast(detail.message, "info", 3400);
+      }
+    });
+  }
+
+  on("sonora:open-cookies-settings", () => {
+    openSettingsDialog();
+    setTimeout(() => {
+      el("settingsCookiesSection")?.scrollIntoView({ behavior: "smooth", block: "center" });
+    }, 120);
   });
 
   if (typeof navigator !== "undefined" && navigator.serviceWorker) {

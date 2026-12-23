@@ -57,6 +57,36 @@ class NewPipeDownloader : Downloader() {
         }
     }
 
+    fun saveCookiesFromHeaderMap(cookies: Map<String, String>): Int {
+        synchronized(cookieLock) {
+            val clean = LinkedHashMap<String, String>()
+            for ((rawK, rawV) in cookies) {
+                val k = rawK.trim()
+                val v = rawV.trim()
+                if (k.isNotEmpty() && !k.contains(';') && !v.contains('\r') && !v.contains('\n')) {
+                    clean[k] = v
+                }
+            }
+            if (clean.isEmpty()) {
+                throw IllegalArgumentException("No se detectaron cookies de sesión de YouTube.")
+            }
+            // Guardamos en formato Netscape estándar para máxima compatibilidad y persistencia
+            val sb = StringBuilder("# Netscape HTTP Cookie File\n")
+            val farExpiry = (System.currentTimeMillis() / 1000L) + 365L * 24L * 3600L
+            for ((k, v) in clean) {
+                sb.append(".youtube.com\tTRUE\t/\tTRUE\t").append(farExpiry).append('\t').append(k).append('\t').append(v).append('\n')
+            }
+            val file = cookiesFile
+            if (file != null) {
+                file.parentFile?.mkdirs()
+                file.writeText(sb.toString(), Charsets.UTF_8)
+            }
+            youtubeCookieHeader = clean.entries.joinToString("; ") { "${it.key}=${it.value}" }
+            cookieCount = clean.size
+            return cookieCount
+        }
+    }
+
     fun clearCookies() {
         synchronized(cookieLock) {
             youtubeCookieHeader = ""

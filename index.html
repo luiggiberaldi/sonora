@@ -395,8 +395,11 @@
             <h3 id="setCookiesTitle">Sesión de YouTube · Cookies</h3>
             <span class="status-badge" id="settingCookiesStatus">Sin cookies</span>
           </div>
-          <p class="settings-help">Si YouTube pide confirmar que no eres un bot, conecta tu sesión subiendo un archivo <code>cookies.txt</code> (exportado desde youtube.com) o leyendo directamente las cookies de tu navegador.</p>
+          <p class="settings-help" id="settingCookiesHelp">Si YouTube pide confirmar que no eres un bot, conecta tu sesión subiendo un archivo <code>cookies.txt</code> (exportado desde youtube.com) o leyendo directamente las cookies de tu navegador.</p>
           <div class="settings-actions">
+            <button class="btn btn-primary btn-sm" type="button" id="loginYouTubeBtn" hidden>
+              <span data-icon="users"></span> Iniciar sesión en YouTube
+            </button>
             <button class="btn btn-primary btn-sm" type="button" id="uploadCookiesBtn">
               <span data-icon="plus"></span> Subir cookies.txt
             </button>

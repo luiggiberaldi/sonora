@@ -393,3 +393,14 @@
 - Versión alineada a `1.0.16`.
 **Casos y errores:** ninguno nuevo.
 **Verificación:** `npm test` (19/19 en verde), `npm run docs:check` y compilación release del APK `v1.0.16`.
+
+
+## 2026-12-22 — Inicio de sesión en YouTube en 1 toque en Android + aviso accionable ante bloqueo anti-bot (`v1.0.17`)
+
+**Contexto:** para que ningún usuario en móvil tenga que exportar `cookies.txt` a mano cuando YouTube bloquea una IP con `LOGIN_REQUIRED`, se pidió un inicio de sesión directo dentro de Sonora Android y un aviso claro con botón **Iniciar sesión** en lugar del error genérico.
+**Cambios:**
+- Android ([MainActivity.kt](android/app/src/main/java/app/sonora/android/MainActivity.kt), [NewPipeDownloader.kt](android/app/src/main/java/app/sonora/android/NewPipeDownloader.kt), [LocalSonoraServer.kt](android/app/src/main/java/app/sonora/android/LocalSonoraServer.kt)): pantalla nativa `openYouTubeLogin()` con WebView autenticado, captura automática de cookies desde `CookieManager` guardadas localmente en formato Netscape (`filesDir/cookies.txt`) y señal `botBlock: true` en `/api/audio-info` cuando YouTube solicita confirmar cuenta.
+- Interfaz y Audio ([index.html](index.html), [js/overlays.js](js/overlays.js), [js/audio.js](js/audio.js), [js/ui.js](js/ui.js), [css/components.css](css/components.css)): botón **Iniciar sesión en YouTube** en Ajustes (Android) y aviso accionable con botón **Iniciar sesión** cuando falla una canción por bloqueo anti-bot.
+- Versión alineada a `1.0.17`.
+**Casos y errores:** ninguno nuevo.
+**Verificación:** `node --check`, `npm test` (19/19 en verde), `npm run docs:check` y compilación release de APK + instalador Windows `.exe`.

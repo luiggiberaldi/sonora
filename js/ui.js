@@ -61,14 +61,28 @@ export function toast(message, type = "info", duration = 3400, opts = null) {
   if (!host) return;
   const iconName = type === "success" ? "check" : type === "error" ? "alert" : type === "chat" ? "chat" : "info";
   const node = document.createElement("div");
-  node.className = `toast toast--${type}${opts?.onClick ? " is-clickable" : ""}`;
+  const hasAction = Boolean(opts?.actionLabel && typeof opts?.onAction === "function");
+  node.className = `toast toast--${type}${opts?.onClick ? " is-clickable" : ""}${hasAction ? " has-action" : ""}`;
   node.setAttribute("role", type === "error" ? "alert" : "status");
-  node.innerHTML = `<span class="toast-icon">${icon(iconName)}</span><span class="toast-text"></span><button class="toast-close" type="button" aria-label="Cerrar aviso">${icon("close")}</button>`;
+  node.innerHTML = `<span class="toast-icon">${icon(iconName)}</span><span class="toast-text"></span>${
+    hasAction ? `<button class="toast-action" type="button"></button>` : ""
+  }<button class="toast-close" type="button" aria-label="Cerrar aviso">${icon("close")}</button>`;
   node.querySelector(".toast-text").textContent = message;
   const remove = () => {
     node.classList.add("is-leaving");
     setTimeout(() => node.remove(), 220);
   };
+  if (hasAction) {
+    const actionBtn = node.querySelector(".toast-action");
+    if (actionBtn) {
+      actionBtn.textContent = String(opts.actionLabel);
+      actionBtn.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        remove();
+        opts.onAction();
+      });
+    }
+  }
   node.querySelector(".toast-close").addEventListener("click", (ev) => {
     ev.stopPropagation();
     remove();

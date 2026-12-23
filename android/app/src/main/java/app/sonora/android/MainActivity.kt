@@ -2,6 +2,7 @@ package app.sonora.android
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.app.Dialog
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -16,9 +17,12 @@ import android.os.Looper
 import android.provider.DocumentsContract
 import android.provider.Settings
 import android.util.Log
+import android.view.Gravity
 import android.view.HapticFeedbackConstants
+import android.view.ViewGroup
 import android.view.WindowManager
 import android.webkit.ConsoleMessage
+import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
 import android.webkit.PermissionRequest
 import android.webkit.ValueCallback
@@ -27,7 +31,10 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.Button
 import android.widget.FrameLayout
+import android.widget.LinearLayout
+import android.widget.TextView
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
@@ -145,6 +152,11 @@ class MainActivity : AppCompatActivity() {
         @JavascriptInterface
         fun clearChatNotifications() {
             handler.post { dismissNativeChatNotifications() }
+        }
+
+        @JavascriptInterface
+        fun openYouTubeLogin() {
+            handler.post { showYouTubeLoginDialog() }
         }
 
         @JavascriptInterface
@@ -288,6 +300,182 @@ class MainActivity : AppCompatActivity() {
                 positionMs = posMs
             )
         }
+    }
+
+    private fun dispatchCookiesChangedEvent(ok: Boolean, count: Int, message: String = "") {
+        val payload = JSONObject().apply {
+            put("ok", ok)
+            put("cookie_count", count)
+            if (message.isNotEmpty()) put("message", message)
+        }.toString()
+        handler.post {
+            if (::webView.isInitialized) {
+                webView.evaluateJavascript(
+                    "window.dispatchEvent(new CustomEvent('sonora:cookies-changed', { detail: $payload }));",
+                    null
+                )
+            }
+        }
+    }
+
+    private fun collectYouTubeCookiesFromManager(): LinkedHashMap<String, String> {
+        val cm = CookieManager.getInstance()
+        try {
+            cm.flush()
+        } catch (_: Exception) {
+        }
+        val merged = LinkedHashMap<String, String>()
+        val urls = listOf(
+            "https://www.youtube.com",
+            "https://m.youtube.com",
+            "https://music.youtube.com",
+            "https://accounts.google.com"
+        )
+        for (u in urls) {
+            val raw = cm.getCookie(u) ?: continue
+            for (pair in raw.split(';')) {
+                val eq = pair.indexOf('=')
+                if (eq <= 0) continue
+                val k = pair.substring(0, eq).trim()
+                val v = pair.substring(eq + 1).trim()
+                if (k.isNotEmpty()) merged[k] = v
+            }
+        }
+        return merged
+    }
+
+    private fun hasAuthenticatedYouTubeCookies(cookies: Map<String, String>): Boolean {
+        val hasAuth = cookies.containsKey("SAPISID") ||
+            cookies.containsKey("__Secure-3PAPISID") ||
+            cookies.containsKey("SID")
+        return hasAuth && (cookies.containsKey("LOGIN_INFO") || cookies.containsKey("HSID") || cookies.containsKey("SSID"))
+    }
+
+    @SuppressLint("SetJavaScriptEnabled")
+    private fun showYouTubeLoginDialog() {
+        val dialog = Dialog(this, android.R.style.Theme_Black_NoTitleBar_Fullscreen)
+        val density = resources.displayMetrics.density
+        fun dp(v: Int): Int = (v * density).toInt()
+
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(Color.parseColor("#0A0B0E"))
+            layoutParams = ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+        }
+
+        val topBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setBackgroundColor(Color.parseColor("#14161E"))
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+        }
+
+        val titleView = TextView(this).apply {
+            text = "Iniciar sesión en YouTube"
+            setTextColor(Color.WHITE)
+            textSize = 15f
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+
+        var loginWebView: WebView? = null
+        var captured = false
+
+        fun finishWithCapture(requireAuth: Boolean): Boolean {
+            if (captured) return true
+            val cookies = collectYouTubeCookiesFromManager()
+            if (requireAuth && !hasAuthenticatedYouTubeCookies(cookies)) {
+                return false
+            }
+            if (cookies.isEmpty()) {
+                dispatchCookiesChangedEvent(false, 0, "Primero inicia sesión con tu cuenta de Google en YouTube.")
+                return false
+            }
+            return try {
+                SonoraExtractor.downloader.initCookiesDir(filesDir)
+                val count = SonoraExtractor.downloader.saveCookiesFromHeaderMap(cookies)
+                SonoraExtractor.clearStreamCache()
+                captured = true
+                dialog.dismiss()
+                dispatchCookiesChangedEvent(true, count, "Sesión de YouTube conectada ($count cookies).")
+                true
+            } catch (e: Exception) {
+                dispatchCookiesChangedEvent(false, 0, e.message ?: "No se pudieron guardar las cookies.")
+                false
+            }
+        }
+
+        val saveBtn = Button(this).apply {
+            text = "Guardar"
+            setTextColor(Color.parseColor("#0A0B0E"))
+            setBackgroundColor(Color.parseColor("#FF6B4A"))
+            textSize = 13f
+            setPadding(dp(12), dp(6), dp(12), dp(6))
+            setOnClickListener {
+                if (!finishWithCapture(requireAuth = false)) {
+                    text = "Inicia sesión primero"
+                }
+            }
+        }
+
+        val closeBtn = Button(this).apply {
+            text = "Cerrar"
+            setTextColor(Color.parseColor("#D5DAE6"))
+            setBackgroundColor(Color.TRANSPARENT)
+            textSize = 13f
+            setPadding(dp(10), dp(6), dp(8), dp(6))
+            setOnClickListener { dialog.dismiss() }
+        }
+
+        topBar.addView(titleView)
+        topBar.addView(saveBtn)
+        topBar.addView(closeBtn)
+
+        val wv = WebView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                0,
+                1f
+            )
+            setBackgroundColor(Color.parseColor("#0A0B0E"))
+            settings.apply {
+                javaScriptEnabled = true
+                domStorageEnabled = true
+                databaseEnabled = true
+                // User-Agent de Chrome móvil estándar (sin '; wv') para que Google permita iniciar sesión
+                userAgentString =
+                    "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.6778.200 Mobile Safari/537.36"
+            }
+            val cm = CookieManager.getInstance()
+            cm.setAcceptCookie(true)
+            cm.setAcceptThirdPartyCookies(this, true)
+            webViewClient = object : WebViewClient() {
+                override fun onPageFinished(view: WebView?, url: String?) {
+                    super.onPageFinished(view, url)
+                    val u = url.orEmpty()
+                    if (u.contains("youtube.com") && !u.contains("accounts.google.com")) {
+                        finishWithCapture(requireAuth = true)
+                    }
+                }
+            }
+        }
+        loginWebView = wv
+
+        root.addView(topBar)
+        root.addView(wv)
+        dialog.setContentView(root)
+        dialog.setOnDismissListener {
+            try {
+                loginWebView?.stopLoading()
+                loginWebView?.destroy()
+            } catch (_: Exception) {
+            }
+            loginWebView = null
+        }
+        dialog.show()
+        wv.loadUrl("https://accounts.google.com/ServiceLogin?service=youtube&continue=https%3A%2F%2Fm.youtube.com%2F")
     }
 
     private fun dispatchUpdateEvent(status: String, percent: Int, message: String = "") {

@@ -17,7 +17,7 @@ import {
   updateTrackDuration,
 } from "./store.js";
 import { emit } from "./bus.js";
-import { fetchAudioInfo, fetchYouTubeDiscover, getLastAudioMeta, prefetchLocalTrack, searchLocal, streamUrlFor } from "./api.js";
+import { fetchAudioInfo, fetchYouTubeDiscover, getBackendBase, getLastAudioMeta, prefetchLocalTrack, searchLocal, streamUrlFor } from "./api.js";
 import { getRadioRecommendations, warmUpRelated } from "./recommender.js";
 import { getOfflineObjectUrl } from "./offline.js";
 import { SOURCE_LABEL, toast } from "./ui.js";
@@ -1656,6 +1656,45 @@ function handleEnded(deck) {
   next({ auto: true });
 }
 
+let lastBotPromptAtMs = 0;
+
+async function checkYouTubeBotBlock(track) {
+  if (!track || track.source !== "youtube" || !track.id) return false;
+  try {
+    const res = await fetch(
+      `${getBackendBase()}/api/audio-info?source=youtube&id=${encodeURIComponent(track.id)}`,
+      { cache: "no-store" }
+    );
+    if (!res.ok) return false;
+    const data = await res.json().catch(() => null);
+    return Boolean(data?.botBlock);
+  } catch {
+    return false;
+  }
+}
+
+function showYouTubeLoginRequiredToast() {
+  const now = Date.now();
+  if (now - lastBotPromptAtMs < 6000) return;
+  lastBotPromptAtMs = now;
+  const hasNativeLogin = typeof window !== "undefined" && typeof window.SonoraAndroid?.openYouTubeLogin === "function";
+  toast(
+    "YouTube pide iniciar sesión en esta red para reproducir.",
+    "error",
+    9000,
+    {
+      actionLabel: "Iniciar sesión",
+      onAction: () => {
+        if (hasNativeLogin) {
+          window.SonoraAndroid.openYouTubeLogin();
+        } else {
+          emit("sonora:open-cookies-settings");
+        }
+      },
+    }
+  );
+}
+
 function scheduleTrackError() {
   const p = state.player;
   const track = currentTrack();
@@ -1664,14 +1703,20 @@ function scheduleTrackError() {
   errorStreak += 1;
   const maxStreak = Math.min(len, 3);
   if (len <= 1 || errorStreak >= maxStreak) {
-    toast(
-      errorStreak >= 3
-        ? "Varias canciones fallaron seguidas. Revisa tu conexión o las cookies en Ajustes; tu cola se ha conservado."
-        : "No se pudo reproducir esta canción.",
-      "error",
-      5000
-    );
     finishQueue({ error: true });
+    checkYouTubeBotBlock(track).then((isBotBlock) => {
+      if (isBotBlock) {
+        showYouTubeLoginRequiredToast();
+      } else {
+        toast(
+          errorStreak >= 3
+            ? "Varias canciones fallaron seguidas. Revisa tu conexión o inicia sesión en YouTube desde Ajustes."
+            : "No se pudo reproducir esta canción.",
+          "error",
+          5000
+        );
+      }
+    });
     return;
   }
   toast(`No se pudo reproducir «${track.title}». Probando con la siguiente…`, "error", 3000);

@@ -4719,6 +4719,34 @@ dialog::backdrop {
   cursor: pointer;
 }
 
+.toast.has-action {
+  flex-wrap: wrap;
+  gap: 8px 10px;
+}
+
+.toast-action {
+  padding: 6px 12px;
+  border-radius: 999px;
+  border: 0;
+  background: var(--accent);
+  color: #0b0c0f;
+  font: inherit;
+  font-size: 0.78rem;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: transform 0.12s ease, filter 0.12s ease;
+}
+
+.toast-action:hover {
+  filter: brightness(1.08);
+}
+
+.toast-action:active {
+  transform: scale(0.95);
+}
+
 .toast--chat .toast-icon {
   color: var(--accent);
 }
