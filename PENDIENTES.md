@@ -14,6 +14,7 @@
 | P-004 | Decidir el alcance de la [corrección general](docs/propuestas/2026-12-22-correccion-general-sonora.md) | CASO-002, 2026-12-22 | En curso (Fases 1, 2 y 3 aplicadas) |
 | P-005 | Evaluar [velocidad sin pérdida de calidad ni fluidez](docs/propuestas/2026-12-22-velocidad-y-calidad-audio.md) | CASO-003, 2026-12-22 | En curso (PC/Web completo; falta probar en dispositivos) |
 | P-006 | Definir y construir la [Estación Sonora](docs/plans/2026-12-22-estacion-control-sonora.md) (control de acceso, presencia online en vivo, demo seguro de 7 días y baneo) | Auditoría `/auditar-sonora`, 2026-12-22 | Pendiente de decisión |
+| P-007 | Construir la [Zona Video en Sonora](docs/plans/2026-12-23-zona-video-sonora.md) (estilo YouTube sin anuncios ni cuenta, ventana flotante en PC/Android y Ver juntos en Sala Sonora) | Auditoría `/auditar-sonora`, 2026-12-23 | Hecho (2026-12-23 · `v1.0.33` compilada en `.exe` y `.apk`) |
 
 ---
 
@@ -37,6 +38,7 @@ Plan guardado en [docs/plans/2026-12-22-estacion-control-sonora.md](docs/plans/2
 
 ## Hechos
 
+- **P-007 — Hecho (2026-12-23):** **Zona Video completa en `v1.0.33`** (PC/Web, Windows `.exe` y Android `.apk`): buscador en español con fechas de publicación (`youtubei`), Página de Canal, Suscripciones unificadas con campanita por canal, Reproductor Pro hasta 8K con audio maestro y Document PiP, Dock-on-Scroll, Comentarios, Descargas offline, Algoritmo Video v2, respaldo/Takeout unificado Música + Video y arnés automático de video (`scripts/test-video.mjs`, `28/28` pruebas en verde). Compilados `dist/Sonora-Setup-1.0.33.exe` y `dist/Sonora-v1.0.33.apk`. Registrado en [bitacora.md](bitacora.md).
 - **P-003 — Hecho (2026-12-22):** activado el guardia automático `githooks/pre-commit` (`git config core.hooksPath githooks`) para validar enlaces y documentación antes de cada commit. Registrado en [bitacora.md](bitacora.md).
 - **P-001 — Hecho (2026-12-22):** `ERR-001` verificado y cerrado con `server/cookies.txt` local activo (ignorado en `.gitignore`): 3 de 3 canciones públicas resueltas al primer intento en OPUS (`131–133 kbps`), cero reintentos anti-bot y mediana de resolución en `3,87 s`. Registrado en [docs/ERRORES.md](docs/ERRORES.md) y [bitacora.md](bitacora.md).
 - **P-002 — Hecho (2026-12-22):** `README.md` actualizado al funcionamiento real de Sonora (YouTube, Web/PWA, Windows `.exe`, Android `.apk`, EQ 10 bandas, offline y QR; sin menciones viejas a Audius/SoundCloud) y versiones alineadas en `1.0.3` verificadas con `python tools/bump_version.py --check`. Registrado en [bitacora.md](bitacora.md).

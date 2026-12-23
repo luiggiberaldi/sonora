@@ -2,7 +2,7 @@
 
 import { icon } from "./icons.js";
 import { escapeHtml, fmtTime } from "./utils.js";
-import { isAppOffline, isFavorite, isOfflineBusy, isOfflineSaved, state } from "./store.js";
+import { extractArtistsFromTrack, isAppOffline, isFavorite, isOfflineBusy, isOfflineSaved, state } from "./store.js";
 
 function fmtTrackDuration(duration, { empty = "—" } = {}) {
   const sec = Number(duration) || 0;
@@ -136,7 +136,8 @@ function offlineButton(track, extraClass = "") {
 export function trackCard(track, { dismissible = false } = {}) {
   const uid = escapeHtml(track.uid);
   const title = escapeHtml(track.title);
-  const artist = escapeHtml(track.artist);
+  const cleanArtist = extractArtistsFromTrack(track).primaryName || track.artist;
+  const artist = escapeHtml(cleanArtist);
   const dismissBtn = dismissible
     ? `<button class="card-dismiss" type="button" data-action="dismiss-rec" data-uid="${uid}" aria-label="No me interesa ${title}" title="No me interesa">${icon("close")}</button>`
     : "";

@@ -881,3 +881,277 @@ export async function getRadioRecommendations(seed, existingUids = new Set(), { 
   }
   return [];
 }
+
+/**
+ * Construye «Volver a escuchar» diversificado (máximo `maxPerArtist` por artista)
+ * mezclando historial reciente, pistas muy repetidas/completadas y descargas offline
+ * para evitar bloques de 8 portadas idénticas del mismo álbum.
+ */
+export function buildDiverseListenAgain({ limit = 16, maxPerArtist = 2 } = {}) {
+  const dismissed = state.taste.dismissed || {};
+  const raw = [];
+  const seenUid = new Set();
+  const push = (t) => {
+    if (!t?.uid || seenUid.has(t.uid) || dismissed[t.uid]) return;
+    seenUid.add(t.uid);
+    raw.push(t);
+  };
+
+  for (const entry of state.history || []) {
+    if (entry?.track) push(entry.track);
+  }
+
+  // Añadir pistas queridas del perfil con buena retención / replays para enriquecer la rotación
+  const loved = Object.values(state.taste.tracks || {})
+    .filter((e) => e?.track && e.plays >= 2 && e.skips <= e.plays && (e.completionAvg ?? 0.75) >= 0.6)
+    .sort((a, b) => {
+      const sa = (Math.log1p(a.plays) + (a.replays || 0) * 1.5) * expRecency(a.lastAt, 28, 0.35);
+      const sb = (Math.log1p(b.plays) + (b.replays || 0) * 1.5) * expRecency(b.lastAt, 28, 0.35);
+      return sb - sa;
+    })
+    .slice(0, 30);
+  for (const entry of loved) push(entry.track);
+
+  for (const track of offlineTracks()) push(track);
+
+  const picked = [];
+  const overflow = [];
+  const artistCounts = new Map();
+  for (const track of raw) {
+    const { primaryKey } = extractArtistsFromTrack(track);
+    const key = primaryKey || track.uid;
+    const count = artistCounts.get(key) || 0;
+    if (count < maxPerArtist) {
+      picked.push(track);
+      artistCounts.set(key, count + 1);
+      if (picked.length >= limit) break;
+    } else {
+      overflow.push(track);
+    }
+  }
+  for (const track of overflow) {
+    if (picked.length >= limit) break;
+    picked.push(track);
+  }
+  return picked;
+}
+
+/**
+ * Construye hasta `maxClusters` tarjetas de Mixes personalizados reales a partir
+ * del grafo de co-escucha (`coPlays`), tus artistas principales y tu franja horaria.
+ * 100% local (0 ms).
+ */
+export function buildPersonalizedClusters({ maxClusters = 4 } = {}) {
+  const taste = state.taste;
+  const dismissed = taste.dismissed || {};
+  const tracksByArtist = new Map();
+
+  const indexTrack = (track, weight = 1) => {
+    if (!track?.uid || dismissed[track.uid]) return;
+    const { primaryKey } = extractArtistsFromTrack(track);
+    if (!primaryKey || primaryKey === "youtube") return;
+    const list = tracksByArtist.get(primaryKey) || [];
+    if (!list.some((x) => x.track.uid === track.uid)) {
+      list.push({ track, weight });
+      tracksByArtist.set(primaryKey, list);
+    }
+  };
+
+  for (const entry of Object.values(taste.tracks || {})) {
+    if (!entry?.track || entry.skips > entry.plays) continue;
+    const w = (Math.log1p(entry.plays) + (entry.replays || 0)) * (entry.completionAvg ?? 0.75) * expRecency(entry.lastAt, 30, 0.35);
+    indexTrack(entry.track, w);
+  }
+  for (const fav of favoriteTracks()) indexTrack(fav, 3.0);
+  for (const t of state.forYou.pool || []) indexTrack(t, 2.2);
+  for (const t of state.forYou.tracks || []) indexTrack(t, 1.8);
+
+  for (const list of tracksByArtist.values()) {
+    list.sort((a, b) => b.weight - a.weight);
+  }
+
+  const rankedArtists = Object.entries(taste.artists || {})
+    .filter(([k, a]) => a && a.plays > a.skips && (tracksByArtist.get(k)?.length || 0) > 0)
+    .sort((a, b) => {
+      const sa = (Math.log1p(a[1].plays) * 6 + Math.max(0, a[1].affinity || 0) * 0.25) * expRecency(a[1].lastAt, 30, 0.35);
+      const sb = (Math.log1p(b[1].plays) * 6 + Math.max(0, b[1].affinity || 0) * 0.25) * expRecency(b[1].lastAt, 30, 0.35);
+      return sb - sa;
+    });
+
+  if (!rankedArtists.length) return [];
+
+  const coPlays = taste.coPlays || {};
+  const usedAnchors = new Set();
+  const clusters = [];
+
+  for (const [anchorKey, anchorStat] of rankedArtists) {
+    if (clusters.length >= maxClusters - 1) break;
+    if (usedAnchors.has(anchorKey)) continue;
+
+    // Buscar vecinos conectados en coPlays que tengan canciones disponibles
+    const neighbors = Object.entries(coPlays[anchorKey] || {})
+      .filter(([nk]) => nk !== anchorKey && !usedAnchors.has(nk) && (tracksByArtist.get(nk)?.length || 0) > 0)
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 3)
+      .map(([nk]) => nk);
+
+    const groupKeys = [anchorKey, ...neighbors];
+    groupKeys.forEach((k) => usedAnchors.add(k));
+
+    const groupNames = groupKeys
+      .map((k) => taste.artists?.[k]?.name || tracksByArtist.get(k)?.[0]?.track?.artist || k)
+      .map(cleanArtistName)
+      .filter(Boolean);
+
+    // Recopilar hasta 14 pistas del grupo (máx 4 por artista para variedad)
+    const mixTracks = [];
+    const seen = new Set();
+    for (let round = 0; round < 4 && mixTracks.length < 14; round += 1) {
+      for (const gk of groupKeys) {
+        const list = tracksByArtist.get(gk) || [];
+        const item = list[round];
+        if (item && !seen.has(item.track.uid)) {
+          seen.add(item.track.uid);
+          mixTracks.push(item.track);
+          if (mixTracks.length >= 14) break;
+        }
+      }
+    }
+
+    if (mixTracks.length < 2) continue;
+
+    const artworks = [];
+    const seenArt = new Set();
+    for (const t of mixTracks) {
+      if (t.artwork && !seenArt.has(t.artwork)) {
+        seenArt.add(t.artwork);
+        artworks.push(t.artwork);
+        if (artworks.length >= 4) break;
+      }
+    }
+
+    const idx = clusters.length + 1;
+    clusters.push({
+      id: `mix-cluster-${idx}`,
+      eyebrow: idx === 1 ? "Tu mix principal" : "Hecho con tu algoritmo",
+      title: `Tu Mix ${idx}`,
+      subtitle: groupNames.slice(0, 3).join(", ") + (groupNames.length > 3 ? " y más" : ""),
+      artworks,
+      tracks: mixTracks,
+      seedTrack: mixTracks[0],
+    });
+  }
+
+  // Mix extra de descubrimiento / franja horaria si hay material
+  const slot = currentTimeSlot();
+  const slotMap = taste.timeSlots?.[slot] || {};
+  const slotArtists = Object.entries(slotMap)
+    .filter(([k]) => (tracksByArtist.get(k)?.length || 0) > 0)
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 4)
+    .map(([k]) => k);
+
+  if (clusters.length < maxClusters && slotArtists.length >= 2) {
+    const slotTracks = [];
+    const seen = new Set();
+    for (let r = 0; r < 3 && slotTracks.length < 12; r += 1) {
+      for (const ak of slotArtists) {
+        const item = (tracksByArtist.get(ak) || [])[r];
+        if (item && !seen.has(item.track.uid)) {
+          seen.add(item.track.uid);
+          slotTracks.push(item.track);
+        }
+      }
+    }
+    if (slotTracks.length >= 2) {
+      const artworks = [...new Set(slotTracks.map((t) => t.artwork).filter(Boolean))].slice(0, 4);
+      const names = slotArtists.map((k) => cleanArtistName(taste.artists?.[k]?.name || k)).slice(0, 3);
+      clusters.push({
+        id: `mix-slot-${slot}`,
+        eyebrow: `Para ${SLOT_LABEL[slot]}`,
+        title: `Mix de ${SLOT_LABEL[slot]}`,
+        subtitle: names.join(", "),
+        artworks,
+        tracks: slotTracks,
+        seedTrack: slotTracks[0],
+      });
+    }
+  }
+
+  return clusters;
+}
+
+/**
+ * Estantería dinámica «Tu vibra de ahora» / «Porque escuchaste [Artista]»:
+ * reacciona en tiempo real a tu sesión activa (últimos 45 min) o a tus búsquedas recientes.
+ */
+export function buildSessionVibeShelf({ excludeUids = new Set(), limit = 12 } = {}) {
+  const taste = state.taste;
+  const session = state.session;
+  const now = Date.now();
+  const cooled = session?.cooledArtists || {};
+
+  let anchorKey = "";
+  let anchorName = "";
+  let eyebrow = "Tu vibra de ahora";
+
+  // 1. Priorizar el artista más reciente escuchado con buena retención en esta sesión
+  for (const r of session?.recent || []) {
+    if (!r.artistKey || (cooled[r.artistKey] || 0) > now) continue;
+    if (r.retention >= 0.45 && now - r.at <= 45 * 60 * 1000) {
+      anchorKey = r.artistKey;
+      anchorName = extractArtistsFromTrack(r.track).primaryName || taste.artists?.[anchorKey]?.name || "";
+      break;
+    }
+  }
+
+  // 2. Si no hay sesión activa aún, usar la intención de búsqueda más reciente (< 7 días)
+  if (!anchorKey && taste.searchIntents) {
+    const recentSearch = Object.entries(taste.searchIntents)
+      .filter(([k, v]) => v && now - (v.lastAt || 0) <= 7 * DAY_MS && (cooled[k] || 0) <= now)
+      .sort((a, b) => (b[1].lastAt || 0) - (a[1].lastAt || 0))[0];
+    if (recentSearch) {
+      anchorKey = recentSearch[0];
+      anchorName = taste.artists?.[anchorKey]?.name || recentSearch[1].term;
+      eyebrow = "Por tus búsquedas recientes";
+    }
+  }
+
+  if (!anchorKey || !anchorName) return null;
+
+  const neighborKeys = new Set([anchorKey, ...Object.keys(taste.coPlays?.[anchorKey] || {})]);
+  const candidates = [];
+  for (const t of [...(state.forYou.pool || []), ...(state.forYou.tracks || [])]) {
+    if (!t?.uid || excludeUids.has(t.uid)) continue;
+    const { primaryKey } = extractArtistsFromTrack(t);
+    if (primaryKey && neighborKeys.has(primaryKey)) candidates.push(t);
+  }
+  for (const entry of Object.values(taste.tracks || {})) {
+    if (!entry?.track || entry.skips > entry.plays || excludeUids.has(entry.track.uid)) continue;
+    const { primaryKey } = extractArtistsFromTrack(entry.track);
+    if (primaryKey && neighborKeys.has(primaryKey)) candidates.push(entry.track);
+  }
+
+  const tracks = rankAndDiversify(candidates, { excludeUids, limit, maxPerArtist: 2, mode: "radio" });
+  if (tracks.length < 3) return null;
+
+  return {
+    eyebrow,
+    title: `Porque escuchaste ${cleanArtistName(anchorName)}`,
+    tracks,
+  };
+}
+
+/**
+ * Construye pistas personalizadas para «Mixes de canciones» (sin contaminar con tendencias ajenas).
+ */
+export function buildPersonalizedMixShelf({ excludeUids = new Set(), limit = 12 } = {}) {
+  const candidates = [...(state.forYou.pool || [])];
+  for (const entry of Object.values(state.taste.tracks || {})) {
+    if (entry?.track && entry.plays >= 1 && entry.skips <= entry.plays) {
+      candidates.push(entry.track);
+    }
+  }
+  for (const fav of favoriteTracks()) candidates.push(fav);
+  return rankAndDiversify(candidates, { excludeUids, limit, maxPerArtist: 2, mode: "foryou" });
+}

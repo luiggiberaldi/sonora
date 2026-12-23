@@ -910,18 +910,121 @@ def main():
             )[:MAX_ARTISTS]
         )
 
+    # Construir bloque nativo para Zona Video de Sonora (sonora:video:v1:)
+    video_watch_later = []
+    video_custom_playlists = []
+    for pl in video_playlists:
+        pl_videos = [
+            {
+                "id": t["id"],
+                "source": "youtube",
+                "title": t["title"],
+                "channel": t["artist"],
+                "channelId": "",
+                "duration": int(t.get("duration") or 0),
+                "views": 0,
+                "thumbnail": t.get("artwork") or f"https://i.ytimg.com/vi/{t['id']}/hqdefault.jpg",
+                "uploaded": "",
+                "pageUrl": t.get("pageUrl") or f"https://www.youtube.com/watch?v={t['id']}",
+            }
+            for t in (pl.get("tracks") or [])
+            if t.get("id")
+        ]
+        if pl["name"].lower() in ("watch later", "ver más tarde"):
+            video_watch_later.extend(pl_videos[:200])
+        elif pl_videos:
+            video_custom_playlists.append({
+                "id": pl["id"],
+                "name": pl["name"],
+                "createdAt": pl.get("createdAt", now_ms),
+                "videos": pl_videos[:200],
+            })
+
+    video_channels_list = []
+    seen_ch_names: set[str] = set()
+    for s in subs:
+        cname = str(s.get("title") or "").strip()
+        cid = str(s.get("channelId") or "").strip()
+        if not cname or cname.lower() in seen_ch_names:
+            continue
+        seen_ch_names.add(cname.lower())
+        video_channels_list.append({
+            "channel": cname[:120],
+            "channelId": cid[:80],
+            "thumbnail": "",
+            "avatar": "",
+            "followedAt": now_ms,
+            "latestVideoId": "",
+            "hasNew": False,
+            "notify": True,
+        })
+
+    video_history_items = []
+    for h in (video_agg["history"] or [])[:100]:
+        tr = h.get("track") or {}
+        vid = str(tr.get("id") or "").strip()
+        if not vid:
+            continue
+        video_history_items.append({
+            "id": vid,
+            "source": "youtube",
+            "title": str(tr.get("title") or "Video")[:200],
+            "channel": str(tr.get("artist") or "YouTube")[:120],
+            "channelId": "",
+            "duration": int(tr.get("duration") or 0),
+            "views": 0,
+            "thumbnail": tr.get("artwork") or f"https://i.ytimg.com/vi/{vid}/hqdefault.jpg",
+            "uploaded": "",
+            "pageUrl": tr.get("pageUrl") or f"https://www.youtube.com/watch?v={vid}",
+            "progressSec": 0,
+            "watchedAt": int(h.get("at") or now_ms),
+            "watchCount": 1,
+        })
+
+    video_taste_channels: dict[str, float] = {}
+    for _k, a in sorted(
+        video_agg["taste"]["artists"].items(),
+        key=lambda kv: kv[1].get("plays", 0),
+        reverse=True,
+    )[:60]:
+        ch_name = str(a.get("name") or "").strip()
+        if ch_name and ch_name.lower() != "youtube":
+            score = min(60.0, round(float(a.get("plays", 0)) * 2.2 - float(a.get("skips", 0)) * 0.8, 2))
+            if score > 0:
+                video_taste_channels[ch_name] = score
+
+    video_topic_counts: Counter = Counter()
+    for _k, tr in video_agg["taste"]["tracks"].items():
+        for w in re.findall(r"[a-z0-9áéíóúñü]{4,}", str(tr.get("title") or "").lower()):
+            if w not in {"para", "como", "esta", "este", "esto", "todo", "pero", "porque", "cuando", "donde", "video", "oficial", "completo", "parte", "with", "from", "that", "this"}:
+                video_topic_counts[w] += int(tr.get("plays") or 1)
+    video_taste_topics = {w: min(40.0, round(float(c) * 1.2, 2)) for w, c in video_topic_counts.most_common(80)}
+
+    sonora_video_slice = {
+        "channels": video_channels_list[:100],
+        "history": video_history_items[:100],
+        "watchLater": video_watch_later[:200],
+        "playlists": video_custom_playlists[:50],
+        "recentSearches": [s["query"] for s in yt_searches[:12] if s.get("query")],
+        "taste": {
+            "channels": video_taste_channels,
+            "topics": video_taste_topics,
+        },
+    }
+
     offline_list = [{**fav, "savedAt": fav.get("likedAt", now_ms)} for fav in favorites]
     sonora_music_backup = {
         "app": "Sonora",
         "version": 2,
         "exportedAt": now_ms,
-        "source": "google-takeout-ytm+yt-music-v2",
+        "source": "google-takeout-ytm+yt-music+video-v2",
         "taste": m_taste,
         "favorites": favorites,
         "playlists": music_playlists,
         "history": music_agg["history"],
         "recentSearches": [s["query"] for s in ytm_searches[:25]],
         "offlineList": offline_list,
+        "video": sonora_video_slice,
     }
 
     sonora_video_profile = {
@@ -940,7 +1043,7 @@ def main():
         "recentSearches": yt_searches[:100],
     }
 
-    music_out = os.path.join(out_dir, "sonora-algoritmo-musica.json")
+    music_out = os.path.join(out_dir, "sonora-algoritmo-completo.json")
     video_out = os.path.join(out_dir, "sonora-algoritmo-videos.json")
 
     with open(music_out, "w", encoding="utf-8") as f:

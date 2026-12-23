@@ -82,8 +82,10 @@ object YouTubeMusicSearch {
                 }
             }
         }
-        if (suggestCache.size > 250) suggestCache.clear()
-        suggestCache[key] = System.currentTimeMillis() to out
+        if (out.isNotEmpty()) {
+            if (suggestCache.size > 250) suggestCache.clear()
+            suggestCache[key] = System.currentTimeMillis() to out
+        }
         return false to out
     }
 

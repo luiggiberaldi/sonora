@@ -49,6 +49,14 @@ class LocalSonoraServer(
                 uri == "/api/cookies/status" -> handleCookiesStatus()
                 uri == "/api/cookies/upload" && method == Method.POST -> handleCookiesUpload(session)
                 uri == "/api/cookies/clear" && method == Method.POST -> handleCookiesClear()
+                uri == "/api/video/discover" -> handleVideoDiscover(session)
+                uri == "/api/video/search" -> handleVideoSearch(session)
+                uri == "/api/video/related" -> handleVideoRelated(session)
+                uri == "/api/video/channel" -> handleVideoChannel(session)
+                uri == "/api/video/channel-feed" -> handleVideoChannelFeed(session)
+                uri == "/api/video/comments" -> handleVideoComments(session)
+                uri == "/api/video/info" -> handleVideoInfo(session)
+                uri == "/api/video/stream" -> handleVideoStream(session)
                 uri == "/api/stream" -> handleStream(session)
                 uri == "/sw.js" -> newFixedLengthResponse(
                     Response.Status.OK,
@@ -516,6 +524,309 @@ class LocalSonoraServer(
         SonoraExtractor.downloader.clearCookies()
         SonoraExtractor.clearStreamCache()
         return jsonOk(cookiesStatusJson())
+    }
+
+    // --------------------------------------------------------------------- //
+    // Zona Video — /api/video/*
+    // --------------------------------------------------------------------- //
+
+    private fun handleVideoDiscover(session: IHTTPSession): Response {
+        val params = session.parameters
+        val category = params["category"]?.firstOrNull()?.lowercase()?.ifBlank { "all" } ?: "all"
+        val limit = (params["limit"]?.firstOrNull()?.toIntOrNull() ?: 12).coerceIn(4, 30)
+        val page = (params["page"]?.firstOrNull()?.toIntOrNull() ?: 1).coerceIn(1, 5)
+        return try {
+            val (cached, pool) = SonoraExtractor.discoverVideos(category)
+            val start = ((page - 1) * limit).coerceAtMost(pool.size)
+            val end = (start + limit).coerceAtMost(pool.size)
+            val slice = pool.subList(start, end)
+            val catsArr = JSONArray()
+            for ((k, v) in SonoraExtractor.videoCategories) {
+                catsArr.put(JSONObject().put("id", k).put("label", v.first))
+            }
+            jsonOk(JSONObject().apply {
+                put("ok", true)
+                put("category", if (SonoraExtractor.videoCategories.containsKey(category)) category else "all")
+                put("categories", catsArr)
+                put("items", SonoraExtractor.videosToJsonArray(slice))
+                put("page", page)
+                put("hasMore", end < pool.size)
+                put("total", pool.size)
+                put("cached", cached)
+            })
+        } catch (e: Exception) {
+            Log.w(TAG, "Video discover failed ($category)", e)
+            jsonError(Response.Status.INTERNAL_ERROR, "No se pudieron cargar videos: ${e.message}")
+        }
+    }
+
+    private fun handleVideoSearch(session: IHTTPSession): Response {
+        val params = session.parameters
+        val q = params["q"]?.firstOrNull().orEmpty().trim()
+        val duration = params["duration"]?.firstOrNull()?.lowercase()?.ifBlank { "all" } ?: "all"
+        val limit = (params["limit"]?.firstOrNull()?.toIntOrNull() ?: 15).coerceIn(4, 30)
+        val page = (params["page"]?.firstOrNull()?.toIntOrNull() ?: 1).coerceIn(1, 5)
+        if (q.isEmpty()) {
+            return jsonOk(JSONObject().apply {
+                put("ok", true)
+                put("query", "")
+                put("duration", duration)
+                put("items", JSONArray())
+                put("page", page)
+                put("hasMore", false)
+                put("cached", false)
+            })
+        }
+        return try {
+            val (cached, pool) = SonoraExtractor.searchVideos(q, duration)
+            val start = ((page - 1) * limit).coerceAtMost(pool.size)
+            val end = (start + limit).coerceAtMost(pool.size)
+            val slice = pool.subList(start, end)
+            jsonOk(JSONObject().apply {
+                put("ok", true)
+                put("query", q)
+                put("duration", duration)
+                put("items", SonoraExtractor.videosToJsonArray(slice))
+                put("page", page)
+                put("hasMore", end < pool.size)
+                put("total", pool.size)
+                put("cached", cached)
+            })
+        } catch (e: Exception) {
+            Log.w(TAG, "Video search failed ($q)", e)
+            jsonError(Response.Status.INTERNAL_ERROR, "Error al buscar videos: ${e.message}")
+        }
+    }
+
+    private fun handleVideoRelated(session: IHTTPSession): Response {
+        val params = session.parameters
+        val id = params["id"]?.firstOrNull().orEmpty().trim()
+        val limit = (params["limit"]?.firstOrNull()?.toIntOrNull() ?: 12).coerceIn(4, 25)
+        if (id.length < 6) {
+            return jsonError(Response.Status.BAD_REQUEST, "ID de video no válido.")
+        }
+        return try {
+            val (cached, items) = SonoraExtractor.relatedVideos(id, limit)
+            jsonOk(JSONObject().apply {
+                put("ok", true)
+                put("id", id)
+                put("items", SonoraExtractor.videosToJsonArray(items))
+                put("cached", cached)
+            })
+        } catch (e: Exception) {
+            Log.w(TAG, "Video related failed ($id)", e)
+            jsonOk(JSONObject().apply {
+                put("ok", true)
+                put("id", id)
+                put("items", JSONArray())
+                put("cached", false)
+            })
+        }
+    }
+
+    private fun handleVideoChannel(session: IHTTPSession): Response {
+        val params = session.parameters
+        val rawCid = params["channelId"]?.firstOrNull().orEmpty().trim()
+        val cname = params["channel"]?.firstOrNull().orEmpty().trim().take(120)
+        val sort = params["sort"]?.firstOrNull()?.lowercase()?.ifBlank { "recent" } ?: "recent"
+        val limit = (params["limit"]?.firstOrNull()?.toIntOrNull() ?: 18).coerceIn(6, 30)
+        return try {
+            jsonOk(SonoraExtractor.fetchChannelProfile(rawCid, cname, sort, limit))
+        } catch (e: Exception) {
+            Log.w(TAG, "Video channel failed ($rawCid / $cname)", e)
+            jsonError(Response.Status.INTERNAL_ERROR, "No se pudo cargar el canal: ${e.message}")
+        }
+    }
+
+    private fun handleVideoChannelFeed(session: IHTTPSession): Response {
+        val params = session.parameters
+        val rawCid = params["channelId"]?.firstOrNull().orEmpty().trim()
+        val cname = params["channel"]?.firstOrNull().orEmpty().trim().take(120)
+        val limit = (params["limit"]?.firstOrNull()?.toIntOrNull() ?: 12).coerceIn(1, 15)
+        return try {
+            val (cached, cid, resolvedName, items) = SonoraExtractor.fetchChannelFeed(rawCid, cname, limit)
+            jsonOk(JSONObject().apply {
+                put("ok", true)
+                put("channelId", cid)
+                put("channel", resolvedName)
+                put("items", items)
+                put("cached", cached)
+            })
+        } catch (e: Exception) {
+            Log.w(TAG, "Video channel-feed failed ($rawCid / $cname)", e)
+            jsonOk(JSONObject().apply {
+                put("ok", true)
+                put("channelId", rawCid)
+                put("channel", cname)
+                put("items", JSONArray())
+                put("cached", false)
+            })
+        }
+    }
+
+    private fun handleVideoComments(session: IHTTPSession): Response {
+        val params = session.parameters
+        val id = params["id"]?.firstOrNull().orEmpty().trim()
+        val limit = (params["limit"]?.firstOrNull()?.toIntOrNull() ?: 15).coerceIn(5, 40)
+        val page = (params["page"]?.firstOrNull()?.toIntOrNull() ?: 1).coerceIn(1, 5)
+        if (id.length < 6) {
+            return jsonError(Response.Status.BAD_REQUEST, "ID de video no válido.")
+        }
+        return try {
+            val (cached, pool) = SonoraExtractor.videoComments(id)
+            val start = ((page - 1) * limit).coerceAtMost(pool.size)
+            val end = (start + limit).coerceAtMost(pool.size)
+            val arr = JSONArray()
+            for (c in pool.subList(start, end)) arr.put(c)
+            jsonOk(JSONObject().apply {
+                put("ok", true)
+                put("id", id)
+                put("items", arr)
+                put("total", pool.size)
+                put("page", page)
+                put("hasMore", end < pool.size)
+                put("cached", cached)
+            })
+        } catch (e: Exception) {
+            Log.w(TAG, "Video comments failed ($id)", e)
+            jsonOk(JSONObject().apply {
+                put("ok", true)
+                put("id", id)
+                put("items", JSONArray())
+                put("total", 0)
+                put("page", page)
+                put("hasMore", false)
+                put("cached", false)
+            })
+        }
+    }
+
+    private fun handleVideoInfo(session: IHTTPSession): Response {
+        val id = session.parameters["id"]?.firstOrNull().orEmpty().trim()
+        if (id.length < 6) {
+            return jsonError(Response.Status.BAD_REQUEST, "ID de video no válido.")
+        }
+        return try {
+            val info = SonoraExtractor.resolveVideo(id)
+            val qArr = JSONArray()
+            for (s in info.streams) {
+                qArr.put(JSONObject().apply {
+                    put("quality", s.quality)
+                    put("height", s.height)
+                    put("ext", s.ext)
+                    put("mime", s.mime)
+                    put("videoOnly", s.videoOnly)
+                })
+            }
+            jsonOk(JSONObject().apply {
+                put("ok", true)
+                put("id", info.id)
+                put("title", info.title)
+                put("channel", info.channel)
+                put("channelId", info.channelId)
+                put("duration", info.duration)
+                put("views", info.views)
+                put("description", info.description)
+                put("thumbnail", info.thumbnail)
+                put("uploaded", info.uploaded)
+                put("qualities", qArr)
+            })
+        } catch (e: Exception) {
+            Log.w(TAG, "Video info failed ($id)", e)
+            jsonError(Response.Status.INTERNAL_ERROR, "No se pudo cargar el video: ${e.message}")
+        }
+    }
+
+    private fun handleVideoStream(session: IHTTPSession): Response {
+        val params = session.parameters
+        val id = params["id"]?.firstOrNull().orEmpty().trim()
+        val quality = params["quality"]?.firstOrNull()?.lowercase()?.ifBlank { "auto" } ?: "auto"
+        if (id.length < 6) {
+            return jsonError(Response.Status.BAD_REQUEST, "ID de video no válido.")
+        }
+        val rangeHeader = session.headers["range"]
+        val isHead = session.method == Method.HEAD
+        return proxyVideoStream(id, quality, rangeHeader, isHead, retried = false)
+    }
+
+    private fun proxyVideoStream(
+        id: String,
+        quality: String,
+        rangeHeader: String?,
+        isHead: Boolean,
+        retried: Boolean
+    ): Response {
+        val resolved = try {
+            SonoraExtractor.resolveVideo(id, forceRefresh = retried)
+        } catch (e: Exception) {
+            return jsonError(Response.Status.INTERNAL_ERROR, "No se pudo reproducir el video: ${e.message}")
+        }
+        val picked = SonoraExtractor.pickVideoStream(resolved, quality)
+        val cookieHdr = SonoraExtractor.downloader.getCookieHeaderForUrl(picked.url)
+        val reqBuilder = Request.Builder()
+            .url(picked.url)
+            .header("User-Agent", NewPipeDownloader.USER_AGENT)
+            .header("Accept-Encoding", "identity")
+            .apply {
+                if (cookieHdr.isNotEmpty()) header("Cookie", cookieHdr)
+                if (!rangeHeader.isNullOrBlank()) header("Range", rangeHeader)
+            }
+        val req = if (isHead) reqBuilder.head().build() else reqBuilder.get().build()
+        val upstream = try {
+            SonoraExtractor.downloader.streamClient.newCall(req).execute()
+        } catch (e: Exception) {
+            return jsonError(Response.Status.INTERNAL_ERROR, "No se pudo conectar con el video: ${e.message}")
+        }
+
+        if (upstream.code in listOf(401, 403, 404, 410) && !retried) {
+            upstream.close()
+            SonoraExtractor.invalidateVideo(id)
+            return proxyVideoStream(id, quality, rangeHeader, isHead, retried = true)
+        }
+        if (!upstream.isSuccessful && upstream.code != 206) {
+            val code = upstream.code
+            upstream.close()
+            return jsonError(Response.Status.INTERNAL_ERROR, "La fuente de video respondió $code.")
+        }
+
+        val contentType = upstream.header("Content-Type") ?: picked.mime
+        val contentLength = upstream.header("Content-Length")?.toLongOrNull() ?: -1L
+        val contentRange = upstream.header("Content-Range")
+        val status = if (upstream.code == 206) Response.Status.PARTIAL_CONTENT else Response.Status.OK
+
+        if (isHead) {
+            upstream.close()
+            val headResp = newFixedLengthResponse(status, contentType, "")
+            headResp.addHeader("Accept-Ranges", "bytes")
+            headResp.addHeader("Cache-Control", "no-store")
+            headResp.addHeader("X-Sonora-Video-Quality", picked.quality)
+            if (!contentRange.isNullOrBlank()) headResp.addHeader("Content-Range", contentRange)
+            if (contentLength >= 0) headResp.addHeader("Content-Length", contentLength.toString())
+            return withCors(headResp)
+        }
+
+        val bodyStream = upstream.body?.byteStream() ?: run {
+            upstream.close()
+            return jsonError(Response.Status.INTERNAL_ERROR, "Flujo de video vacío.")
+        }
+        val wrapped = object : InputStream() {
+            override fun read(): Int = bodyStream.read()
+            override fun read(b: ByteArray, off: Int, len: Int): Int = bodyStream.read(b, off, len)
+            override fun close() {
+                try { bodyStream.close() } catch (_: Exception) {}
+                try { upstream.close() } catch (_: Exception) {}
+            }
+        }
+        val resp = if (contentLength >= 0) {
+            newFixedLengthResponse(status, contentType, wrapped, contentLength)
+        } else {
+            newChunkedResponse(status, contentType, wrapped)
+        }
+        resp.addHeader("Accept-Ranges", "bytes")
+        resp.addHeader("Cache-Control", "no-store")
+        resp.addHeader("X-Sonora-Video-Quality", picked.quality)
+        if (!contentRange.isNullOrBlank()) resp.addHeader("Content-Range", contentRange)
+        return withCors(resp)
     }
 
     private fun handleStream(session: IHTTPSession): Response {

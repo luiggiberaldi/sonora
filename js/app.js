@@ -66,6 +66,9 @@ import { checkBackend, fetchBackupShare, getBackendBase, prefetchLocalTrack, sea
 import { initUpdater } from "./updater.js";
 import { initSync } from "./sync.js";
 import { emit, on } from "./bus.js";
+import { initVideoZone, showVideoView } from "./video-views.js";
+import { pauseVideoIfPlaying } from "./video-player.js";
+import { videoState } from "./video-store.js";
 
 /* ------------------------------ Resolucion de pistas ---------------------------- */
 
@@ -75,7 +78,10 @@ function resolveTrack(uid) {
   if (current?.uid === uid) return current;
   const pools = [
     state.home.moodTracks,
+    state.home.sessionVibeTracks || [],
+    state.home.mixShelfTracks || [],
     state.forYou.tracks,
+    state.forYou.pool || [],
     state.discover.tracks,
     offlineTracks(),
     state.search.youtube,
@@ -114,9 +120,11 @@ function contextList(context) {
     }
     return list.slice(0, 16);
   }
+  if (context === "sessionvibe") return state.home.sessionVibeTracks || [];
+  if (context === "regional") return state.discover.tracks;
   if (context === "foryou") return state.forYou.tracks;
   if (context === "offline") return offlineTracks();
-  if (context === "discover") return state.discover.tracks;
+  if (context === "discover") return (state.home.mixShelfTracks && state.home.mixShelfTracks.length) ? state.home.mixShelfTracks : state.discover.tracks;
   if (context === "search") return getVisibleSearchResults();
   if (context === "favorites") return favoriteTracks();
   if (context === "history") return state.history.map((entry) => entry.track);
@@ -129,7 +137,7 @@ function contextList(context) {
 
 /* --------------------------------- Acciones UI --------------------------------- */
 
-const MIX_CONTEXTS = new Set(["search", "discover", "foryou", "quickpicks", "listenagain"]);
+const MIX_CONTEXTS = new Set(["search", "discover", "foryou", "quickpicks", "listenagain", "sessionvibe", "regional"]);
 
 function handlePlayClick(el) {
   const uid = el.dataset.uid || "";
@@ -795,6 +803,8 @@ function boot() {
   initOverlays();
   initAudio();
   initViews();
+  initVideoZone();
+  document.getElementById("audio")?.addEventListener("play", () => pauseVideoIfPlaying());
   registerBusHandlers();
 
   document.addEventListener("click", (event) => {
@@ -846,6 +856,13 @@ function boot() {
         topDialog.removeAttribute("open");
       }
       return true;
+    }
+    if (videoState.zone === "video") {
+      if (videoState.view !== "video-home") {
+        showVideoView("video-home");
+        return true;
+      }
+      return false;
     }
     if (state.view === "playlists" && state.playlistsUI?.openId) {
       state.playlistsUI.openId = null;

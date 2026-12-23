@@ -12,6 +12,9 @@ import org.schabi.newpipe.extractor.ServiceList
 import org.schabi.newpipe.extractor.StreamingService
 import org.schabi.newpipe.extractor.localization.ContentCountry
 import org.schabi.newpipe.extractor.localization.Localization
+import org.schabi.newpipe.extractor.channel.ChannelInfo
+import org.schabi.newpipe.extractor.comments.CommentsInfo
+import org.schabi.newpipe.extractor.comments.CommentsInfoItem
 import org.schabi.newpipe.extractor.playlist.PlaylistInfo
 import org.schabi.newpipe.extractor.search.SearchInfo
 import org.schabi.newpipe.extractor.stream.AudioStream
@@ -149,7 +152,7 @@ object SonoraExtractor {
     @Synchronized
     fun ensureInitialized() {
         if (initialized) return
-        NewPipe.init(downloader, Localization.DEFAULT, ContentCountry.DEFAULT)
+        NewPipe.init(downloader, Localization("es"), ContentCountry.DEFAULT)
         initialized = true
     }
 
@@ -885,5 +888,492 @@ object SonoraExtractor {
         val arr = JSONArray()
         for (t in tracks) arr.put(t.toJson())
         return arr
+    }
+
+    // --------------------------------------------------------------------- //
+    // Zona Video — extracción independiente para /api/video/* (NewPipe)
+    // --------------------------------------------------------------------- //
+
+    data class VideoItem(
+        val id: String,
+        val title: String,
+        val channel: String,
+        val channelId: String,
+        val duration: Int,
+        val views: Long,
+        val thumbnail: String,
+        val uploaded: String = ""
+    ) {
+        fun toJson(): JSONObject = JSONObject().apply {
+            put("id", id)
+            put("source", "youtube")
+            put("title", title)
+            put("channel", channel)
+            put("channelId", channelId)
+            put("duration", duration)
+            put("views", views)
+            put("thumbnail", thumbnail)
+            put("uploaded", uploaded)
+            put("pageUrl", "https://www.youtube.com/watch?v=$id")
+        }
+    }
+
+    data class VideoQualityStream(
+        val quality: String,
+        val height: Int,
+        val url: String,
+        val mime: String,
+        val ext: String,
+        val videoOnly: Boolean = false
+    )
+
+    data class ResolvedVideoInfo(
+        val id: String,
+        val title: String,
+        val channel: String,
+        val channelId: String,
+        val duration: Int,
+        val views: Long,
+        val description: String,
+        val thumbnail: String,
+        val uploaded: String,
+        val expiresAtMs: Long,
+        val streams: List<VideoQualityStream>
+    )
+
+    val videoCategories: LinkedHashMap<String, Pair<String, String>> = linkedMapOf(
+        "all" to ("Todo" to "tendencias youtube español podcast tecnologia documental"),
+        "podcasts" to ("Podcasts" to "podcast completo español entrevista"),
+        "tech" to ("Tecnología" to "tecnologia inteligencia artificial review español"),
+        "gaming" to ("Gaming" to "videojuegos gameplay analisis español"),
+        "sports" to ("Deportes" to "deportes futbol resumen mejores jugadas"),
+        "science" to ("Ciencia" to "ciencia espacio universo explicacion español"),
+        "docs" to ("Documentales" to "documental completo español historia naturaleza"),
+        "comedy" to ("Comedia" to "stand up comedia humor español"),
+        "education" to ("Educación" to "documental educativo aprende curso explicacion español")
+    )
+
+    private val videoDiscoverCache = ConcurrentHashMap<String, Pair<Long, List<VideoItem>>>()
+    private val videoSearchCache = ConcurrentHashMap<String, Pair<Long, List<VideoItem>>>()
+    private val videoRelatedCache = ConcurrentHashMap<String, Pair<Long, List<VideoItem>>>()
+    private val videoResolveCache = ConcurrentHashMap<String, ResolvedVideoInfo>()
+    private val videoResolveInflight = ConcurrentHashMap<String, CompletableFuture<ResolvedVideoInfo>>()
+
+    private fun normalizeVideoItem(item: StreamInfoItem): VideoItem? {
+        if (item.streamType == StreamType.LIVE_STREAM || item.streamType == StreamType.AUDIO_LIVE_STREAM) {
+            return null
+        }
+        val url = item.url ?: return null
+        val id = extractYouTubeId(url)
+        if (id.length < 6) return null
+        val duration = if (item.duration > 0) item.duration.toInt() else 0
+        if (duration <= 0) return null
+        val title = (item.name ?: "Video").replace(Regex("\\s+"), " ").trim().ifEmpty { "Video" }
+        val channel = (item.uploaderName ?: "YouTube").trim().ifEmpty { "YouTube" }
+        val channelId = (item.uploaderUrl ?: "").substringAfterLast("/").take(80)
+        val views = if (item.viewCount > 0) item.viewCount else 0L
+        val thumb = bestThumbnail(item).ifEmpty { "https://i.ytimg.com/vi/$id/hqdefault.jpg" }
+        val uploaded = item.textualUploadDate ?: ""
+        return VideoItem(
+            id = id,
+            title = title.take(200),
+            channel = channel.take(120),
+            channelId = channelId,
+            duration = duration,
+            views = views,
+            thumbnail = thumb,
+            uploaded = uploaded
+        )
+    }
+
+    private fun filterVideoDuration(items: List<VideoItem>, durationFilter: String): List<VideoItem> {
+        return when (durationFilter.lowercase()) {
+            "short" -> items.filter { it.duration in 1..239 }
+            "medium" -> items.filter { it.duration in 240..1200 }
+            "long" -> items.filter { it.duration > 1200 }
+            else -> items
+        }
+    }
+
+    private fun fetchVideoSearchPool(query: String, targetCount: Int = 30): List<VideoItem> {
+        ensureInitialized()
+        val service = ServiceList.YouTube
+        val qh = service.searchQHFactory.fromQuery(query)
+        val info = SearchInfo.getInfo(service, qh)
+        val results = mutableListOf<VideoItem>()
+        val seen = HashSet<String>()
+        for (raw in info.relatedItems) {
+            if (raw !is StreamInfoItem) continue
+            val item = normalizeVideoItem(raw) ?: continue
+            if (seen.add(item.id)) {
+                results.add(item)
+                if (results.size >= targetCount) break
+            }
+        }
+        return results
+    }
+
+    fun discoverVideos(category: String): Pair<Boolean, List<VideoItem>> {
+        val cat = if (videoCategories.containsKey(category.lowercase())) category.lowercase() else "all"
+        val now = System.currentTimeMillis()
+        videoDiscoverCache[cat]?.let { (ts, list) ->
+            if (now - ts < DISCOVER_TTL_MS && list.isNotEmpty()) return true to list
+        }
+        val query = videoCategories[cat]?.second ?: videoCategories["all"]!!.second
+        val items = fetchVideoSearchPool(query, 32)
+        if (items.isNotEmpty()) {
+            videoDiscoverCache[cat] = now to items
+        }
+        return false to items
+    }
+
+    fun searchVideos(query: String, durationFilter: String): Pair<Boolean, List<VideoItem>> {
+        val clean = query.trim().replace(Regex("\\s+"), " ").take(140)
+        if (clean.isEmpty()) return false to emptyList()
+        val dur = durationFilter.lowercase().let { if (it in setOf("short", "medium", "long")) it else "all" }
+        val key = "${clean.lowercase()}|$dur"
+        val now = System.currentTimeMillis()
+        videoSearchCache[key]?.let { (ts, list) ->
+            if (now - ts < SEARCH_TTL_MS) return true to list
+        }
+        val pool = filterVideoDuration(fetchVideoSearchPool(clean, 36), dur)
+        videoSearchCache[key] = now to pool
+        return false to pool
+    }
+
+    fun relatedVideos(id: String, limit: Int): Pair<Boolean, List<VideoItem>> {
+        ensureInitialized()
+        val now = System.currentTimeMillis()
+        videoRelatedCache[id]?.let { (ts, list) ->
+            if (now - ts < DISCOVER_TTL_MS && list.isNotEmpty()) return true to list.take(limit)
+        }
+        val watchUrl = "https://www.youtube.com/watch?v=$id"
+        val info = StreamInfo.getInfo(ServiceList.YouTube, watchUrl)
+        val results = mutableListOf<VideoItem>()
+        val seen = HashSet<String>().apply { add(id) }
+        for (raw in info.relatedItems) {
+            if (raw !is StreamInfoItem) continue
+            val item = normalizeVideoItem(raw) ?: continue
+            if (seen.add(item.id)) {
+                results.add(item)
+                if (results.size >= limit.coerceIn(4, 25)) break
+            }
+        }
+        if (results.isNotEmpty()) {
+            videoRelatedCache[id] = now to results
+        }
+        return false to results
+    }
+
+    fun resolveVideo(id: String, forceRefresh: Boolean = false): ResolvedVideoInfo {
+        ensureInitialized()
+        val now = System.currentTimeMillis()
+        if (!forceRefresh) {
+            videoResolveCache[id]?.let { cached ->
+                if (cached.expiresAtMs > now && cached.streams.isNotEmpty()) return cached
+            }
+        } else {
+            videoResolveCache.remove(id)
+        }
+
+        if (!forceRefresh) {
+            videoResolveInflight[id]?.let { existing ->
+                return try {
+                    existing.get()
+                } catch (e: ExecutionException) {
+                    throw (e.cause ?: e)
+                }
+            }
+        }
+
+        val mine = CompletableFuture<ResolvedVideoInfo>()
+        val prev = videoResolveInflight.putIfAbsent(id, mine)
+        if (prev != null && !forceRefresh) {
+            return try {
+                prev.get()
+            } catch (e: ExecutionException) {
+                throw (e.cause ?: e)
+            }
+        }
+
+        try {
+            val watchUrl = "https://www.youtube.com/watch?v=$id"
+            val info = StreamInfo.getInfo(ServiceList.YouTube, watchUrl)
+            if (info.streamType == StreamType.LIVE_STREAM || info.streamType == StreamType.AUDIO_LIVE_STREAM) {
+                throw IllegalStateException("Es una emisión en directo; Sonora reproduce videos grabados.")
+            }
+            // Pre-poblar caché de audio desde la misma consulta NewPipe para evitar doble extracción en 1080p/4K
+            try {
+                for (pref in listOf("opus", "aac")) {
+                    val rankedAudio = rankAudioStreams(info.audioStreams, pref).map { st ->
+                        ResolvedStream(
+                            url = st.content,
+                            mimeType = st.format?.mimeType ?: "audio/mp4",
+                            expiresAtMs = System.currentTimeMillis() + STREAM_TTL_MS,
+                            ext = st.format?.suffix ?: "m4a",
+                            bitrate = if (st.averageBitrate > 0) st.averageBitrate else 128
+                        )
+                    }
+                    if (rankedAudio.isNotEmpty()) {
+                        streamCache["youtube:$id:$pref"] = CachedStreams(System.currentTimeMillis(), rankedAudio)
+                    }
+                }
+            } catch (_: Exception) {
+                // no bloquear resolución de video si falla caché de audio
+            }
+            val bestByBucket = HashMap<Int, Pair<Int, VideoQualityStream>>()
+            fun considerStream(resText: String?, urlStr: String?, suffix: String?, mimeStr: String?, videoOnly: Boolean) {
+                if (urlStr.isNullOrBlank()) return
+                val height = Regex("(\\d+)").find(resText ?: "")?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 360
+                val bucket = when {
+                    height >= 3800 -> 4320
+                    height >= 2000 -> 2160
+                    height >= 1350 -> 1440
+                    height >= 1000 -> 1080
+                    height >= 680 -> 720
+                    height >= 440 -> 480
+                    height >= 320 -> 360
+                    else -> return
+                }
+                val ext = (suffix ?: "mp4").lowercase()
+                val mime = mimeStr ?: if (ext == "webm") "video/webm" else "video/mp4"
+                var score = 0
+                if (!videoOnly) score += 500
+                if (ext == "mp4") score += 180 else if (ext == "webm") score += 110
+                val cand = VideoQualityStream("${bucket}p", height, urlStr, mime, ext, videoOnly)
+                val existing = bestByBucket[bucket]
+                if (existing == null || score > existing.first) {
+                    bestByBucket[bucket] = score to cand
+                }
+            }
+            for (vs in info.videoStreams) {
+                if (vs.isUrl && vs.deliveryMethod == DeliveryMethod.PROGRESSIVE_HTTP) {
+                    considerStream(vs.resolution, vs.content, vs.format?.suffix, vs.format?.mimeType, false)
+                }
+            }
+            for (vs in info.videoOnlyStreams) {
+                if (vs.isUrl && vs.deliveryMethod == DeliveryMethod.PROGRESSIVE_HTTP) {
+                    considerStream(vs.resolution, vs.content, vs.format?.suffix, vs.format?.mimeType, true)
+                }
+            }
+            val streams = bestByBucket.entries.sortedByDescending { it.key }.map { it.value.second }
+            if (streams.isEmpty()) {
+                throw IllegalStateException("No se encontró un flujo de video reproducible.")
+            }
+            val thumb = info.thumbnails.maxByOrNull { it.width * it.height }?.url
+                ?: "https://i.ytimg.com/vi/$id/hqdefault.jpg"
+            val desc = try { info.description?.content ?: "" } catch (_: Exception) { "" }
+            val resolved = ResolvedVideoInfo(
+                id = id,
+                title = (info.name ?: "Video").replace(Regex("\\s+"), " ").trim().take(200),
+                channel = (info.uploaderName ?: "YouTube").trim().take(120),
+                channelId = (info.uploaderUrl ?: "").substringAfterLast("/").take(80),
+                duration = if (info.duration > 0) info.duration.toInt() else 0,
+                views = if (info.viewCount > 0) info.viewCount else 0L,
+                description = desc.take(3000),
+                thumbnail = thumb,
+                uploaded = info.textualUploadDate ?: "",
+                expiresAtMs = System.currentTimeMillis() + STREAM_TTL_MS,
+                streams = streams
+            )
+            videoResolveCache[id] = resolved
+            if (videoResolveCache.size > 80) {
+                videoResolveCache.entries.minByOrNull { it.value.expiresAtMs }?.let { videoResolveCache.remove(it.key) }
+            }
+            mine.complete(resolved)
+            return resolved
+        } catch (t: Throwable) {
+            mine.completeExceptionally(t)
+            throw t
+        } finally {
+            videoResolveInflight.remove(id, mine)
+        }
+    }
+
+    fun pickVideoStream(resolved: ResolvedVideoInfo, quality: String): VideoQualityStream {
+        val q = quality.trim().lowercase()
+        if (q == "recommended" || q == "auto") {
+            for (target in listOf("1080p", "720p", "480p", "360p")) {
+                resolved.streams.firstOrNull { it.quality == target }?.let { return it }
+            }
+            return resolved.streams.first()
+        }
+        if (q == "muxed") {
+            return resolved.streams.firstOrNull { !it.videoOnly } ?: resolved.streams.last()
+        }
+        val cleanQ = if (q.endsWith("p")) q else "${q}p"
+        resolved.streams.firstOrNull { it.quality == cleanQ }?.let { return it }
+        val wantH = Regex("(\\d+)").find(cleanQ)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 720
+        return resolved.streams.minByOrNull { kotlin.math.abs(it.height - wantH) } ?: resolved.streams.first()
+    }
+
+    fun invalidateVideo(id: String) {
+        videoResolveCache.remove(id)
+    }
+
+    fun videosToJsonArray(items: List<VideoItem>): JSONArray {
+        val arr = JSONArray()
+        for (v in items) arr.put(v.toJson())
+        return arr
+    }
+
+    private val videoCommentsCache = ConcurrentHashMap<String, Pair<Long, List<JSONObject>>>()
+
+    fun videoComments(id: String): Pair<Boolean, List<JSONObject>> {
+        ensureInitialized()
+        val now = System.currentTimeMillis()
+        videoCommentsCache[id]?.let { (ts, list) ->
+            if (now - ts < DISCOVER_TTL_MS) return true to list
+        }
+        val watchUrl = "https://www.youtube.com/watch?v=$id"
+        val info = CommentsInfo.getInfo(ServiceList.YouTube, watchUrl)
+        val out = mutableListOf<JSONObject>()
+        for (raw in info.relatedItems) {
+            if (raw !is CommentsInfoItem) continue
+            val text = try { raw.commentText?.content?.trim().orEmpty() } catch (_: Exception) { "" }
+            if (text.isEmpty()) continue
+            out.add(JSONObject().apply {
+                put("id", raw.commentId ?: "")
+                put("author", (raw.uploaderName ?: "Usuario").trim().take(80))
+                put("text", text.take(1200))
+                put("likes", if (raw.likeCount > 0) raw.likeCount else 0)
+                put("timeText", (raw.textualUploadDate ?: "").take(40))
+            })
+            if (out.size >= 45) break
+        }
+        if (out.isNotEmpty()) {
+            videoCommentsCache[id] = now to out
+        }
+        return false to out
+    }
+
+    data class ChannelFeedResult(
+        val cached: Boolean,
+        val channelId: String,
+        val channel: String,
+        val items: JSONArray
+    )
+
+    private val videoChannelFeedCache = ConcurrentHashMap<String, Pair<Long, Pair<String, JSONArray>>>()
+
+    fun fetchChannelFeed(rawCid: String, channelName: String, limit: Int): ChannelFeedResult {
+        var cid = rawCid.trim()
+        if (!cid.startsWith("UC") && channelName.isNotBlank()) {
+            try {
+                val (_, pool) = searchVideos(channelName, "all")
+                val hit = pool.firstOrNull { it.channelId.startsWith("UC") && it.channel.equals(channelName, ignoreCase = true) }
+                    ?: pool.firstOrNull { it.channelId.startsWith("UC") }
+                if (hit != null) cid = hit.channelId
+            } catch (_: Exception) { }
+        }
+        if (!cid.startsWith("UC") || cid.length < 12) {
+            if (channelName.isNotBlank()) {
+                val (_, pool) = searchVideos(channelName, "all")
+                return ChannelFeedResult(false, "", channelName, videosToJsonArray(pool.take(limit)))
+            }
+            return ChannelFeedResult(false, "", channelName, JSONArray())
+        }
+        val now = System.currentTimeMillis()
+        videoChannelFeedCache[cid]?.let { (ts, pair) ->
+            if (now - ts < 10 * 60 * 1000L) {
+                return ChannelFeedResult(true, cid, pair.first, pair.second)
+            }
+        }
+        val req = Request.Builder()
+            .url("https://www.youtube.com/feeds/videos.xml?channel_id=$cid")
+            .header("User-Agent", NewPipeDownloader.USER_AGENT)
+            .get()
+            .build()
+        val xml = downloader.client.newCall(req).execute().use { resp ->
+            if (resp.isSuccessful) resp.body?.string().orEmpty() else ""
+        }
+        val arr = JSONArray()
+        var resolvedName = channelName.ifBlank { "YouTube" }
+        if (xml.isNotEmpty()) {
+            val chMatch = Regex("<title>([^<]+)</title>").find(xml)
+            if (chMatch != null) resolvedName = chMatch.groupValues[1].trim()
+            val entryRegex = Regex("<entry>(.*?)</entry>", setOf(RegexOption.DOT_MATCHES_ALL))
+            for (m in entryRegex.findAll(xml)) {
+                val block = m.groupValues[1]
+                val vid = Regex("<yt:videoId>([^<]+)</yt:videoId>").find(block)?.groupValues?.getOrNull(1)?.trim().orEmpty()
+                if (vid.length < 6) continue
+                val title = Regex("<title>([^<]+)</title>").find(block)?.groupValues?.getOrNull(1)?.trim()
+                    ?.replace("&amp;", "&")?.replace("&quot;", "\"")?.replace("&#39;", "'").orEmpty()
+                val published = Regex("<published>([^<]+)</published>").find(block)?.groupValues?.getOrNull(1)?.trim().orEmpty()
+                val views = Regex("views=\"(\\d+)\"").find(block)?.groupValues?.getOrNull(1)?.toLongOrNull() ?: 0L
+                val thumb = Regex("<media:thumbnail[^>]+url=\"([^\"]+)\"").find(block)?.groupValues?.getOrNull(1)
+                    ?: "https://i.ytimg.com/vi/$vid/hqdefault.jpg"
+                arr.put(JSONObject().apply {
+                    put("id", vid)
+                    put("source", "youtube")
+                    put("title", title.take(200))
+                    put("channel", resolvedName.take(120))
+                    put("channelId", cid.take(80))
+                    put("duration", 0)
+                    put("views", views)
+                    put("thumbnail", thumb)
+                    put("uploaded", published.take(10))
+                    put("publishedAt", published)
+                    put("pageUrl", "https://www.youtube.com/watch?v=$vid")
+                })
+                if (arr.length() >= limit) break
+            }
+        }
+        if (arr.length() > 0) {
+            videoChannelFeedCache[cid] = now to (resolvedName to arr)
+        }
+        return ChannelFeedResult(false, cid, resolvedName, arr)
+    }
+
+    fun fetchChannelProfile(rawCid: String, channelName: String, sort: String, limit: Int): JSONObject {
+        ensureInitialized()
+        var cid = rawCid.trim()
+        if (!cid.startsWith("UC") && channelName.isNotBlank()) {
+            try {
+                val (_, pool) = searchVideos(channelName, "all")
+                val hit = pool.firstOrNull { it.channelId.startsWith("UC") && it.channel.equals(channelName, ignoreCase = true) }
+                    ?: pool.firstOrNull { it.channelId.startsWith("UC") }
+                if (hit != null) cid = hit.channelId
+            } catch (_: Exception) { }
+        }
+        val feed = fetchChannelFeed(cid, channelName, limit)
+        var avatar = ""
+        var banner = ""
+        var subs = 0L
+        var desc = ""
+        var title = feed.channel.ifBlank { channelName.ifBlank { "YouTube" } }
+        if (cid.startsWith("UC") && cid.length >= 12) {
+            try {
+                val chInfo = ChannelInfo.getInfo(ServiceList.YouTube, "https://www.youtube.com/channel/$cid")
+                if (!chInfo.name.isNullOrBlank()) title = chInfo.name.trim().take(120)
+                avatar = chInfo.avatars.maxByOrNull { it.width * it.height }?.url ?: ""
+                banner = chInfo.banners.maxByOrNull { it.width * it.height }?.url ?: ""
+                if (chInfo.subscriberCount > 0) subs = chInfo.subscriberCount
+                desc = (chInfo.description ?: "").trim().take(2000)
+            } catch (_: Exception) { }
+        }
+        val list = mutableListOf<JSONObject>()
+        for (i in 0 until feed.items.length()) {
+            feed.items.optJSONObject(i)?.let { list.add(it) }
+        }
+        if (sort.equals("popular", ignoreCase = true)) {
+            list.sortByDescending { it.optLong("views", 0L) }
+        }
+        val sortedArr = JSONArray()
+        for (obj in list) sortedArr.put(obj)
+        return JSONObject().apply {
+            put("ok", true)
+            put("channelId", cid)
+            put("channel", title)
+            put("avatar", avatar)
+            put("banner", banner)
+            put("subscribers", subs)
+            put("description", desc)
+            put("items", sortedArr)
+            put("total", list.size)
+            put("page", 1)
+            put("hasMore", false)
+            put("cached", feed.cached)
+        }
     }
 }

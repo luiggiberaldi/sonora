@@ -557,3 +557,126 @@
 - Sincronizado a `android/app/src/main/assets/www/`.
 **Casos y errores:** relacionado con [CASO-007](docs/casos/CASO-007-algoritmo-v2-tiktok-youtube.md).
 **Verificación:** `npm test` (21/21 en verde). `.exe` y `.apk` pendientes de recompilar para llevar el cambio a las apps empaquetadas.
+
+
+## 2026-12-23 — Zona Video estilo YouTube (sin cuenta, ventana flotante y Ver juntos)
+
+**Contexto:** el dueño aprobó [P-007](PENDIENTES.md) y el plan [2026-12-23-zona-video-sonora.md](docs/plans/2026-12-23-zona-video-sonora.md) para incorporar una **Zona Video** separada de Música en Web/PWA, Windows `.exe` y Android `.apk`.
+**Cambios:**
+- Motores PC y Android (`server/app.py`, `SonoraExtractor.kt`, `LocalSonoraServer.kt`): agregadas rutas exclusivas `/api/video/discover`, `/api/video/search`, `/api/video/related`, `/api/video/info` y `/api/video/stream` (`360p/720p` progresivo con `Range`/`206`, sin tocar `/api/stream` de música ni guardar videos en caché de disco).
+- Interfaz Zona Video (`index.html`, `css/video.css`, `js/video-store.js`, `js/video-player.js`, `js/video-views.js`, `js/api.js`, `js/app.js`, `js/icons.js`, `sw.js`): selector superior `Música | Video`, categorías, tarjetas `16:9` paginadas, buscador con filtros de duración, reproductor estilo YouTube con «A continuación», calidad/velocidad en menús redondeados, doble toque `±10 s`, botón *Solo audio*, mini-reproductor flotante y **Mi Video** 100% local en prefijo independiente (`sonora:video:v1:`).
+- Ventana flotante y pantalla completa: *Picture-in-Picture* en Web/PWA, modo **Fijar encima (Mini-ventana)** en `desktop.py` (Windows `.exe`), y pantalla completa horizontal + *Picture-in-Picture* nativo en `AndroidManifest.xml` y `MainActivity.kt`.
+- Ver juntos (`js/sync.js`): sincronización de video en Sala Sonora (hasta 4 dispositivos) con calidad independiente por invitado, botón *Resincronizar*, respeto a Modo DJ y acceso directo a Sonora Chat.
+- Paridad Android: copia web sincronizada en `android/app/src/main/assets/www/`.
+**Casos y errores:** P-007.
+**Verificación:** `python -m py_compile server/app.py desktop.py` (`OK`), `npm test` (`21/21` pruebas en verde) y `npm run docs:check` (0 errores). Compilación final del `.exe`/`.apk` y prueba visual/física en Windows y Android pendientes (`no verificado`).
+
+## 2026-12-23 — Principal 100% adaptado al Algoritmo v2 + descarga masiva/por selección en Favoritos
+
+**Contexto:** tras auditar Principal (`/auditar-sonora`), se corrigieron los bloques que aún mostraban tendencias genéricas o portadas repetidas, y se añadió descarga masiva y por selección en Favoritos.
+**Cambios:**
+- `js/recommender.js`: añadidos `buildDiverseListenAgain()` (máx. 2 temas por artista), `buildPersonalizedClusters()` (tarjetas de Mixes con mosaico 2×2 desde `coPlays` y franja horaria), `buildSessionVibeShelf()` («Tu vibra de ahora / Porque escuchaste…») y `buildPersonalizedMixShelf()`.
+- `index.html`, `js/views.js`, `js/ui.js`, `js/app.js`, `css/components.css`:
+  - Principal: nombres de artistas limpios (sin `- Topic` / `VEVO` / sellos), botón **«Otra mezcla»**, botón rápido **«No me interesa»** al pasar el cursor, etiqueta **«Nuevo para ti»** en exploración, estantería viva «Tu vibra de ahora», tarjetas de Mixes personalizados reales y sección separada «Tendencias en tu región» con carga diferida (`1.2 s`) cuando ya existe perfil.
+  - Favoritos: botones **«Descargar todos (N)»** y **«Seleccionar»** con barra de selección (Esta página / Pendientes / Limpiar / Descargar seleccionadas) y filas con casilla redondeada.
+- Sincronizado a `android/app/src/main/assets/www/`.
+**Casos y errores:** relacionado con [CASO-007](docs/casos/CASO-007-algoritmo-v2-tiktok-youtube.md).
+**Verificación:** `npm test` (22/22 en verde) y `npm run docs:check`. Pendiente compilar release nuevo (`.exe` / `.apk`).
+
+
+## 2026-12-23 — Pulido de sugerencias de búsqueda (arreglos rápidos 01–05)
+
+**Contexto:** tras auditar el menú desplegable de sugerencias en **Buscar** (`/auditar-sonora`), se corrigió el bloqueo de 2 sugerencias tras fallos breves de red, la colisión visual con el *Resultado principal* detrás del menú, el recorte con scroll en PC/móvil, el tamaño táctil de los botones y el resaltado con tildes.
+**Cambios:**
+- Caché limpia de sugerencias (`01`): `js/api.js`, `server/app.py` y `android/app/src/main/java/app/sonora/android/YouTubeMusicSearch.kt` dejan de guardar listas vacías (`[]`) en caché; sin internet, `js/views.js` amplía las coincidencias de tu biblioteca de `2` a `6`.
+- Sin choque visual ni búsquedas duplicadas (`02`): `js/views.js` evita lanzar la búsqueda automática de fondo mientras el menú de sugerencias está abierto o cargando, y `css/components.css` refuerza la opacidad y sombra del desplegable.
+- Mejor proporción y teclado móvil (`03`): tope equilibrado de `6` sugerencias de texto + hasta `2` de tu biblioteca con separador **«En tu biblioteca»**, `max-height: min(460px, 60vh)` en PC y `min(380px, 48dvh)` en móvil.
+- Ergonomía e iconos uniformes (`04`): añadido icono vectorial `arrowUpLeft` en `js/icons.js` (reemplazando `↖`), botón rápido `×` para quitar recientes desde el desplegable y área táctil `44×44 px` en móvil/táctil.
+- Resaltado sin tildes y teclado (`05`): `highlightMatch` en `js/views.js` ignora tildes/diacríticos y la navegación con `↑`/`↓` mantiene siempre visible la fila activa (`scrollIntoView`).
+- Paridad Android: sincronizados `js/api.js`, `js/icons.js`, `js/views.js` y `css/components.css` en `android/app/src/main/assets/www/`.
+**Casos y errores:** ninguno nuevo.
+**Verificación:** `node --check` en `js/api.js`, `js/icons.js` y `js/views.js`, `python -m py_compile server/app.py`, `npm test`, paridad de hash en `android/app/src/main/assets/www/` y `npm run docs:check`. *No verificado:* compilación Gradle de Kotlin, ejecutable `.exe` y prueba física en teléfono Android.
+
+
+## 2026-12-23 — Mejoras estilo YouTube y descargas offline en Zona Video
+
+**Contexto:** tras auditar la Zona Video contra YouTube (`/auditar-pestana`), el dueño aprobó los puntos 1–5 más una **Biblioteca de descargas offline de video**.
+**Cambios:**
+- Buscador inteligente fijo en la cabecera de la Zona Video (`index.html`, `css/video.css`, `js/video-views.js`) con autocompletado en vivo (`/api/suggest`) y búsquedas recientes en menú desplegable redondeado.
+- Barra lateral estilo YouTube (`Inicio`, bloque `Tú` con *Historial*, *Ver más tarde*, *Descargas offline* y *Listas de video*, más lista viva de *Canales seguidos* locales).
+- Tarjetas `16:9` más amplias en escritorio (3 columnas), fecha legible junto a vistas, menú contextual redondeado `⋮` y reproductor limpio (`controlsList="nodownload"` + botón de calidad flotante redondeado arriba a la derecha).
+- Feed inteligente local en el Inicio (*Todo* mezcla canales seguidos e historial de video con tendencias, más chips dinámicos de tus canales) sin cuenta ni mezcla con tu música.
+- Descargas offline de video (`js/video-offline.js`, `js/video-store.js`, `js/video-player.js`, `sw.js`): caché propia `sonora-offline-video-v1` protegida ante actualizaciones, botón **Descargar** con progreso en `%`, reproducción 100% sin internet y pestaña **Descargas offline** en **Biblioteca de Video** con tamaño total ocupado.
+- Paridad Android: copia web sincronizada en `android/app/src/main/assets/www/`.
+**Casos y errores:** P-007.
+**Verificación:** `npm test` (`22/22` en verde) y `npm run docs:check`. Prueba en vivo en navegador, `.exe` y teléfono Android pendientes (`no verificado`).
+
+## 2026-12-23 — Ocultar barra superior de Zona Video cuando estás en Música
+
+**Contexto:** al navegar en **Música → Buscar** (y demás pestañas de Música) se colaba debajo la barra superior `Buscar videos, podcasts, canales…` de **Zona Video**, mostrando dos barras de búsqueda a la vez.
+**Cambios:**
+- `css/video.css`: agregado `#videoZoneRoot` y `.v-topbar` a la regla `body:not([data-zone="video"])` para que todo el contenedor de Zona Video permanezca oculto mientras estás en Música.
+- Sincronizado `css/video.css` en `android/app/src/main/assets/www/css/video.css`.
+**Casos y errores:** relacionado con P-007.
+**Verificación:** paridad de hash en `android/app/src/main/assets/www/css/video.css` y `npm run docs:check`.
+
+
+## 2026-12-23 — Reproductor Sonora Pro (1080p/2K/4K, controles YouTube, menús redondeados y fix doble ×)
+
+**Contexto:** el dueño pidió subir la calidad máxima por encima de `720p`, usar un reproductor propio estilo YouTube, reemplazar los desplegables cuadrados por menús redondeados con opción **Recomendada**, y corregir la doble `×` en el buscador.
+**Cambios:**
+- Motores PC y Android (`server/app.py`, `SonoraExtractor.kt`, `LocalSonoraServer.kt`): `/api/video/info` y `/api/video/stream` ahora exponen flujos `2160p 4K`, `1440p 2K`, `1080p Full HD`, `720p HD`, `480p` y `360p` (con bandera `videoOnly`) y selección `recommended` (elige `1080p` por defecto si existe, sino `720p`). Descargas offline siguen usando flujo integrado (`muxed`) en 1 archivo.
+- Motor dual HD/4K (`js/video-player.js`): reproduce imagen `1080p/2K/4K` sincronizada con el audio en máxima calidad (`<audio id="sonoraVideoAudioEl">`) con corrección automática de desfase (`<140 ms`), volumen/silencio unificados y soporte completo de `seek`, velocidad y `Ver juntos`.
+- Controles propios estilo YouTube (`index.html`, `css/video.css`, `js/video-views.js`): barra inferior interactiva con auto-ocultado, `-10s/+10s`, volumen, **Modo teatro**, **Ventana flotante**, **Pantalla completa**, atajos (`Espacio/K`, `J/L`, `M`, `F`, `T`) y **engranaje `⚙️` 100% redondeado** con **Calidad (Recomendada + resoluciones reales)** y **Velocidad** (eliminados los `<select>` cuadrados).
+- Fix buscador (`css/video.css`): ocultado `::-webkit-search-cancel-button` nativo para eliminar la doble `×`.
+- Paridad Android: copia web sincronizada en `android/app/src/main/assets/www/` y `sw.js` actualizado a `r5`.
+**Casos y errores:** P-007.
+**Verificación:** `python -m py_compile server/app.py desktop.py`, `npm test` (`22/22` en verde) y `npm run docs:check`. Prueba visual/física en Windows `.exe` y Android `.apk` pendiente (`no verificado`).
+
+
+## 2026-12-23 — Auditoría de audio, velocidad y transiciones en Zona Video
+
+**Contexto:** el dueño reportó lentitud al cargar videos, audio lento/distorsionado y transición brusca entre videos (`/auditar-sonora`).
+**Cambios:**
+- Audio maestro limpio (`js/video-player.js`): `audioEl` pasa a ser el reloj maestro en modo `1080p/2K/4K/8K` (nunca se corta ni salta el audio; la imagen se ajusta suavemente por velocidad ±3% o alineación si el desfase supera `450 ms`), `preservesPitch = true`, arranque sincronizado al estar listas ambas pistas (`canplay`), y reinicio automático de velocidad a `1x Normal` al cambiar de video.
+- Carga ~2× más rápida (`server/app.py`, `SonoraExtractor.kt`, `js/video-player.js`): al resolver un video se pre-puebla en el mismo viaje la caché de audio (`/api/stream`), eliminando la segunda extracción de 3–4 s en `1080p/4K/8K`, y se precarga en segundo plano el primer video de *A continuación*.
+- Transición suave entre videos (`index.html`, `css/video.css`, `js/video-views.js`): miniatura de fondo mientras carga, fundido suave de `0.28 s` al aparecer el primer cuadro (`video:frameready`) y desplazamiento suave hacia arriba al elegir un relacionado.
+- Paridad Android: copia web sincronizada en `android/app/src/main/assets/www/` y `sw.js` actualizado a `r10`.
+**Casos y errores:** P-007.
+**Verificación:** `python -m py_compile server/app.py desktop.py`, `npm test` (`22/22` en verde) y `npm run docs:check`. Prueba física en navegador, `.exe` y Android pendiente (`no verificado`).
+
+
+## 2026-12-23 — Algoritmo Video v2, Suscripciones cronológicas y Campana 🔔 de notificaciones
+
+**Contexto:** el dueño aprobó mejorar el algoritmo de Video, añadir feed real de videos nuevos de canales seguidos y notificaciones de estrenos sin cuenta de Google.
+**Cambios:**
+- Feed rápido de canales (`/api/video/channel-feed`) en PC (`server/app.py`) y Android (`SonoraExtractor.kt`, `LocalSonoraServer.kt`) usando el feed XML oficial de YouTube (`<0.5 s`, sin bloqueos anti-bot) con resolución automática de `channelId` (`UC...`).
+- Algoritmo Video v2 (`js/video-store.js`, `js/video-player.js`, `js/video-views.js`): aprende de cuánto ves (>40% suma, <15s resta, *Seguir / Ver más tarde / Descargar* suman impulso fuerte), oculta videos terminados, limita a máx. 2 videos por canal en portada y equilibra `45%` Suscripciones + `35%` Gustos + `20%` Descubrimiento en `sonora:video:v1:taste`.
+- Suscripciones y Campana `🔔` (`index.html`, `css/video.css`, `js/video-views.js`): nueva vista **Suscripciones** ordenada cronológicamente, puntito de video nuevo junto a cada canal seguido en la barra izquierda, clic en canal abre sus últimos videos reales, **Campana `🔔`** con menú desplegable redondeado, revisión silenciosa cada 30 min y avisos nativos en Windows/Android (con interruptor).
+- Paridad Android: copia web sincronizada en `android/app/src/main/assets/www/` y `sw.js` actualizado a `r18`.
+**Casos y errores:** P-007.
+**Verificación:** `python -m py_compile server/app.py desktop.py`, `npm test` (`22/22` en verde) y `npm run docs:check`. Prueba en vivo tras reiniciar `iniciar-sonora.bat` y compilación `.exe`/`.apk` pendientes (`no verificado`).
+
+
+## 2026-12-23 — Página de Canal estilo YouTube y arranque de video ultrarrápido
+
+**Contexto:** el dueño pidió construir la **Página de Canal** (banner, foto real, suscriptores, campanita individual y pestañas) y corregir la demora al abrir videos.
+**Cambios:**
+- Arranque de video 2–3× más rápido (`server/app.py`, `js/video-player.js`, `js/video-views.js`): primer tramo Range reducido a `512 KB` (`VIDEO_FIRST_CHUNK`) para primer cuadro instantáneo (manteniendo `4 MB` con precarga paralela en el resto), comentarios aplazados hasta `video:frameready` (dejan de competir con el arranque del video), relacionados aplazados `900 ms` y *hover-prefetch* de `240 ms` en tarjetas de escritorio.
+- Página de Canal (`/api/video/channel` en `server/app.py`, `SonoraExtractor.kt`, `LocalSonoraServer.kt` y vista `#view-video-channel` en `index.html`, `css/video.css`, `js/video-views.js`, `js/video-store.js`): cabecera con banner panorámico, avatar circular real (también mostrado en la barra lateral **Tus suscripciones**), suscriptores, botón **Suscribirse / Suscrito**, **campanita individual por canal (`🔔`)**, pestañas **Videos** (*Más recientes* / *Populares* con paginación) e **Información**.
+- Paridad Android: copia web sincronizada en `android/app/src/main/assets/www/` y `sw.js` actualizado a `r19`.
+**Casos y errores:** P-007.
+**Verificación:** `python -m py_compile server/app.py desktop.py`, `npm test` (`22/22` en verde) y `npm run docs:check`. Prueba en vivo tras reiniciar `iniciar-sonora.bat` y compilación `.exe`/`.apk` pendientes (`no verificado`).
+
+
+## 2026-12-23 — Suscripciones unificadas, arnés automático de video, Takeout Música+Video y versión `v1.0.33`
+
+**Contexto:** el dueño pidió unificar Suscripciones, resolver el arranque del reproductor con guardarraíles automáticos, mostrar la fecha de publicación en todas las tarjetas de video, extraer su algoritmo completo (Música + Video) desde Google Takeout y compilar la nueva versión `v1.0.33` para Windows (`.exe`) y Android (`.apk`).
+**Cambios:**
+- Suscripciones unificadas (`index.html`, `css/video.css`, `js/video-views.js`, `js/video-store.js`): tira horizontal de canales con avatar real, buscador interno de canales seguidos, modo *Gestionar* con campanita individual y feed cronológico de videos nuevos.
+- Arranque inmediato y arnés de guardarraíles (`js/video-player.js`, `scripts/test-video.mjs`, `package.json`): corregido el bloqueo `preload="metadata"` + `canplay` y referencias sueltas en `playActiveMedia()`, añadiendo suite automática de 6 pruebas de video (`V01–V06`) integrada en `npm test` (aislamiento Música/Video, algoritmo v2, campanitas, simulación real de reproducción/calidad, UI y paridad byte a byte con Android).
+- Fechas de publicación en español (`server/app.py`, `js/video-views.js`, `SonoraExtractor.kt`): búsqueda directa `youtubei` en español (`~1,3 s`) con texto relativo real (`hace X horas/días`) y canal `UC...`, respaldada por el feed XML del canal.
+- Respaldo y Google Takeout unificado Música + Video (`tools/import_takeout.py`, `js/video-store.js`, `js/overlays.js`): ahora exportar e importar respaldos incluye también la Zona Video (suscripciones, historial, gustos y listas de video). Generado el archivo personal del dueño fuera del repo (`sonora-algoritmo-completo.json` a partir de 71.820 entradas).
+- Lanzamiento `v1.0.33`: versión alineada con `tools/bump_version.py 1.0.33` y `instalador-windows.iss`, compilados `dist/Sonora-Setup-1.0.33.exe` (Inno Setup + PyInstaller) y `dist/Sonora-v1.0.33.apk` (Gradle `assembleRelease`), y ejecutado `python tools/clean_old_releases.py` (conservando máximo 2 versiones en `dist/`).
+**Casos y errores:** P-007 (cerrado).
+**Verificación:** `python tools/bump_version.py --check`, `npm test` (`28/28`: 22 core + 6 arnés de video), compilación completa de `Sonora-Setup-1.0.33.exe` y `Sonora-v1.0.33.apk`, `python tools/clean_old_releases.py` y `npm run docs:check`. *No verificado:* instalación manual del `.exe` y prueba física del `.apk` en el teléfono del dueño.

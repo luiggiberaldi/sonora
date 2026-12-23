@@ -167,6 +167,29 @@ class _DesktopBridge:
         self._main_win_ref = main_win_ref
         self._login_lock = threading.Lock()
         self._login_win = None
+        self._prev_size: tuple[int, int] | None = None
+
+    def set_always_on_top(self, enabled: bool, compact: bool = False) -> dict:
+        win = self._main_win_ref[0] if self._main_win_ref else None
+        if win is None:
+            return {"ok": False}
+        flag = bool(enabled)
+        try:
+            win.on_top = flag
+            if flag and compact:
+                try:
+                    self._prev_size = (int(win.width), int(win.height))
+                except Exception:
+                    self._prev_size = (1240, 800)
+                win.resize(480, 320)
+            elif not flag and self._prev_size:
+                w, h = self._prev_size
+                self._prev_size = None
+                win.resize(max(900, w), max(640, h))
+            return {"ok": True, "on_top": flag}
+        except Exception as exc:
+            logging.warning("No se pudo cambiar modo siempre encima: %s", exc)
+            return {"ok": False, "error": str(exc)}
 
     def _notify_cookies(self, ok: bool, count: int, message: str = "") -> None:
         win = self._main_win_ref[0] if self._main_win_ref else None
@@ -300,7 +323,7 @@ def main() -> None:
             js_api=bridge,
             width=1240,
             height=800,
-            min_size=(400, 600),
+            min_size=(360, 260),
             background_color="#0a0b0e",
             text_select=False,
         )

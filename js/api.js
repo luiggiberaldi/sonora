@@ -383,11 +383,13 @@ export async function suggestSearch(query, { signal } = {}) {
   const items = Array.isArray(data?.suggestions)
     ? data.suggestions.map((s) => String(s || "").trim()).filter(Boolean).slice(0, 8)
     : [];
-  if (suggestCacheClient.size > 120) {
-    const firstKey = suggestCacheClient.keys().next().value;
-    if (firstKey !== undefined) suggestCacheClient.delete(firstKey);
+  if (items.length > 0) {
+    if (suggestCacheClient.size > 120) {
+      const firstKey = suggestCacheClient.keys().next().value;
+      if (firstKey !== undefined) suggestCacheClient.delete(firstKey);
+    }
+    suggestCacheClient.set(key, { at: Date.now(), items });
   }
-  suggestCacheClient.set(key, { at: Date.now(), items });
   return items;
 }
 
@@ -1176,4 +1178,61 @@ export async function fetchBackupShare(tokenOrUrl) {
     throw new ApiError(data?.detail || "El enlace de respaldo expiró o no es válido.", "http");
   }
   return data.backup;
+}
+
+/* ------------------------------- Zona Video (/api/video/*) ------------------------------- */
+
+export function videoStreamUrlFor(id, quality = "auto") {
+  const cleanId = encodeURIComponent(String(id || "").trim());
+  const q = encodeURIComponent(String(quality || "auto").trim().toLowerCase());
+  return `${getBackendBase()}/api/video/stream?id=${cleanId}&quality=${q}`;
+}
+
+export async function fetchVideoDiscover({ category = "all", limit = 12, page = 1, signal } = {}) {
+  const url = `${getBackendBase()}/api/video/discover?category=${encodeURIComponent(category)}&limit=${limit}&page=${page}`;
+  const data = await getJson(url, { signal });
+  if (!data?.ok) throw new ApiError(data?.detail || "No se pudieron cargar los videos.", "http");
+  return data;
+}
+
+export async function searchVideosApi({ query = "", duration = "all", limit = 15, page = 1, signal } = {}) {
+  const url = `${getBackendBase()}/api/video/search?q=${encodeURIComponent(query)}&duration=${encodeURIComponent(duration)}&limit=${limit}&page=${page}`;
+  const data = await getJson(url, { signal });
+  if (!data?.ok) throw new ApiError(data?.detail || "No se pudieron buscar videos.", "http");
+  return data;
+}
+
+export async function fetchVideoRelated({ id, title = "", channel = "", limit = 12, signal } = {}) {
+  const url = `${getBackendBase()}/api/video/related?id=${encodeURIComponent(id)}&title=${encodeURIComponent(title)}&channel=${encodeURIComponent(channel)}&limit=${limit}`;
+  const data = await getJson(url, { signal });
+  if (!data?.ok) return { ok: true, items: [] };
+  return data;
+}
+
+export async function fetchVideoInfo(id, { signal } = {}) {
+  const url = `${getBackendBase()}/api/video/info?id=${encodeURIComponent(id)}`;
+  const data = await getJson(url, { signal });
+  if (!data?.ok) throw new ApiError(data?.detail || "No se pudo cargar la información del video.", "http");
+  return data;
+}
+
+export async function fetchVideoComments({ id, limit = 15, page = 1, signal } = {}) {
+  const url = `${getBackendBase()}/api/video/comments?id=${encodeURIComponent(id)}&limit=${limit}&page=${page}`;
+  const data = await getJson(url, { signal });
+  if (!data?.ok) return { ok: true, items: [], total: 0, hasMore: false };
+  return data;
+}
+
+export async function fetchVideoChannelFeed({ channelId = "", channel = "", limit = 12, signal } = {}) {
+  const url = `${getBackendBase()}/api/video/channel-feed?channelId=${encodeURIComponent(channelId)}&channel=${encodeURIComponent(channel)}&limit=${limit}`;
+  const data = await getJson(url, { signal });
+  if (!data?.ok) return { ok: true, channelId, channel, items: [] };
+  return data;
+}
+
+export async function fetchVideoChannel({ channelId = "", channel = "", sort = "recent", limit = 18, page = 1, signal } = {}) {
+  const url = `${getBackendBase()}/api/video/channel?channelId=${encodeURIComponent(channelId)}&channel=${encodeURIComponent(channel)}&sort=${encodeURIComponent(sort)}&limit=${limit}&page=${page}`;
+  const data = await getJson(url, { signal });
+  if (!data?.ok) throw new ApiError(data?.detail || "No se pudo cargar el canal.", "http");
+  return data;
 }

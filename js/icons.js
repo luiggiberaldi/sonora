@@ -28,6 +28,7 @@ const PATHS = {
   grip: { body: `<path d="M5 9h14"/><path d="M5 15h14"/>` },
   chevronLeft: { body: `<path d="m15 6-6 6 6 6"/>` },
   chevronRight: { body: `<path d="m9 6 6 6-6 6"/>` },
+  arrowUpLeft: { body: `<path d="M17 17 7 7"/><path d="M7 17V7h10"/>` },
   home: { body: `<path d="m3 10 9-7 9 7v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-9Z"/><path d="M9 21v-7h6v7"/>` },
   compass: { body: `<circle cx="12" cy="12" r="9"/><path d="m15.5 8.5-2 5-5 2 2-5 5-2Z" fill="currentColor" stroke="none"/>` },
   sparkle: { body: `<path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3Z"/><path d="M19 15l.8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8L19 15Z"/>` },
@@ -58,6 +59,10 @@ const PATHS = {
   bell: { body: `<path d="M6 8a6 6 0 1 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/>` },
   bellOff: { body: `<path d="M8.7 3A6 6 0 0 1 18 8a21.3 21.3 0 0 0 .6 5"/><path d="M17 17H3s3-2 3-9a4.67 4.67 0 0 1 .3-1.7"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/><path d="m2 2 20 20"/>` },
   crown: { body: `<path d="m2 18 2-10 5 4 3-7 3 7 5-4 2 10H2Z"/>` },
+  pip: { body: `<rect x="2" y="4" width="20" height="16" rx="2.5"/><rect x="12" y="11" width="8" height="6" rx="1.2" fill="currentColor" stroke="none"/>` },
+  pin: { body: `<path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/>` },
+  headphones: { body: `<path d="M3 18v-6a9 9 0 0 1 18 0v6"/><path d="M21 19a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3zM3 19a2 2 0 0 0 2 2h1a2 2 0 0 0 2-2v-3a2 2 0 0 0-2-2H3z"/>` },
+  tv: { body: `<rect x="2" y="4" width="20" height="14" rx="2.5"/><path d="M8 21h8"/><path d="M12 18v3"/>` },
 };
 
 export function icon(name, className = "") {

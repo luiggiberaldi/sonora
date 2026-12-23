@@ -6,7 +6,9 @@ import android.app.Dialog
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
+import android.app.PictureInPictureParams
 import android.content.Intent
+import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.graphics.Color
 import android.net.Uri
@@ -17,8 +19,10 @@ import android.os.Looper
 import android.provider.DocumentsContract
 import android.provider.Settings
 import android.util.Log
+import android.util.Rational
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
+import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
 import android.webkit.ConsoleMessage
@@ -54,6 +58,8 @@ import java.io.FileOutputStream
 class MainActivity : AppCompatActivity() {
 
     private lateinit var webView: WebView
+    private var customFullscreenView: View? = null
+    private var customFullscreenCallback: WebChromeClient.CustomViewCallback? = null
     private val handler = Handler(Looper.getMainLooper())
     private var loaded = false
     private var pendingWebPermission: PermissionRequest? = null
@@ -157,6 +163,24 @@ class MainActivity : AppCompatActivity() {
         @JavascriptInterface
         fun openYouTubeLogin() {
             handler.post { showYouTubeLoginDialog() }
+        }
+
+        @JavascriptInterface
+        fun enterPictureInPicture(): Boolean {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return false
+            return try {
+                handler.post {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                        val params = PictureInPictureParams.Builder()
+                            .setAspectRatio(Rational(16, 9))
+                            .build()
+                        enterPictureInPictureMode(params)
+                    }
+                }
+                true
+            } catch (_: Exception) {
+                false
+            }
         }
 
         @JavascriptInterface
@@ -531,6 +555,40 @@ class MainActivity : AppCompatActivity() {
                         Log.d("SonoraWeb", "${it.message()} (${it.sourceId()}:${it.lineNumber()})")
                     }
                     return true
+                }
+
+                override fun onShowCustomView(view: View?, callback: WebChromeClient.CustomViewCallback?) {
+                    if (view == null) return
+                    if (customFullscreenView != null) {
+                        callback?.onCustomViewHidden()
+                        return
+                    }
+                    customFullscreenView = view
+                    customFullscreenCallback = callback
+                    val decor = window.decorView as? FrameLayout ?: return
+                    decor.addView(
+                        view,
+                        FrameLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.MATCH_PARENT
+                        )
+                    )
+                    requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                    window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                }
+
+                override fun onHideCustomView() {
+                    val view = customFullscreenView ?: return
+                    val decor = window.decorView as? FrameLayout
+                    decor?.removeView(view)
+                    customFullscreenView = null
+                    try {
+                        customFullscreenCallback?.onCustomViewHidden()
+                    } catch (_: Exception) {
+                    }
+                    customFullscreenCallback = null
+                    requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                    window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                 }
 
                 override fun onShowFileChooser(

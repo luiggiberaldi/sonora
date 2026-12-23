@@ -21,6 +21,7 @@ import {
   saveSettings,
 } from "./store.js";
 import { clearAllOffline, downloadTracksBatch, formatBytes, totalOfflineBytes } from "./offline.js";
+import { exportVideoBackupSlice, importVideoBackupSlice } from "./video-store.js";
 import { navigateTo } from "./views.js";
 import {
   addToQueue,
@@ -2038,7 +2039,7 @@ function handleEqBandInput(index, value) {
 }
 
 function handleExportBackup() {
-  const payload = exportBackupPayload();
+  const payload = { ...exportBackupPayload(), video: exportVideoBackupSlice() };
   const json = JSON.stringify(payload, null, 2);
   const blob = new Blob([json], { type: "application/json" });
   const url = URL.createObjectURL(blob);
@@ -2105,13 +2106,17 @@ export async function applyImportedBackup(raw, { replaceTaste = false } = {}) {
     toast(result.error || "No se pudo importar el respaldo.", "error", 3600);
     return false;
   }
+  const vCounts = raw?.video ? importVideoBackupSlice(raw.video, { replaceTaste }) : null;
   syncSettingsUI();
   const c = result.counts;
   const modeLabel = replaceTaste ? "algoritmo reemplazado" : "algoritmo combinado";
+  const videoPart = vCounts
+    ? ` · Video: ${vCounts.channels} suscripciones, ${vCounts.history} vistos`
+    : "";
   toast(
-    `Respaldo importado (${modeLabel}): ${c.favorites} favoritos, ${c.playlists} listas, ${c.tasteArtists} artistas`,
+    `Respaldo importado (${modeLabel}): ${c.favorites} favoritos, ${c.playlists} listas, ${c.tasteArtists} artistas${videoPart}`,
     "success",
-    4200
+    4800
   );
 
   const missing = result.missingOfflineTracks || [];
@@ -2397,7 +2402,7 @@ async function handleShareQr() {
   stopBackupQrScanner();
   stopActiveP2PShare();
   if (receivePanel) receivePanel.hidden = true;
-  const payload = exportBackupPayload();
+  const payload = { ...exportBackupPayload(), video: exportVideoBackupSlice() };
 
   try {
     // 1. Transferencia directa P2P WebRTC (funciona en cualquier red, sin Firewall)

@@ -403,5 +403,29 @@ check(
   JSON.stringify({ parsedArt, sB, sSkip, sFatigued, sFresh })
 );
 
+// 26: Principal Algoritmo v2 (Volver a escuchar diversificado máx 2/artista + Mixes por co-escucha)
+store.clearHistory();
+for (let i = 1; i <= 6; i += 1) {
+  store.addHistory({ ...mk(`sameart000${i}`, `Track ${i}`), artist: "Sunset Rollercoaster" });
+}
+store.addHistory({ ...mk("otherart001", "Creep"), artist: "Radiohead" });
+store.addHistory({ ...mk("otherart002", "Doma"), artist: "Jósean Log" });
+const diverseRot = recMod.buildDiverseListenAgain({ limit: 8, maxPerArtist: 2 });
+const firstTwoCount = diverseRot.slice(0, 4).filter((t) => t.artist === "Sunset Rollercoaster").length;
+store.recordTasteSignal({ ...mk("cl000000001", "Creep"), artist: "Radiohead" }, { type: "complete", completion: 1 });
+store.recordTasteSignal({ ...mk("cl000000002", "No Surprises"), artist: "Radiohead" }, { type: "complete", completion: 1 });
+store.recordTasteSignal({ ...mk("cl000000003", "Birds"), artist: "Billie Eilish" }, { type: "complete", completion: 1 });
+store.recordCoPlay(
+  { ...mk("cl000000001", "Creep"), artist: "Radiohead" },
+  { ...mk("cl000000003", "Birds"), artist: "Billie Eilish" },
+  3
+);
+const clusters = recMod.buildPersonalizedClusters({ maxClusters: 4 });
+check(
+  "26 Principal Algoritmo v2: rotación diversificada (máx 2/artista) y Mixes por co-escucha",
+  firstTwoCount <= 2 && clusters.length >= 1 && clusters[0].tracks.length >= 2,
+  JSON.stringify({ firstTwoCount, clustersCount: clusters.length })
+);
+
 console.log(`\nResultado: ${passed}/${passed + failed} pruebas en verde.`);
 if (failed > 0) process.exit(1);

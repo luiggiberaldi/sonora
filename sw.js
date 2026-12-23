@@ -1,9 +1,10 @@
 /* Sonora — service worker: cachea el shell de la app para uso offline.
    Las APIs (LRCLIB), el backend local (/api/), el audio y las
    fuentes externas van directos a la red: nunca se cachean. */
-const VERSION = "sonora-v1.0.32-r1";
+const VERSION = "sonora-v1.0.32-r26";
 const OFFLINE_AUDIO_CACHE = "sonora-offline-audio-v1";
 const OFFLINE_ART_CACHE = "sonora-offline-art-v1";
+const OFFLINE_VIDEO_CACHE = "sonora-offline-video-v1";
 const APP_SHELL = [
   "./",
   "./index.html",
@@ -12,12 +13,17 @@ const APP_SHELL = [
   "./css/layout.css",
   "./css/components.css",
   "./css/player.css",
+  "./css/video.css",
   "./js/app.js",
   "./js/config.js",
   "./js/bus.js",
   "./js/utils.js",
   "./js/icons.js",
   "./js/store.js",
+  "./js/video-store.js",
+  "./js/video-offline.js",
+  "./js/video-player.js",
+  "./js/video-views.js",
   "./js/api.js",
   "./js/recommender.js",
   "./js/offline.js",
@@ -53,7 +59,7 @@ self.addEventListener("activate", (event) => {
       .then((keys) =>
         Promise.all(
           keys
-            .filter((key) => key !== VERSION && key !== OFFLINE_AUDIO_CACHE && key !== OFFLINE_ART_CACHE)
+            .filter((key) => key !== VERSION && key !== OFFLINE_AUDIO_CACHE && key !== OFFLINE_ART_CACHE && key !== OFFLINE_VIDEO_CACHE)
             .map((key) => caches.delete(key))
         )
       )

@@ -1,6 +1,6 @@
 {
   "name": "sonora",
-  "version": "1.0.32",
+  "version": "1.0.33",
   "description": "Reproductor de música personal sin anuncios con soporte Web, Android APK y Electron.",
   "main": "electron/main.js",
   "private": true,
@@ -9,7 +9,8 @@
     "url": "https://github.com/luiggiberaldi/sonora.git"
   },
   "scripts": {
-    "test": "node scripts/test-core.mjs",
+    "test": "node scripts/test-core.mjs && node scripts/test-video.mjs",
+    "test:video": "node scripts/test-video.mjs",
     "bump": "python tools/bump_version.py",
     "docs:check": "node scripts/docs-check.mjs",
     "docs:check:staged": "node scripts/docs-check.mjs --staged"

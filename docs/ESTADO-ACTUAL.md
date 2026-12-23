@@ -1,6 +1,6 @@
 # Memoria Viva — Cómo funciona Sonora hoy
 
-**Última actualización:** 2026-12-23 · **Versión actual:** `v1.0.32` · **Manual por pantallas:** [INICIO.md](sistema/INICIO.md) · **Publicaciones:** [RELEASES-Y-ACTUALIZACIONES.md](RELEASES-Y-ACTUALIZACIONES.md)
+**Última actualización:** 2026-12-23 · **Versión actual:** `v1.0.33` · **Manual por pantallas:** [INICIO.md](sistema/INICIO.md) · **Publicaciones:** [RELEASES-Y-ACTUALIZACIONES.md](RELEASES-Y-ACTUALIZACIONES.md)
 
 ## En resumen
 
@@ -21,6 +21,7 @@
 ## 2. Inicio, Ambientes y Recomendador ([INTERFAZ-Y-RECOMENDADOR.md](sistema/modulos/INTERFAZ-Y-RECOMENDADOR.md))
 
 - **5 pantallas principales:** **Principal** (`discover`), **Buscar** (`search`), **Biblioteca** (`library`), **Favoritos** (`favorites`) y **Mis listas** (`playlists`).
+- **Zona Video (estilo YouTube sin anuncios ni cuenta):** selector superior `Música | Video` (se recuerda al recargar), buscador inteligente fijo arriba en español con autocompletado y fechas de publicación (`hace X horas/días`), **Campana `🔔`** de estrenos, barra lateral estilo YouTube (*Inicio*, *Suscripciones* unificadas con buscador/gestión de canales y campanita individual por canal, *Tú*: Historial, Ver más tarde, Descargas offline, Listas de video, y *Tus suscripciones* con avatares reales), **Página de Canal** (banner, avatar, suscriptores, Videos *Más recientes/Populares* e Información), **Reproductor Sonora Pro** hasta **8K / 4K / 2K / 1080p** con audio maestro sincronizado, controles propios estilo YouTube, engranaje `⚙️` redondeado, **Ventana flotante (Document PiP / mini-ventana `on_top` / Android PiP)** con volumen y calidad integrados, **Dock-on-Scroll** automático, **Ver juntos** en Sala Sonora, **Comentarios** paginados, **Descargas offline** (`sonora-offline-video-v1`) y **Algoritmo Video v2** 100% separado de la música (`sonora:video:v1:`).
 - **Buscador nivel YouTube Music:** autocompletado instantáneo en vivo (`/api/suggest` + recientes + biblioteca local), motor directo YouTube Music InnerTube con filtros (*Todo, Canciones, Videos, Álbumes, Playlists*), corrección ortográfica (*"¿Quizás quisiste decir…?"*), vista de álbumes/playlists completos (`/api/collection`), carga progresiva (`continuation`), re-ranking local con `recommender.js` y respaldo automático a `yt-dlp` (PC) / `NewPipe` (Android).
 - **Ambientes en Principal:** 8 chips de estado de ánimo (*Relajación, Actívate, Concentración, Entrenamiento, Fiesta, Romance, Triste, Sueño*) más mixes y canciones recomendadas según tu historial.
 - **Motor de recomendaciones local v2:** `js/recommender.js` aprende en tiempo real con retención continua (% escuchado, repeticiones y saltos rápidos `<5 s`), memoria de sesión de 45 min con re-ranking instantáneo de Radio, grafo de co-escucha (`coPlays`), fatiga por impresiones ignoradas, intención de búsqueda (`searchIntents`) y limpieza automática de sellos discográficos y colaboraciones (`feat.`), todo 100% en tu dispositivo.
@@ -30,7 +31,7 @@
 
 - **Todo en tu dispositivo:** favoritos, playlists, historial (hasta 60 pistas recientes), perfil de gustos y ajustes viven localmente (`localStorage` con prefijo `sonora:v1:`).
 - **Transferencia cifrada E2E sin Firewall ni misma Wi-Fi (`js/transfer.js`):** en **Ajustes → Datos**, compartir por QR genera un código corto de 6 letras + QR que envía tu biblioteca y algoritmo cifrados con AES-GCM-256 mediante el proxy local `/api/transfer/relay/{topic}` hacia `ntfy.sh` (evitando el bloqueo `Origin` de navegador, con respaldo automático a red local `/api/backup` o archivo `.json`).
-- **Importador de Google Takeout v2:** `tools/import_takeout.py` soporta exportaciones en inglés y español de YouTube/YouTube Music, filtra podcasts aparte y genera `sonora-algoritmo-musica.json` completo (favoritos, historial, playlists, retención estimada, grafo `coPlays` e intenciones de búsqueda).
+- **Importador de Google Takeout v2 (Música + Video):** `tools/import_takeout.py` soporta exportaciones en inglés y español de YouTube y YouTube Music, separa música y videos automáticamente y genera un respaldo unificado (`sonora-algoritmo-completo.json`) que importa favoritos, historial, playlists, retención estimada, grafo `coPlays`, intenciones de búsqueda y, en **Zona Video**, tus canales suscritos, historial de videos, gustos (`sonora:video:v1:taste`) y listas de video.
 
 ## 4. Backend local y App de escritorio Windows ([BACKEND-LOCAL.md](sistema/modulos/BACKEND-LOCAL.md))
 

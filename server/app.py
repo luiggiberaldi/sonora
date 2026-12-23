@@ -31,6 +31,7 @@ import sys
 import threading
 import time
 import webbrowser
+import xml.etree.ElementTree as ET
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -65,7 +66,7 @@ CACHE_DIR = DATA_DIR / "cache"
 AUDIO_CACHE_DIR = CACHE_DIR / "audio"
 YTDLP_CACHE_DIR = CACHE_DIR / "ytdlp"
 
-APP_VERSION = "1.0.32"
+APP_VERSION = "1.0.33"
 SOURCES = ("youtube",)
 YT_ID_RE = re.compile(r"^[A-Za-z0-9_-]{6,20}$")
 ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
@@ -2362,11 +2363,12 @@ async def api_suggest(q: str = Query("")) -> dict[str, Any]:
     except Exception as exc:  # noqa: BLE001
         log.debug("Autocompletado fallido para %r: %s", query, exc)
         return {"query": query, "cached": False, "suggestions": []}
-    _suggest_cache[key] = (time.time(), items)
-    if len(_suggest_cache) > SUGGEST_CACHE_MAX:
-        oldest = sorted(_suggest_cache.items(), key=lambda item: item[1][0])[: len(_suggest_cache) - SUGGEST_CACHE_MAX]
-        for k, _ in oldest:
-            _suggest_cache.pop(k, None)
+    if items:
+        _suggest_cache[key] = (time.time(), items)
+        if len(_suggest_cache) > SUGGEST_CACHE_MAX:
+            oldest = sorted(_suggest_cache.items(), key=lambda item: item[1][0])[: len(_suggest_cache) - SUGGEST_CACHE_MAX]
+            for k, _ in oldest:
+                _suggest_cache.pop(k, None)
     return {"query": query, "cached": False, "suggestions": items}
 
 
@@ -2893,6 +2895,1192 @@ async def api_stream(
     prefer: str = Query("opus"),
 ) -> Response:
     return await _handle_stream(source, id, request, prefer=prefer)
+
+
+# --------------------------------------------------------------------------- #
+# Zona Video — API exclusiva /api/video/* (sin tocar audio ni caché en disco)
+# --------------------------------------------------------------------------- #
+
+VIDEO_CATEGORIES: dict[str, tuple[str, str]] = {
+    "all": ("Todo", "tendencias youtube español podcast tecnologia documental"),
+    "podcasts": ("Podcasts", "podcast completo español entrevista"),
+    "tech": ("Tecnología", "tecnologia inteligencia artificial review español"),
+    "gaming": ("Gaming", "videojuegos gameplay analisis español"),
+    "sports": ("Deportes", "deportes futbol resumen mejores jugadas"),
+    "science": ("Ciencia", "ciencia espacio universo explicacion español"),
+    "docs": ("Documentales", "documental completo español historia naturaleza"),
+    "comedy": ("Comedia", "stand up comedia humor español"),
+    "education": ("Educación", "documental educativo aprende curso explicacion español"),
+}
+
+VIDEO_DISCOVER_TTL = 1800.0
+VIDEO_SEARCH_TTL = 600.0
+VIDEO_RELATED_TTL = 1800.0
+VIDEO_RESOLVE_TTL = 2 * 3600.0
+VIDEO_RESOLVE_CACHE_MAX = 100
+
+
+@dataclass
+class VideoQualityStream:
+    quality: str  # ej. "2160p", "1440p", "1080p", "720p", "480p", "360p"
+    height: int
+    url: str
+    mime: str
+    ext: str
+    video_only: bool = False
+    headers: dict[str, str] = field(default_factory=dict)
+
+
+@dataclass
+class ResolvedVideo:
+    id: str
+    title: str
+    channel: str
+    channel_id: str
+    duration: int
+    views: int
+    description: str
+    thumbnail: str
+    uploaded: str
+    created: float
+    expires: float
+    streams: list[VideoQualityStream] = field(default_factory=list)
+
+
+_video_discover_cache: dict[str, tuple[float, list[dict[str, Any]]]] = {}
+_video_search_cache: dict[tuple[str, str], tuple[float, list[dict[str, Any]]]] = {}
+_video_related_cache: dict[str, tuple[float, list[dict[str, Any]]]] = {}
+_video_comments_cache: dict[str, tuple[float, list[dict[str, Any]]]] = {}
+_video_channel_cache: dict[str, tuple[float, dict[str, Any]]] = {}
+_video_channel_page_cache: dict[str, tuple[float, dict[str, Any]]] = {}
+_video_channel_id_map: dict[str, str] = {}
+_video_resolve_cache: dict[str, ResolvedVideo] = {}
+_video_resolve_inflight: dict[str, asyncio.Task[ResolvedVideo]] = {}
+
+
+def _is_fresh_video(entry: Optional[ResolvedVideo], now: Optional[float] = None) -> bool:
+    if entry is None or not entry.streams:
+        return False
+    ts = time.time() if now is None else now
+    return entry.expires > ts
+
+
+def _prune_video_resolve_cache(now: Optional[float] = None) -> None:
+    ts = time.time() if now is None else now
+    expired = [k for k, v in _video_resolve_cache.items() if not _is_fresh_video(v, ts)]
+    for k in expired:
+        _video_resolve_cache.pop(k, None)
+    while len(_video_resolve_cache) > VIDEO_RESOLVE_CACHE_MAX:
+        oldest = next(iter(_video_resolve_cache), None)
+        if oldest is None:
+            break
+        _video_resolve_cache.pop(oldest, None)
+
+
+def _normalize_video_entry(entry: dict[str, Any]) -> Optional[dict[str, Any]]:
+    raw_id = str(entry.get("id") or "").strip()
+    if not raw_id or not YT_ID_RE.match(raw_id):
+        return None
+    if entry.get("is_live") or str(entry.get("live_status") or "") in ("is_live", "is_upcoming"):
+        return None
+    title = re.sub(r"\s+", " ", str(entry.get("title") or "")).strip()
+    if not title or title.lower() in ("[deleted video]", "[private video]"):
+        return None
+    channel = (
+        str(entry.get("channel") or entry.get("uploader") or "YouTube").strip() or "YouTube"
+    )
+    channel_id = str(entry.get("channel_id") or entry.get("uploader_id") or "").strip()
+    try:
+        duration = int(float(entry.get("duration") or 0))
+    except (TypeError, ValueError):
+        duration = 0
+    if duration <= 0:
+        return None
+    try:
+        views = int(entry.get("view_count") or 0)
+    except (TypeError, ValueError):
+        views = 0
+    thumb = f"https://i.ytimg.com/vi/{raw_id}/hqdefault.jpg"
+    for t in reversed(entry.get("thumbnails") or []):
+        if isinstance(t, dict) and t.get("url"):
+            cand = str(t["url"]).strip()
+            if cand.startswith("http"):
+                thumb = cand
+                break
+    uploaded = str(entry.get("upload_date") or "").strip()
+    if len(uploaded) == 8 and uploaded.isdigit():
+        uploaded = f"{uploaded[:4]}-{uploaded[4:6]}-{uploaded[6:8]}"
+    published_at = ""
+    raw_ts = entry.get("timestamp") or entry.get("release_timestamp")
+    if raw_ts:
+        try:
+            ts_val = int(float(raw_ts))
+            if ts_val > 0:
+                published_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(ts_val))
+                if not uploaded:
+                    uploaded = published_at[:10]
+        except (TypeError, ValueError):
+            pass
+    return {
+        "id": raw_id,
+        "source": "youtube",
+        "title": title[:200],
+        "channel": channel[:120],
+        "channelId": channel_id[:80],
+        "duration": duration,
+        "views": max(0, views),
+        "thumbnail": thumb,
+        "uploaded": uploaded,
+        "publishedAt": published_at,
+        "pageUrl": f"https://www.youtube.com/watch?v={raw_id}",
+    }
+
+
+def _filter_video_duration(items: list[dict[str, Any]], duration_filter: str) -> list[dict[str, Any]]:
+    f = (duration_filter or "all").strip().lower()
+    if f == "short":
+        return [it for it in items if 0 < int(it.get("duration") or 0) < 240]
+    if f == "medium":
+        return [it for it in items if 240 <= int(it.get("duration") or 0) <= 1200]
+    if f == "long":
+        return [it for it in items if int(it.get("duration") or 0) > 1200]
+    return items
+
+
+def _youtubei_video_search_sync(query: str, count: int = 36) -> list[dict[str, Any]]:
+    """Consulta directa rápida a youtubei/v1/search en español: devuelve fechas (publishedTimeText),
+    vistas, duración y channelId UC... en <0.5 s sin abrir cada video."""
+    payload = {
+        "context": {
+            "client": {
+                "clientName": "WEB",
+                "clientVersion": "2.20250214.01.00",
+                "hl": "es",
+                "gl": "ES",
+            }
+        },
+        "query": query,
+    }
+    headers = {
+        "User-Agent": DEFAULT_UA,
+        "Accept-Language": "es-419,es;q=0.9",
+        "Content-Type": "application/json",
+        "Origin": "https://www.youtube.com",
+        "Referer": "https://www.youtube.com/",
+    }
+    with httpx.Client(timeout=8.0, follow_redirects=True) as client:
+        resp = client.post(
+            "https://www.youtube.com/youtubei/v1/search?prettyPrint=false",
+            json=payload,
+            headers=headers,
+        )
+    if resp.status_code != 200:
+        return []
+    data = resp.json()
+
+    out: list[dict[str, Any]] = []
+    seen: set[str] = set()
+
+    def _runs_text(obj: Any) -> str:
+        if not isinstance(obj, dict):
+            return ""
+        if obj.get("simpleText"):
+            return str(obj["simpleText"]).strip()
+        runs = obj.get("runs")
+        if isinstance(runs, list):
+            return "".join(str(r.get("text") or "") for r in runs if isinstance(r, dict)).strip()
+        return ""
+
+    def _walk(node: Any) -> None:
+        if len(out) >= count:
+            return
+        if isinstance(node, list):
+            for el in node:
+                _walk(el)
+            return
+        if not isinstance(node, dict):
+            return
+        vr = node.get("videoRenderer")
+        if isinstance(vr, dict):
+            vid = str(vr.get("videoId") or "").strip()
+            if vid and YT_ID_RE.match(vid) and vid not in seen:
+                len_txt = _runs_text(vr.get("lengthText"))
+                dur = _parse_ytm_duration(len_txt)
+                # Descarta directos (sin duración)
+                if dur > 0:
+                    title = re.sub(r"\s+", " ", _runs_text(vr.get("title"))).strip()
+                    if title:
+                        ch_runs = (vr.get("ownerText") or vr.get("longBylineText") or {}).get("runs") or []
+                        channel = _runs_text(vr.get("ownerText") or vr.get("longBylineText")) or "YouTube"
+                        channel_id = ""
+                        for r in ch_runs:
+                            if isinstance(r, dict):
+                                bid = r.get("navigationEndpoint", {}).get("browseEndpoint", {}).get("browseId")
+                                if bid:
+                                    channel_id = str(bid).strip()
+                                    break
+                        views_txt = _runs_text(vr.get("viewCountText"))
+                        views = _parse_ytm_plays(views_txt)
+                        if views == 0:
+                            digits = re.sub(r"[^0-9]", "", views_txt)
+                            if digits:
+                                with contextlib.suppress(ValueError):
+                                    views = int(digits)
+                        pub_txt = _runs_text(vr.get("publishedTimeText"))
+                        thumbs = (vr.get("thumbnail") or {}).get("thumbnails") or []
+                        thumb = f"https://i.ytimg.com/vi/{vid}/hqdefault.jpg"
+                        for t in reversed(thumbs):
+                            if isinstance(t, dict) and str(t.get("url") or "").startswith("http"):
+                                thumb = str(t["url"]).strip()
+                                break
+                        seen.add(vid)
+                        out.append({
+                            "id": vid,
+                            "source": "youtube",
+                            "title": title[:200],
+                            "channel": channel[:120],
+                            "channelId": channel_id[:80],
+                            "duration": dur,
+                            "views": max(0, views),
+                            "thumbnail": thumb,
+                            "uploaded": pub_txt[:60],
+                            "publishedAt": "",
+                            "pageUrl": f"https://www.youtube.com/watch?v={vid}",
+                        })
+            return
+        for val in node.values():
+            if isinstance(val, (dict, list)):
+                _walk(val)
+
+    _walk(data)
+    return out
+
+
+def _fetch_video_list_sync(query: str, count: int = 36) -> list[dict[str, Any]]:
+    fetch_count = max(12, min(count, 48))
+    # 1) Intento ultrarrápido vía youtubei/v1/search en español (incluye "hace X días" y channelId real)
+    try:
+        fast_items = _youtubei_video_search_sync(query, fetch_count)
+        if len(fast_items) >= 4:
+            return fast_items
+    except Exception as exc:  # noqa: BLE001
+        log.debug("youtubei search fallback a yt-dlp: %s", exc)
+
+    # 2) Respaldo seguro con yt-dlp
+    opts = _ydl_opts(
+        skip_download=True,
+        extract_flat=True,
+        playlistend=fetch_count,
+        extractor_args={"youtube": {"lang": ["es"]}},
+        http_headers={"Accept-Language": "es-419,es;q=0.9"},
+    )
+    with yt_dlp.YoutubeDL(opts) as ydl:
+        data = ydl.extract_info(f"ytsearch{fetch_count}:{query}", download=False)
+    entries = data.get("entries") if isinstance(data, dict) else None
+    out: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for entry in entries or []:
+        if not isinstance(entry, dict):
+            continue
+        item = _normalize_video_entry(entry)
+        if not item or item["id"] in seen:
+            continue
+        seen.add(item["id"])
+        out.append(item)
+    return out
+
+
+def _resolve_video_sync(ident: str) -> ResolvedVideo:
+    opts = _ydl_opts(
+        skip_download=True,
+        noplaylist=True,
+        extractor_args={"youtube": {"lang": ["es"]}},
+        http_headers={"Accept-Language": "es-419,es;q=0.9"},
+    )
+    with yt_dlp.YoutubeDL(opts) as ydl:
+        info = ydl.extract_info(_watch_url("youtube", ident), download=False)
+    if not isinstance(info, dict):
+        raise ResolveError("yt-dlp no devolvió información del video.")
+    if info.get("is_live") or str(info.get("live_status") or "") in ("is_live", "is_upcoming"):
+        raise ResolveError("Es una emisión en directo; Sonora reproduce videos grabados.")
+
+    now = time.time()
+    # Aprovecha la misma consulta de yt-dlp para poblar la caché de audio (/api/stream)
+    # y evitar una segunda extracción de 3–4 s al reproducir en 1080p/2K/4K.
+    for pref_fmt in ("opus", "aac"):
+        audio_cand = _pick_progressive_format(info, now, prefer=pref_fmt)
+        if audio_cand is not None:
+            _touch_resolve_cache(("youtube", ident, pref_fmt), audio_cand)
+    best_by_bucket: dict[int, tuple[float, VideoQualityStream]] = {}
+    min_exp = now + VIDEO_RESOLVE_TTL
+
+    for fmt in info.get("formats") or []:
+        if not isinstance(fmt, dict):
+            continue
+        url = str(fmt.get("url") or "")
+        if not url or not str(fmt.get("protocol") or "").startswith("http"):
+            continue
+        vcodec = str(fmt.get("vcodec") or "none").lower()
+        acodec = str(fmt.get("acodec") or "none").lower()
+        if vcodec == "none":
+            continue
+        is_video_only = acodec == "none"
+        try:
+            height = int(fmt.get("height") or 0)
+        except (TypeError, ValueError):
+            height = 0
+        if height < 240:
+            continue
+        ext = str(fmt.get("ext") or "mp4").lower()
+        # Evitar AV1 si no es necesario; preferir H.264 (avc1) o VP9 por compatibilidad universal en Web/Windows/Android
+        is_av1 = "av01" in vcodec
+        mime = "video/mp4" if ext == "mp4" else ("video/webm" if ext == "webm" else f"video/{ext}")
+        raw_headers = fmt.get("http_headers") or info.get("http_headers") or {}
+        clean_headers = {str(k): str(v) for k, v in raw_headers.items() if isinstance(v, (str, int, float))}
+        try:
+            tbr = float(fmt.get("tbr") or fmt.get("vbr") or 0)
+        except (TypeError, ValueError):
+            tbr = 0.0
+        try:
+            fps = float(fmt.get("fps") or 30)
+        except (TypeError, ValueError):
+            fps = 30.0
+
+        if height >= 3800:
+            bucket = 4320
+        elif height >= 2000:
+            bucket = 2160
+        elif height >= 1350:
+            bucket = 1440
+        elif height >= 1000:
+            bucket = 1080
+        elif height >= 680:
+            bucket = 720
+        elif height >= 440:
+            bucket = 480
+        elif height >= 320:
+            bucket = 360
+        else:
+            continue
+
+        # En 360p y 720p preferir muxed (con audio integrado) si existe; en 480p/1080p/1440p/2160p usar video_only
+        score = tbr * 0.1 + (fps * 0.5)
+        if not is_video_only:
+            score += 500.0
+        if "avc1" in vcodec or ext == "mp4":
+            score += 180.0
+        elif "vp9" in vcodec or ext == "webm":
+            score += 110.0
+        if is_av1:
+            score -= 220.0
+
+        cand = VideoQualityStream(
+            quality=f"{bucket}p",
+            height=height,
+            url=url,
+            mime=mime,
+            ext=ext,
+            video_only=is_video_only,
+            headers=clean_headers,
+        )
+        prev = best_by_bucket.get(bucket)
+        if prev is None or score > prev[0]:
+            best_by_bucket[bucket] = (score, cand)
+            url_exp = _url_expiry(url)
+            if url_exp > 0:
+                min_exp = min(min_exp, max(now + 60.0, url_exp - 300.0))
+
+    streams = [pair[1] for _, pair in sorted(best_by_bucket.items(), key=lambda kv: kv[0], reverse=True)]
+    if not streams:
+        raise ResolveError("No se encontró un formato de video reproducible para este video.")
+
+    title = re.sub(r"\s+", " ", str(info.get("title") or "Video")).strip() or "Video"
+    channel = str(info.get("channel") or info.get("uploader") or "YouTube").strip() or "YouTube"
+    channel_id = str(info.get("channel_id") or info.get("uploader_id") or "").strip()
+    try:
+        duration = int(float(info.get("duration") or 0))
+    except (TypeError, ValueError):
+        duration = 0
+    try:
+        views = int(info.get("view_count") or 0)
+    except (TypeError, ValueError):
+        views = 0
+    description = str(info.get("description") or "").strip()[:3000]
+    thumbnail = str(info.get("thumbnail") or f"https://i.ytimg.com/vi/{ident}/hqdefault.jpg").strip()
+    uploaded = str(info.get("upload_date") or "").strip()
+    if len(uploaded) == 8 and uploaded.isdigit():
+        uploaded = f"{uploaded[:4]}-{uploaded[4:6]}-{uploaded[6:8]}"
+
+    return ResolvedVideo(
+        id=ident,
+        title=title[:200],
+        channel=channel[:120],
+        channel_id=channel_id[:80],
+        duration=max(0, duration),
+        views=max(0, views),
+        description=description,
+        thumbnail=thumbnail,
+        uploaded=uploaded,
+        created=now,
+        expires=min_exp,
+        streams=streams,
+    )
+
+
+async def _get_resolved_video(ident: str, *, force_refresh: bool = False) -> ResolvedVideo:
+    now = time.time()
+    if not force_refresh:
+        cached = _video_resolve_cache.get(ident)
+        if _is_fresh_video(cached, now):
+            return cached  # type: ignore[return-value]
+        if cached is not None:
+            _video_resolve_cache.pop(ident, None)
+    else:
+        _video_resolve_cache.pop(ident, None)
+
+    existing = None if force_refresh else _video_resolve_inflight.get(ident)
+    if existing is not None and not existing.done():
+        return await asyncio.shield(existing)
+
+    async def _run() -> ResolvedVideo:
+        fresh = await asyncio.to_thread(_resolve_video_sync, ident)
+        _video_resolve_cache[ident] = fresh
+        _prune_video_resolve_cache()
+        return fresh
+
+    task = asyncio.create_task(_run())
+    _video_resolve_inflight[ident] = task
+
+    def _cleanup(done_task: asyncio.Task[ResolvedVideo]) -> None:
+        if _video_resolve_inflight.get(ident) is done_task:
+            _video_resolve_inflight.pop(ident, None)
+        with contextlib.suppress(BaseException):
+            done_task.exception()
+
+    task.add_done_callback(_cleanup)
+    return await asyncio.shield(task)
+
+
+def _pick_video_stream(resolved: ResolvedVideo, quality: str) -> VideoQualityStream:
+    q = (quality or "recommended").strip().lower()
+    if q in ("recommended", "auto"):
+        # Recomendada: 1080p si existe (equilibrio ideal Full HD), sino 720p, sino la mejor disponible
+        for target in ("1080p", "720p", "480p", "360p"):
+            for s in resolved.streams:
+                if s.quality == target:
+                    return s
+        return resolved.streams[0]
+    if q == "muxed":
+        for s in resolved.streams:
+            if not s.video_only:
+                return s
+        return resolved.streams[-1]
+    clean_q = q if q.endswith("p") else f"{q}p"
+    for s in resolved.streams:
+        if s.quality == clean_q:
+            return s
+    # Respaldo más cercano por altura
+    try:
+        want_h = int(re.sub(r"[^0-9]", "", clean_q) or "720")
+    except ValueError:
+        want_h = 720
+    return min(resolved.streams, key=lambda s: abs(s.height - want_h))
+
+
+VIDEO_FIRST_CHUNK = 512 * 1024  # 512 KB en el primer tramo para primer cuadro ultrarrápido
+VIDEO_RANGE_CHUNK = 4 * 1024 * 1024  # 4 MB en tramos siguientes: máxima velocidad sin throttle
+
+
+async def _proxy_video_chunked(
+    ident: str,
+    quality: str,
+    stream: VideoQualityStream,
+    request: Request,
+    *,
+    start: int = 0,
+    end_limit: Optional[int] = None,
+    as_partial: bool = False,
+    retried: bool = False,
+) -> Response:
+    base_headers: dict[str, str] = {k: v for k, v in (stream.headers or {}).items() if isinstance(v, str) and v}
+    base_headers.setdefault("User-Agent", DEFAULT_UA)
+    base_headers["Accept-Encoding"] = "identity"
+
+    client = _get_http_client()
+    first_chunk_size = VIDEO_FIRST_CHUNK if start == 0 else VIDEO_RANGE_CHUNK
+    first_end = start + first_chunk_size - 1
+    if end_limit is not None:
+        first_end = min(first_end, end_limit)
+    first_headers = {**base_headers, "Range": f"bytes={start}-{first_end}"}
+
+    try:
+        req = client.build_request("GET", stream.url, headers=first_headers)
+        first_resp = await client.send(req, stream=True)
+    except httpx.HTTPError as exc:
+        raise HTTPException(
+            status_code=502,
+            detail=f"No se pudo conectar con la fuente de video ({exc.__class__.__name__}).",
+        ) from exc
+
+    if first_resp.status_code in (401, 403, 404, 410) and not retried:
+        await first_resp.aclose()
+        with contextlib.suppress(Exception):
+            _video_resolve_cache.pop(ident, None)
+            fresh = await _get_resolved_video(ident, force_refresh=True)
+            picked = _pick_video_stream(fresh, quality)
+            return await _proxy_video_chunked(
+                ident, quality, picked, request, start=start, end_limit=end_limit, as_partial=as_partial, retried=True
+            )
+        raise HTTPException(status_code=502, detail=f"La fuente de video respondió {first_resp.status_code}.")
+
+    if first_resp.status_code >= 400:
+        await first_resp.aclose()
+        raise HTTPException(status_code=502, detail=f"La fuente de video respondió {first_resp.status_code}.")
+
+    media_type = first_resp.headers.get("content-type") or stream.mime
+    cr = first_resp.headers.get("content-range") or ""
+    cr_match = re.match(r"^bytes\s+(\d+)-(\d+)/(\d+)$", cr)
+
+    if first_resp.status_code != 206 or not cr_match:
+        out_headers = {**_range_headers(), "X-Sonora-Video-Quality": stream.quality}
+        for name in ("content-range", "content-length"):
+            val = first_resp.headers.get(name)
+            if val:
+                out_headers[name] = val
+
+        async def single_body():
+            try:
+                async for chunk in first_resp.aiter_raw():
+                    yield chunk
+            finally:
+                with contextlib.suppress(Exception):
+                    await first_resp.aclose()
+
+        return StreamingResponse(single_body(), status_code=first_resp.status_code, media_type=media_type, headers=out_headers)
+
+    got_end = int(cr_match.group(2))
+    total_size = int(cr_match.group(3))
+    target_end = min(end_limit, total_size - 1) if end_limit is not None else (total_size - 1)
+    remaining_len = max(0, target_end - start + 1)
+    out_headers = {
+        **_range_headers(),
+        "X-Sonora-Video-Quality": stream.quality,
+        "Content-Length": str(remaining_len),
+    }
+    status_code = 200
+    if as_partial:
+        status_code = 206
+        out_headers["Content-Range"] = f"bytes {start}-{target_end}/{total_size}"
+
+    if request.method == "HEAD":
+        await first_resp.aclose()
+        return Response(status_code=status_code, media_type=media_type, headers=out_headers)
+
+    async def chunked_body():
+        pos = got_end + 1
+
+        async def _open_chunk(c_start: int, c_end: int):
+            hdrs = {**base_headers, "Range": f"bytes={c_start}-{c_end}"}
+            r = client.build_request("GET", stream.url, headers=hdrs)
+            return await client.send(r, stream=True)
+
+        next_task = None
+        if pos <= target_end:
+            c_end = min(pos + VIDEO_RANGE_CHUNK - 1, target_end)
+            next_task = asyncio.create_task(_open_chunk(pos, c_end))
+            pos = c_end + 1
+
+        try:
+            async for data in first_resp.aiter_raw():
+                yield data
+        finally:
+            with contextlib.suppress(Exception):
+                await first_resp.aclose()
+
+        while next_task is not None:
+            cur_task = next_task
+            next_task = None
+            if pos <= target_end:
+                c_end = min(pos + VIDEO_RANGE_CHUNK - 1, target_end)
+                next_task = asyncio.create_task(_open_chunk(pos, c_end))
+                pos = c_end + 1
+            next_resp = None
+            try:
+                next_resp = await cur_task
+                if next_resp.status_code >= 400:
+                    break
+                async for data in next_resp.aiter_raw():
+                    yield data
+            except httpx.HTTPError:
+                break
+            finally:
+                if next_resp is not None:
+                    with contextlib.suppress(Exception):
+                        await next_resp.aclose()
+        if next_task is not None:
+            next_task.cancel()
+            with contextlib.suppress(BaseException):
+                orphan = await next_task
+                await orphan.aclose()
+
+    return StreamingResponse(chunked_body(), status_code=status_code, media_type=media_type, headers=out_headers)
+
+
+@app.get("/api/video/discover")
+async def api_video_discover(
+    category: str = Query("all"),
+    limit: int = Query(12, ge=4, le=30),
+    page: int = Query(1, ge=1, le=5),
+) -> dict[str, Any]:
+    cat = category.strip().lower()
+    if cat not in VIDEO_CATEGORIES:
+        cat = "all"
+    now = time.time()
+    cached = _video_discover_cache.get(cat)
+    is_cached = False
+    if cached and (now - cached[0]) < VIDEO_DISCOVER_TTL and cached[1]:
+        pool = cached[1]
+        is_cached = True
+    else:
+        _label, query = VIDEO_CATEGORIES[cat]
+        try:
+            pool = await asyncio.to_thread(_fetch_video_list_sync, query, 36)
+        except Exception as exc:  # noqa: BLE001
+            _note_yt_error(str(exc))
+            if cached and cached[1]:
+                pool = cached[1]
+                is_cached = True
+            else:
+                raise HTTPException(status_code=502, detail=f"No se pudieron cargar videos: {_clean_error(exc)}") from exc
+        if pool:
+            _video_discover_cache[cat] = (now, pool)
+            _clear_yt_backoff()
+
+    start = (page - 1) * limit
+    slice_items = pool[start : start + limit]
+    return {
+        "ok": True,
+        "category": cat,
+        "categories": [{"id": k, "label": v[0]} for k, v in VIDEO_CATEGORIES.items()],
+        "items": slice_items,
+        "page": page,
+        "hasMore": (start + limit) < len(pool),
+        "total": len(pool),
+        "cached": is_cached,
+    }
+
+
+@app.get("/api/video/search")
+async def api_video_search(
+    q: str = Query(""),
+    duration: str = Query("all"),
+    limit: int = Query(15, ge=4, le=30),
+    page: int = Query(1, ge=1, le=5),
+) -> dict[str, Any]:
+    clean_q = re.sub(r"\s+", " ", q or "").strip()[:140]
+    if not clean_q:
+        return {"ok": True, "query": "", "duration": duration, "items": [], "page": page, "hasMore": False, "cached": False}
+    dur = (duration or "all").strip().lower()
+    if dur not in ("all", "short", "medium", "long"):
+        dur = "all"
+    cache_key = (clean_q.lower(), dur)
+    now = time.time()
+    cached = _video_search_cache.get(cache_key)
+    is_cached = False
+    if cached and (now - cached[0]) < VIDEO_SEARCH_TTL:
+        pool = cached[1]
+        is_cached = True
+    else:
+        try:
+            raw_pool = await asyncio.to_thread(_fetch_video_list_sync, clean_q, 40)
+            pool = _filter_video_duration(raw_pool, dur)
+        except Exception as exc:  # noqa: BLE001
+            _note_yt_error(str(exc))
+            raise HTTPException(status_code=502, detail=f"Error al buscar videos: {_clean_error(exc)}") from exc
+        _video_search_cache[cache_key] = (now, pool)
+        if len(_video_search_cache) > 120:
+            oldest = next(iter(_video_search_cache), None)
+            if oldest is not None:
+                _video_search_cache.pop(oldest, None)
+        _clear_yt_backoff()
+
+    start = (page - 1) * limit
+    slice_items = pool[start : start + limit]
+    return {
+        "ok": True,
+        "query": clean_q,
+        "duration": dur,
+        "items": slice_items,
+        "page": page,
+        "hasMore": (start + limit) < len(pool),
+        "total": len(pool),
+        "cached": is_cached,
+    }
+
+
+@app.get("/api/video/related")
+async def api_video_related(
+    id: str = Query(""),
+    title: str = Query(""),
+    channel: str = Query(""),
+    limit: int = Query(12, ge=4, le=25),
+) -> dict[str, Any]:
+    ident = id.strip()
+    if not YT_ID_RE.match(ident):
+        raise HTTPException(status_code=400, detail="ID de video no válido.")
+    now = time.time()
+    cached = _video_related_cache.get(ident)
+    if cached and (now - cached[0]) < VIDEO_RELATED_TTL:
+        return {"ok": True, "id": ident, "items": cached[1][:limit], "cached": True}
+
+    seed_title = re.sub(r"\s+", " ", title or "").strip()
+    seed_channel = re.sub(r"\s+", " ", channel or "").strip()
+    if not seed_title:
+        resolved = _video_resolve_cache.get(ident)
+        if resolved:
+            seed_title = resolved.title
+            seed_channel = resolved.channel
+    query = f"{seed_channel} {seed_title}".strip() or ident
+    try:
+        pool = await asyncio.to_thread(_fetch_video_list_sync, query[:110], limit + 6)
+        items = [it for it in pool if it["id"] != ident][:limit]
+    except Exception as exc:  # noqa: BLE001
+        log.warning("video/related falló para %s: %s", ident, exc)
+        items = []
+
+    if items:
+        _video_related_cache[ident] = (now, items)
+        if len(_video_related_cache) > 120:
+            oldest = next(iter(_video_related_cache), None)
+            if oldest is not None:
+                _video_related_cache.pop(oldest, None)
+    return {"ok": True, "id": ident, "items": items, "cached": False}
+
+
+def _parse_yt_channel_feed_xml(xml_text: str, channel_id: str) -> list[dict[str, Any]]:
+    ns = {
+        "atom": "http://www.w3.org/2005/Atom",
+        "yt": "http://www.youtube.com/xml/schemas/2015",
+        "media": "http://search.yahoo.com/mrss/",
+    }
+    try:
+        root = ET.fromstring(xml_text)
+    except ET.ParseError:
+        return []
+    ch_name = (root.findtext("atom:title", default="", namespaces=ns) or "YouTube").strip()
+    out: list[dict[str, Any]] = []
+    for entry in root.findall("atom:entry", ns):
+        vid = (entry.findtext("yt:videoId", default="", namespaces=ns) or "").strip()
+        if not vid or not YT_ID_RE.match(vid):
+            continue
+        title = re.sub(r"\s+", " ", (entry.findtext("atom:title", default="", namespaces=ns) or "")).strip()
+        if not title:
+            continue
+        published = (entry.findtext("atom:published", default="", namespaces=ns) or "").strip()
+        uploaded = published[:10] if len(published) >= 10 else ""
+        views = 0
+        stat = entry.find(".//media:statistics", ns)
+        if stat is not None:
+            try:
+                views = int(stat.attrib.get("views") or 0)
+            except (TypeError, ValueError):
+                views = 0
+        thumb = f"https://i.ytimg.com/vi/{vid}/hqdefault.jpg"
+        th_el = entry.find(".//media:thumbnail", ns)
+        if th_el is not None and th_el.attrib.get("url"):
+            thumb = th_el.attrib["url"].strip()
+        out.append({
+            "id": vid,
+            "source": "youtube",
+            "title": title[:200],
+            "channel": ch_name[:120],
+            "channelId": channel_id[:80],
+            "duration": 0,
+            "views": max(0, views),
+            "thumbnail": thumb,
+            "uploaded": uploaded,
+            "publishedAt": published,
+            "pageUrl": f"https://www.youtube.com/watch?v={vid}",
+        })
+        if len(out) >= 15:
+            break
+    return out
+
+
+def _resolve_channel_id_sync(channel_name: str) -> str:
+    key = channel_name.strip().lower()
+    if not key:
+        return ""
+    cached = _video_channel_id_map.get(key)
+    if cached:
+        return cached
+    try:
+        items = _fetch_video_list_sync(channel_name, 8)
+        for it in items:
+            cid = str(it.get("channelId") or "").strip()
+            if cid.startswith("UC") and len(cid) >= 12:
+                if it.get("channel", "").strip().lower() == key:
+                    _video_channel_id_map[key] = cid
+                    return cid
+        for it in items:
+            cid = str(it.get("channelId") or "").strip()
+            if cid.startswith("UC") and len(cid) >= 12:
+                _video_channel_id_map[key] = cid
+                return cid
+    except Exception:
+        return ""
+    return ""
+
+
+@app.get("/api/video/channel")
+async def api_video_channel(
+    channelId: str = Query(""),
+    channel: str = Query(""),
+    sort: str = Query("recent"),
+    limit: int = Query(18, ge=6, le=30),
+    page: int = Query(1, ge=1, le=4),
+) -> dict[str, Any]:
+    cid = channelId.strip()
+    cname = re.sub(r"\s+", " ", channel or "").strip()[:120]
+    if not cid.startswith("UC") and cname:
+        cid = await asyncio.to_thread(_resolve_channel_id_sync, cname)
+    if not cid.startswith("UC") or len(cid) < 12:
+        if cname:
+            items = await asyncio.to_thread(_fetch_video_list_sync, cname, limit)
+            return {
+                "ok": True,
+                "channelId": "",
+                "channel": cname,
+                "avatar": "",
+                "banner": "",
+                "subscribers": 0,
+                "description": "",
+                "items": items[:limit],
+                "page": 1,
+                "hasMore": False,
+                "cached": False,
+            }
+        raise HTTPException(status_code=400, detail="Canal no válido.")
+
+    now = time.time()
+    cached = _video_channel_page_cache.get(cid)
+    is_cached = False
+    if cached and (now - cached[0]) < 1200.0:
+        profile = cached[1]
+        is_cached = True
+    else:
+        def _fetch_channel_profile() -> dict[str, Any]:
+            opts = _ydl_opts(
+                skip_download=True,
+                extract_flat=True,
+                playlistend=36,
+                extractor_args={"youtube": {"lang": ["es"]}},
+                http_headers={"Accept-Language": "es-419,es;q=0.9"},
+            )
+            url = f"https://www.youtube.com/channel/{cid}/videos"
+            with yt_dlp.YoutubeDL(opts) as ydl:
+                info = ydl.extract_info(url, download=False)
+            if not isinstance(info, dict):
+                return {"channel": cname or "YouTube", "avatar": "", "banner": "", "subscribers": 0, "description": "", "items": []}
+            ch_title = str(info.get("channel") or info.get("uploader") or info.get("title") or cname or "YouTube").strip()
+            ch_title = re.sub(r"\s*-\s*Videos\s*$", "", ch_title, flags=re.IGNORECASE).strip() or cname or "YouTube"
+            thumbs = info.get("thumbnails") or []
+            avatar = ""
+            banner = ""
+            for t in thumbs:
+                if not isinstance(t, dict) or not t.get("url"):
+                    continue
+                tid = str(t.get("id") or "").lower()
+                u = str(t["url"]).strip()
+                w = int(t.get("width") or 0)
+                h = int(t.get("height") or 0)
+                if "avatar" in tid or (w > 0 and h > 0 and abs(w - h) <= 40):
+                    avatar = re.sub(r"=s0$", "=s176-c-k-c0x00ffffff-no-rj", u)
+                elif "banner" in tid or (w > h * 2 and w >= 800):
+                    banner = re.sub(r"=s0$", "=w1280-fcrop64=1,00005a57ffffa5a8-k-c0xffffffff-no-nd-rj", u)
+            subs = int(info.get("channel_follower_count") or 0)
+            desc = str(info.get("description") or "").strip()[:2000]
+            items: list[dict[str, Any]] = []
+            seen: set[str] = set()
+            for entry in info.get("entries") or []:
+                if not isinstance(entry, dict):
+                    continue
+                if not entry.get("channel"):
+                    entry = {**entry, "channel": ch_title, "channel_id": cid}
+                norm = _normalize_video_entry(entry)
+                if norm and norm["id"] not in seen:
+                    seen.add(norm["id"])
+                    items.append(norm)
+            return {
+                "channel": ch_title[:120],
+                "avatar": avatar,
+                "banner": banner,
+                "subscribers": max(0, subs),
+                "description": desc,
+                "items": items,
+            }
+
+        try:
+            profile = await asyncio.to_thread(_fetch_channel_profile)
+            # Enriquecer con las fechas exactas (publishedAt) del feed XML oficial (<0.3s)
+            with contextlib.suppress(Exception):
+                client = _get_http_client()
+                xml_resp = await client.get(
+                    f"https://www.youtube.com/feeds/videos.xml?channel_id={cid}",
+                    headers={"User-Agent": DEFAULT_UA},
+                    timeout=5.0,
+                )
+                if xml_resp.status_code == 200 and xml_resp.text:
+                    xml_by_id = {x["id"]: x for x in _parse_yt_channel_feed_xml(xml_resp.text, cid)}
+                    for item in profile.get("items") or []:
+                        hit = xml_by_id.get(item.get("id"))
+                        if hit:
+                            if hit.get("publishedAt"):
+                                item["publishedAt"] = hit["publishedAt"]
+                            if hit.get("uploaded"):
+                                item["uploaded"] = hit["uploaded"]
+        except Exception as exc:  # noqa: BLE001
+            log.warning("video/channel falló para %s: %s", cid, exc)
+            # Respaldo rápido con feed XML
+            client = _get_http_client()
+            xml_items: list[dict[str, Any]] = []
+            with contextlib.suppress(Exception):
+                resp = await client.get(f"https://www.youtube.com/feeds/videos.xml?channel_id={cid}", headers={"User-Agent": DEFAULT_UA}, timeout=8.0)
+                if resp.status_code == 200 and resp.text:
+                    xml_items = _parse_yt_channel_feed_xml(resp.text, cid)
+            profile = {
+                "channel": xml_items[0]["channel"] if xml_items else (cname or "YouTube"),
+                "avatar": "",
+                "banner": "",
+                "subscribers": 0,
+                "description": "",
+                "items": xml_items,
+            }
+        _video_channel_page_cache[cid] = (now, profile)
+        if len(_video_channel_page_cache) > 60:
+            oldest = next(iter(_video_channel_page_cache), None)
+            if oldest is not None:
+                _video_channel_page_cache.pop(oldest, None)
+
+    pool = list(profile.get("items") or [])
+    if sort.strip().lower() == "popular":
+        pool.sort(key=lambda x: int(x.get("views") or 0), reverse=True)
+    start = (page - 1) * limit
+    slice_items = pool[start : start + limit]
+    return {
+        "ok": True,
+        "channelId": cid,
+        "channel": profile.get("channel") or cname or "YouTube",
+        "avatar": profile.get("avatar") or "",
+        "banner": profile.get("banner") or "",
+        "subscribers": int(profile.get("subscribers") or 0),
+        "description": profile.get("description") or "",
+        "items": slice_items,
+        "total": len(pool),
+        "page": page,
+        "hasMore": (start + limit) < len(pool),
+        "cached": is_cached,
+    }
+
+
+@app.get("/api/video/channel-feed")
+async def api_video_channel_feed(
+    channelId: str = Query(""),
+    channel: str = Query(""),
+    limit: int = Query(12, ge=1, le=15),
+) -> dict[str, Any]:
+    cid = channelId.strip()
+    cname = re.sub(r"\s+", " ", channel or "").strip()[:120]
+    if not cid.startswith("UC") and cname:
+        cid = await asyncio.to_thread(_resolve_channel_id_sync, cname)
+    if not cid.startswith("UC") or len(cid) < 12:
+        # Respaldo limpio por búsqueda si el canal no expone UC...
+        if cname:
+            items = await asyncio.to_thread(_fetch_video_list_sync, cname, limit)
+            return {"ok": True, "channelId": "", "channel": cname, "items": items[:limit], "cached": False}
+        raise HTTPException(status_code=400, detail="Canal no válido.")
+
+    now = time.time()
+    cached = _video_channel_cache.get(cid)
+    if cached and (now - cached[0]) < 600.0:
+        data = cached[1]
+        return {"ok": True, "channelId": cid, "channel": data["channel"], "items": data["items"][:limit], "cached": True}
+
+    client = _get_http_client()
+    feed_url = f"https://www.youtube.com/feeds/videos.xml?channel_id={cid}"
+    items: list[dict[str, Any]] = []
+    try:
+        resp = await client.get(feed_url, headers={"User-Agent": DEFAULT_UA}, timeout=8.0)
+        if resp.status_code == 200 and resp.text:
+            items = _parse_yt_channel_feed_xml(resp.text, cid)
+    except Exception as exc:  # noqa: BLE001
+        log.warning("channel-feed XML falló para %s: %s", cid, exc)
+
+    resolved_name = items[0]["channel"] if items else (cname or "YouTube")
+    if items:
+        _video_channel_cache[cid] = (now, {"channel": resolved_name, "items": items})
+        if len(_video_channel_cache) > 120:
+            oldest = next(iter(_video_channel_cache), None)
+            if oldest is not None:
+                _video_channel_cache.pop(oldest, None)
+
+    return {
+        "ok": True,
+        "channelId": cid,
+        "channel": resolved_name,
+        "items": items[:limit],
+        "cached": False,
+    }
+
+
+@app.get("/api/video/comments")
+async def api_video_comments(
+    id: str = Query(""),
+    limit: int = Query(15, ge=5, le=40),
+    page: int = Query(1, ge=1, le=5),
+) -> dict[str, Any]:
+    ident = id.strip()
+    if not YT_ID_RE.match(ident):
+        raise HTTPException(status_code=400, detail="ID de video no válido.")
+    now = time.time()
+    cached = _video_comments_cache.get(ident)
+    is_cached = False
+    if cached and (now - cached[0]) < VIDEO_RELATED_TTL:
+        pool = cached[1]
+        is_cached = True
+    else:
+        def _fetch_comments() -> list[dict[str, Any]]:
+            opts = _ydl_opts(
+                skip_download=True,
+                getcomments=True,
+                extractor_args={"youtube": {"max_comments": ["45", "45", "0", "0"], "comment_sort": ["top"]}},
+            )
+            with yt_dlp.YoutubeDL(opts) as ydl:
+                info = ydl.extract_info(_watch_url("youtube", ident), download=False)
+            raw_list = info.get("comments") if isinstance(info, dict) else None
+            out: list[dict[str, Any]] = []
+            for c in raw_list or []:
+                if not isinstance(c, dict):
+                    continue
+                text = str(c.get("text") or "").strip()
+                if not text:
+                    continue
+                out.append({
+                    "id": str(c.get("id") or ""),
+                    "author": str(c.get("author") or "Usuario").strip()[:80],
+                    "text": text[:1200],
+                    "likes": int(c.get("like_count") or 0),
+                    "timeText": str(c.get("_time_text") or "").strip()[:40],
+                })
+                if len(out) >= 45:
+                    break
+            return out
+
+        try:
+            pool = await asyncio.to_thread(_fetch_comments)
+        except Exception as exc:  # noqa: BLE001
+            log.warning("video/comments falló para %s: %s", ident, exc)
+            pool = []
+        if pool:
+            _video_comments_cache[ident] = (now, pool)
+            if len(_video_comments_cache) > 80:
+                oldest = next(iter(_video_comments_cache), None)
+                if oldest is not None:
+                    _video_comments_cache.pop(oldest, None)
+
+    start = (page - 1) * limit
+    slice_items = pool[start : start + limit]
+    return {
+        "ok": True,
+        "id": ident,
+        "items": slice_items,
+        "total": len(pool),
+        "page": page,
+        "hasMore": (start + limit) < len(pool),
+        "cached": is_cached,
+    }
+
+
+@app.get("/api/video/info")
+async def api_video_info(id: str = Query("")) -> dict[str, Any]:
+    ident = id.strip()
+    if not YT_ID_RE.match(ident):
+        raise HTTPException(status_code=400, detail="ID de video no válido.")
+    try:
+        resolved = await _get_resolved_video(ident)
+        _clear_yt_backoff()
+    except ResolveError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    except Exception as exc:  # noqa: BLE001
+        _note_yt_error(str(exc))
+        raise HTTPException(status_code=502, detail=f"No se pudo cargar el video: {_clean_error(exc)}") from exc
+
+    return {
+        "ok": True,
+        "id": resolved.id,
+        "title": resolved.title,
+        "channel": resolved.channel,
+        "channelId": resolved.channel_id,
+        "duration": resolved.duration,
+        "views": resolved.views,
+        "description": resolved.description,
+        "thumbnail": resolved.thumbnail,
+        "uploaded": resolved.uploaded,
+        "qualities": [
+            {
+                "quality": s.quality,
+                "height": s.height,
+                "ext": s.ext,
+                "mime": s.mime,
+                "videoOnly": s.video_only,
+            }
+            for s in resolved.streams
+        ],
+    }
+
+
+@app.api_route("/api/video/stream", methods=["GET", "HEAD"])
+async def api_video_stream(
+    request: Request,
+    id: str = Query(""),
+    quality: str = Query("auto"),
+) -> Response:
+    ident = id.strip()
+    if not YT_ID_RE.match(ident):
+        raise HTTPException(status_code=400, detail="ID de video no válido.")
+    try:
+        resolved = await _get_resolved_video(ident)
+        _clear_yt_backoff()
+    except ResolveError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    except Exception as exc:  # noqa: BLE001
+        _note_yt_error(str(exc))
+        raise HTTPException(status_code=502, detail=f"No se pudo reproducir el video: {_clean_error(exc)}") from exc
+
+    stream = _pick_video_stream(resolved, quality)
+    range_header = request.headers.get("range")
+    if not range_header:
+        return await _proxy_video_chunked(ident, quality, stream, request, start=0, as_partial=False)
+
+    open_match = OPEN_RANGE_RE.match(range_header)
+    if open_match:
+        return await _proxy_video_chunked(
+            ident, quality, stream, request, start=int(open_match.group(1)), as_partial=True
+        )
+
+    closed_match = re.match(r"^\s*bytes=(\d+)-(\d+)\s*$", range_header)
+    if closed_match:
+        return await _proxy_video_chunked(
+            ident,
+            quality,
+            stream,
+            request,
+            start=int(closed_match.group(1)),
+            end_limit=int(closed_match.group(2)),
+            as_partial=True,
+        )
+
+    return await _proxy_video_chunked(ident, quality, stream, request, start=0, as_partial=False)
 
 
 # --------------------------------------------------------------------------- #

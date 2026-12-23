@@ -21,6 +21,7 @@
   <link rel="stylesheet" href="./css/layout.css">
   <link rel="stylesheet" href="./css/components.css">
   <link rel="stylesheet" href="./css/player.css">
+  <link rel="stylesheet" href="./css/video.css">
 </head>
 <body>
   <a class="skip-link" href="#main">Saltar al contenido</a>
@@ -39,7 +40,16 @@
         </span>
       </a>
 
-      <nav class="nav" aria-label="Secciones">
+      <div class="zone-switch zone-switch--sidebar" role="group" aria-label="Cambiar zona">
+        <button class="zone-switch-btn is-active" type="button" data-zone-switch="music" aria-pressed="true">
+          <span data-icon="music"></span><span>Música</span>
+        </button>
+        <button class="zone-switch-btn" type="button" data-zone-switch="video" aria-pressed="false">
+          <span data-icon="video"></span><span>Video</span>
+        </button>
+      </div>
+
+      <nav class="nav nav--music" aria-label="Secciones">
         <p class="nav-label">Explorar</p>
         <a class="nav-item" href="#discover" data-nav="discover">
           <span class="nav-icon" data-icon="home"></span><span>Principal</span>
@@ -58,6 +68,32 @@
         <a class="nav-item" href="#playlists" data-nav="playlists">
           <span class="nav-icon" data-icon="list"></span><span>Mis listas</span>
         </a>
+      </nav>
+
+      <nav class="nav nav--video" aria-label="Secciones de Video">
+        <a class="nav-item is-active" href="#video-home" data-video-nav="video-home">
+          <span class="nav-icon" data-icon="home"></span><span>Inicio</span>
+        </a>
+        <a class="nav-item" href="#video-subs" data-video-nav="video-subs">
+          <span class="nav-icon" data-icon="tv"></span><span>Suscripciones</span>
+        </a>
+
+        <p class="nav-label">Tú</p>
+        <a class="nav-item" href="#video-history" data-video-lib-jump="history">
+          <span class="nav-icon" data-icon="history"></span><span>Historial</span>
+        </a>
+        <a class="nav-item" href="#video-watchlater" data-video-lib-jump="watchlater">
+          <span class="nav-icon" data-icon="clock"></span><span>Ver más tarde</span>
+        </a>
+        <a class="nav-item" href="#video-downloads" data-video-lib-jump="downloads">
+          <span class="nav-icon" data-icon="download"></span><span>Descargas offline</span>
+        </a>
+        <a class="nav-item" href="#video-playlists" data-video-lib-jump="playlists">
+          <span class="nav-icon" data-icon="list"></span><span>Listas de video</span>
+        </a>
+
+        <p class="nav-label">Tus suscripciones</p>
+        <div class="v-side-channels" id="sidebarVideoChannels"></div>
       </nav>
 
       <div class="sidebar-card">
@@ -82,6 +118,10 @@
         <span class="brand-name">Sonora</span>
         <span class="brand-tag" data-app-version style="font-size:0.68rem;opacity:0.6;margin-left:4px">v1.0.2</span>
       </a>
+      <div class="zone-switch zone-switch--mobile" role="group" aria-label="Cambiar zona">
+        <button class="zone-switch-btn is-active" type="button" data-zone-switch="music" aria-pressed="true">Música</button>
+        <button class="zone-switch-btn" type="button" data-zone-switch="video" aria-pressed="false">Video</button>
+      </div>
       <div class="mobile-topbar-actions">
         <button class="icon-btn sync-trigger" id="mobileSyncBtn" type="button" data-open-sync aria-label="Escuchar juntos (Sala Sonora)" title="Escuchar juntos">
           <span data-icon="users"></span>
@@ -121,11 +161,29 @@
               <p class="eyebrow" id="quickPicksEyebrow">Para tu momento</p>
               <h2 id="quickPicksTitle">Canciones del momento para ti</h2>
             </div>
-            <button class="btn btn-ghost btn-sm ytm-pill-btn" id="playQuickPicksBtn" type="button" data-action="play-quick-picks" disabled>
+            <div class="ytm-section-actions">
+              <button class="btn btn-ghost btn-sm ytm-pill-btn" id="refreshForYouBtn" type="button" data-action="refresh-foryou" title="Generar otra mezcla ahora">
+                Otra mezcla
+              </button>
+              <button class="btn btn-ghost btn-sm ytm-pill-btn" id="playQuickPicksBtn" type="button" data-action="play-quick-picks" disabled>
+                Reproducir todo
+              </button>
+            </div>
+          </div>
+          <div id="quickPicksGrid" class="ytm-shelf" data-context="quickpicks" aria-live="polite"></div>
+        </section>
+
+        <section class="ytm-section" id="sessionVibeSection" aria-labelledby="sessionVibeTitle" hidden>
+          <div class="ytm-section-head">
+            <div class="ytm-section-titles">
+              <p class="eyebrow" id="sessionVibeEyebrow">Tu vibra de ahora</p>
+              <h2 id="sessionVibeTitle">Porque escuchaste</h2>
+            </div>
+            <button class="btn btn-ghost btn-sm ytm-pill-btn" id="playSessionVibeBtn" type="button" data-action="play-session-vibe">
               Reproducir todo
             </button>
           </div>
-          <div id="quickPicksGrid" class="ytm-shelf" data-context="quickpicks" aria-live="polite"></div>
+          <div id="sessionVibeGrid" class="ytm-shelf" data-context="sessionvibe" aria-live="polite"></div>
         </section>
 
         <section class="ytm-section" id="listenAgainSection" aria-labelledby="listenAgainTitle" hidden>
@@ -145,13 +203,27 @@
           <div class="ytm-section-head">
             <div class="ytm-section-titles">
               <p class="eyebrow" id="mixesEyebrow">Mixes personalizados</p>
-              <h2 id="mixesTitle">Mixes de canciones</h2>
+              <h2 id="mixesTitle">Hechos para ti</h2>
             </div>
             <button class="btn btn-ghost btn-sm ytm-pill-btn" id="playMixesBtn" type="button" data-action="play-mixes" disabled>
               Reproducir todo
             </button>
           </div>
+          <div id="clusterMixesGrid" class="mix-cards-grid" aria-live="polite" hidden></div>
           <div id="mixesGrid" class="ytm-shelf" data-context="discover" aria-live="polite"></div>
+        </section>
+
+        <section class="ytm-section" id="regionalTrendsSection" aria-labelledby="regionalTrendsTitle" hidden>
+          <div class="ytm-section-head">
+            <div class="ytm-section-titles">
+              <p class="eyebrow">Lo más escuchado</p>
+              <h2 id="regionalTrendsTitle">Tendencias en tu región</h2>
+            </div>
+            <button class="btn btn-ghost btn-sm ytm-pill-btn" id="playRegionalTrendsBtn" type="button" data-action="play-regional-trends">
+              Reproducir todo
+            </button>
+          </div>
+          <div id="regionalTrendsGrid" class="ytm-shelf" data-context="regional" aria-live="polite"></div>
         </section>
       </section>
 
@@ -239,10 +311,340 @@
         </header>
         <div id="playlistsBody"></div>
       </section>
+
+      <!-- ===================== ZONA VIDEO (estilo YouTube sin cuenta) ===================== -->
+      <div id="videoZoneRoot">
+        <!-- Barra superior fija estilo YouTube con buscador inteligente y Campana de notificaciones -->
+        <header class="v-topbar" id="videoTopBar">
+          <form class="v-global-search" id="videoGlobalSearchForm" autocomplete="off" role="search">
+            <div class="v-global-search-box">
+              <input id="videoGlobalSearchInput" type="search" placeholder="Buscar videos, podcasts, canales…" maxlength="140" aria-label="Buscar videos" aria-autocomplete="list" aria-controls="videoSuggestDropdown">
+              <button class="v-global-search-clear" id="videoGlobalSearchClear" type="button" aria-label="Limpiar búsqueda" hidden>×</button>
+              <button class="v-global-search-submit" type="submit" aria-label="Buscar">
+                <span data-icon="search"></span>
+              </button>
+            </div>
+            <div class="v-suggest-menu" id="videoSuggestDropdown" role="listbox" hidden></div>
+          </form>
+          <div class="v-notif-wrap">
+            <button class="icon-btn v-notif-btn" id="videoNotifBtn" type="button" aria-haspopup="true" aria-expanded="false" aria-label="Notificaciones de canales seguidos" title="Videos nuevos de canales seguidos">
+              <span data-icon="bell"></span>
+              <span class="v-notif-badge" id="videoNotifBadge" hidden>0</span>
+            </button>
+            <div class="v-notif-menu" id="videoNotifMenu" role="menu" hidden></div>
+          </div>
+        </header>
+
+        <!-- Video: Suscripciones unificadas (Tira de canales + Buscador + Últimos videos) -->
+        <section class="v-section" data-video-view="video-subs" id="view-video-subs" aria-label="Suscripciones" hidden>
+          <div class="v-head">
+            <div>
+              <p class="eyebrow">Tus canales · 100% sin cuenta</p>
+              <h1 id="videoSubsTitle">Suscripciones</h1>
+            </div>
+            <div class="v-subs-tools">
+              <input class="v-subs-filter" id="videoSubsFilterInput" type="search" placeholder="Buscar en tus canales…" maxlength="80" aria-label="Filtrar tus canales suscritos">
+              <button class="btn btn-ghost btn-sm" type="button" id="videoSubsManageBtn">Gestionar</button>
+              <button class="btn btn-ghost btn-sm" type="button" id="videoSubsRefreshBtn">
+                <span data-icon="radio"></span> Actualizar
+              </button>
+            </div>
+          </div>
+
+          <div class="v-subs-strip" id="videoSubsChannelStrip" aria-label="Tus canales suscritos"></div>
+          <div class="v-subs-manage" id="videoSubsManageBox" hidden></div>
+
+          <div class="v-head" style="margin-top:4px">
+            <h2>Últimos videos</h2>
+          </div>
+          <div class="v-grid" id="videoSubsGrid"></div>
+          <div class="v-more-wrap" id="videoSubsMoreWrap" hidden>
+            <button class="btn btn-ghost" type="button" id="videoSubsMoreBtn">Cargar más</button>
+          </div>
+        </section>
+
+        <!-- Video: Página de Canal estilo YouTube -->
+        <section class="v-section" data-video-view="video-channel" id="view-video-channel" aria-label="Canal de video" hidden>
+          <div class="vc-banner" id="vcBanner" hidden></div>
+          <header class="vc-header">
+            <div class="vc-avatar-wrap" id="vcAvatar">Y</div>
+            <div class="vc-meta">
+              <h1 id="vcName">Canal</h1>
+              <p class="vcard-sub" id="vcStats"></p>
+              <p class="vc-bio" id="vcBio"></p>
+            </div>
+            <div class="vc-actions">
+              <button class="btn btn-primary" type="button" id="vcSubscribeBtn">Suscribirse</button>
+              <button class="icon-btn vw-pill" type="button" id="vcBellBtn" title="Activar o silenciar avisos de este canal" aria-label="Notificaciones de este canal" hidden>
+                <span data-icon="bell"></span>
+              </button>
+            </div>
+          </header>
+          <div class="v-search-controls">
+            <div class="v-lib-tabs" role="tablist" aria-label="Pestañas del canal">
+              <button class="mood-chip is-active" type="button" role="tab" data-vc-tab="videos" aria-selected="true">Videos</button>
+              <button class="mood-chip" type="button" role="tab" data-vc-tab="about" aria-selected="false">Información</button>
+            </div>
+            <div class="mood-bar" id="vcSortBar" role="group" aria-label="Ordenar videos del canal">
+              <button class="mood-chip is-active" type="button" data-vc-sort="recent" aria-pressed="true">Más recientes</button>
+              <button class="mood-chip" type="button" data-vc-sort="popular" aria-pressed="false">Populares</button>
+            </div>
+          </div>
+          <div id="vcVideosPanel">
+            <div class="v-grid" id="vcVideosGrid"></div>
+            <div class="v-more-wrap" id="vcMoreWrap" hidden>
+              <button class="btn btn-ghost" type="button" id="vcMoreBtn">Cargar más videos</button>
+            </div>
+          </div>
+          <div id="vcAboutPanel" class="vw-desc-box is-expanded" hidden>
+            <p class="vw-desc-stats" id="vcAboutStats"></p>
+            <div class="vw-desc-text" id="vcAboutText"></div>
+          </div>
+        </section>
+
+        <!-- Video: Inicio -->
+        <section class="v-section" data-video-view="video-home" id="view-video-home" aria-label="Inicio de Video" hidden>
+          <div class="mood-bar" id="videoCategoriesBar" role="group" aria-label="Categorías de video"></div>
+
+          <section id="videoContinueSection" hidden>
+            <div class="v-head">
+              <h2>Seguir viendo</h2>
+            </div>
+            <div class="v-grid" id="videoContinueGrid"></div>
+          </section>
+
+          <div class="v-head">
+            <div>
+              <p class="eyebrow">Sin anuncios · Sin cuenta</p>
+              <h1>Explorar videos</h1>
+            </div>
+          </div>
+          <div class="v-grid" id="videoHomeGrid"></div>
+          <div class="v-more-wrap" id="videoHomeMoreWrap" hidden>
+            <button class="btn btn-ghost" type="button" id="videoHomeMoreBtn">Cargar más videos</button>
+          </div>
+        </section>
+
+        <!-- Video: Buscar (sin buscador duplicado, estilo YouTube) -->
+        <section class="v-section v-search-view" data-video-view="video-search" id="view-video-search" aria-label="Buscar videos" hidden>
+          <div class="v-search-controls">
+            <div class="mood-bar" id="videoDurationFilters" role="group" aria-label="Filtrar por duración"></div>
+            <div class="mood-bar" id="videoSortFilters" role="group" aria-label="Ordenar resultados"></div>
+          </div>
+          <div class="v-recent-list" id="videoRecentSearches"></div>
+          <div class="v-list v-list--search" id="videoSearchResults">
+            <div class="v-empty">Escribe cualquier tema, podcast, tutorial o canal en la barra superior para buscar videos sin anuncios.</div>
+          </div>
+          <div class="v-more-wrap" id="videoSearchMoreWrap" hidden>
+            <button class="btn btn-ghost" type="button" id="videoSearchMoreBtn">Cargar más resultados</button>
+          </div>
+        </section>
+
+        <!-- Video: Reproductor Watch -->
+        <section class="v-section" data-video-view="video-watch" id="view-video-watch" aria-label="Reproductor de video" hidden>
+          <div class="vw-layout">
+            <div class="vw-main">
+              <div class="vw-stage-slot" id="vwStageSlot">
+              <div class="vw-pip-placeholder" id="vwPipPlaceholder" hidden>
+                <span data-icon="pip"></span>
+                <strong>Video reproduciéndose en ventana flotante</strong>
+                <button class="btn btn-primary btn-sm" type="button" id="vwReturnFromPipBtn">Traer de vuelta aquí</button>
+              </div>
+              <div class="vw-stage" id="vwPlayerStage">
+                <div class="vw-dock-actions" aria-label="Controles de mini-video">
+                  <button class="vw-dock-btn" id="vwDockTopBtn" type="button" title="Volver al video grande" aria-label="Volver al video grande"><span data-icon="chevronUp"></span></button>
+                  <button class="vw-dock-btn" id="vwDockCloseBtn" type="button" title="Ocultar mini-video" aria-label="Ocultar mini-video"><span data-icon="close"></span></button>
+                </div>
+                <div class="vw-poster" id="vwPosterBackdrop" aria-hidden="true"></div>
+                <video id="sonoraVideoEl" playsinline preload="auto"></video>
+                <audio id="sonoraVideoAudioEl" preload="auto" playsinline></audio>
+                <button class="vw-tap-zone vw-tap-zone--left" id="vwTapLeft" type="button" aria-label="Doble toque para retroceder 10 segundos"></button>
+                <button class="vw-tap-zone vw-tap-zone--center" id="vwTapCenter" type="button" aria-label="Reproducir o pausar"></button>
+                <button class="vw-tap-zone vw-tap-zone--right" id="vwTapRight" type="button" aria-label="Doble toque para adelantar 10 segundos"></button>
+                <span class="vw-seek-badge" id="vwSeekBadge" aria-live="polite"></span>
+                <div class="vw-spinner" aria-hidden="true"></div>
+                <div class="vw-audio-only-banner">
+                  <span data-icon="headphones"></span>
+                  <strong>Modo Solo audio activo</strong>
+                  <small>Puedes apagar la pantalla o trabajar en otra app sin cortar el sonido.</small>
+                </div>
+
+                <!-- Controles propios estilo YouTube (100% redondeados, sin barra gris del navegador) -->
+                <div class="vw-controls" id="vwControls">
+                  <div class="vw-progress-wrap">
+                    <div class="vw-buffered" id="vwBufferedBar"></div>
+                    <input class="vw-seek" id="vwSeekRange" type="range" min="0" max="100" step="0.1" value="0" aria-label="Progreso del video">
+                  </div>
+                  <div class="vw-ctrl-row">
+                    <div class="vw-ctrl-left">
+                      <button class="vw-ctrl-btn" id="vwCtrlPlay" type="button" aria-label="Reproducir o pausar" title="Reproducir / Pausar (K)">
+                        <span data-icon="play"></span>
+                      </button>
+                      <button class="vw-ctrl-btn vw-ctrl-btn--txt" id="vwCtrlBack10" type="button" aria-label="Retroceder 10 segundos" title="Retroceder 10 s (J)">-10s</button>
+                      <button class="vw-ctrl-btn vw-ctrl-btn--txt" id="vwCtrlFwd10" type="button" aria-label="Adelantar 10 segundos" title="Adelantar 10 s (L)">+10s</button>
+                      <div class="vw-vol-wrap">
+                        <button class="vw-ctrl-btn" id="vwCtrlMute" type="button" aria-label="Silenciar" title="Silenciar (M)">
+                          <span data-icon="volume"></span>
+                        </button>
+                        <input class="vw-vol-slider" id="vwCtrlVolume" type="range" min="0" max="1" step="0.02" value="0.9" aria-label="Volumen del video">
+                      </div>
+                      <span class="vw-ctrl-time" id="vwCtrlTime">0:00 / 0:00</span>
+                    </div>
+                    <div class="vw-ctrl-right">
+                      <div class="vw-qmenu-wrap">
+                        <button class="vw-qmenu-btn" id="vwOverlayQBtn" type="button" aria-haspopup="true" aria-expanded="false" title="Calidad y velocidad">
+                          <span data-icon="settings"></span>
+                          <span id="vwOverlayQLabel">Recomendada</span>
+                        </button>
+                        <div class="vw-qmenu" id="vwOverlayQMenu" role="menu" hidden>
+                          <p class="vw-qmenu-title">Calidad de video</p>
+                          <div id="vwOverlayQOptions"></div>
+                          <p class="vw-qmenu-title" style="margin-top:8px">Velocidad</p>
+                          <div class="vw-speed-grid" id="vwOverlaySpeedOptions"></div>
+                        </div>
+                      </div>
+                      <button class="vw-ctrl-btn" id="vwCtrlPip" type="button" aria-label="Ventana flotante" title="Ventana flotante (PiP)">
+                        <span data-icon="pip"></span>
+                      </button>
+                      <button class="vw-ctrl-btn" id="vwTheaterBtn" type="button" aria-label="Modo teatro" title="Modo teatro (T)">
+                        <span data-icon="tv"></span>
+                      </button>
+                      <button class="vw-ctrl-btn" id="vwFullscreenBtn" type="button" aria-label="Pantalla completa" title="Pantalla completa (F)">
+                        <span data-icon="expand"></span>
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+              </div>
+
+              <h1 class="vw-title" id="vwTitle">Selecciona un video</h1>
+
+              <div class="vw-channel-bar">
+                <div class="vw-channel-left">
+                  <button class="vw-channel-trigger" type="button" id="vwOpenChannelBtn" title="Ver canal completo">
+                    <span class="vcard-avatar vcard-avatar--lg" id="vwAvatar">Y</span>
+                    <div style="text-align:left">
+                      <strong id="vwChannel">Canal</strong>
+                      <div class="vcard-sub" id="vwStats"></div>
+                    </div>
+                  </button>
+                  <button class="vw-pill" type="button" id="vwFollowBtn">Suscribirse</button>
+                </div>
+
+                <div class="vw-actions-row">
+                  <button class="vw-pill" type="button" id="vwWatchLaterBtn"><span data-icon="clock"></span><span>Ver más tarde</span></button>
+                  <div class="vw-dl-wrap">
+                    <button class="vw-pill" type="button" id="vwDownloadBtn" aria-haspopup="true" aria-expanded="false"><span data-icon="download"></span><span>Descargar</span></button>
+                    <div class="vw-dl-menu" id="vwDownloadMenu" role="menu" hidden></div>
+                  </div>
+                  <button class="vw-pill" type="button" id="vwSaveListBtn"><span data-icon="playlistAdd"></span><span>Guardar</span></button>
+                  <button class="vw-pill" type="button" id="vwAudioOnlyBtn"><span data-icon="headphones"></span><span>Solo audio</span></button>
+                  <button class="vw-pill" type="button" id="vwPinBtn" title="Fijar mini-ventana siempre encima en PC" hidden><span data-icon="pin"></span><span>Fijar encima</span></button>
+                  <button class="vw-pill" type="button" id="vwSyncBtn" data-open-sync title="Ver juntos en Sala Sonora"><span data-icon="users"></span><span>Ver juntos</span></button>
+                </div>
+              </div>
+
+              <div class="vw-desc-box" id="vwDescBox">
+                <p class="vw-desc-stats" id="vwDescStats"></p>
+                <div class="vw-desc-text" id="vwDescription"></div>
+                <button class="vw-desc-more" type="button" id="vwDescToggle">...más</button>
+              </div>
+
+              <section class="vw-comments" id="vwCommentsSection" aria-label="Comentarios del video">
+                <div class="vw-comments-head">
+                  <h2 id="vwCommentsTitle">Comentarios</h2>
+                </div>
+                <div class="vw-comments-list" id="vwCommentsList"></div>
+                <div class="v-more-wrap" id="vwCommentsMoreWrap" hidden>
+                  <button class="btn btn-ghost btn-sm" type="button" id="vwCommentsMoreBtn">Cargar más comentarios</button>
+                </div>
+              </section>
+            </div>
+
+            <aside class="vw-side" aria-label="A continuación y Sala Sonora">
+              <div class="vw-watchparty-box" id="vwWatchPartyBox" hidden>
+                <div class="vw-side-head">
+                  <strong>Sala Sonora · Ver juntos</strong>
+                  <button class="btn btn-ghost btn-sm" type="button" id="vwResyncBtn">Resincronizar</button>
+                </div>
+                <small id="vwWatchPartyStatus">Sincronizado con la sala. Usa Sonora Chat para comentar en vivo.</small>
+                <button class="btn btn-primary btn-sm" type="button" id="vwOpenChatBtn"><span data-icon="chat"></span> Abrir Sonora Chat</button>
+              </div>
+
+              <div class="vw-side-head">
+                <h2>A continuación</h2>
+                <label class="switch-row" for="vwAutoplayToggle" style="gap:8px">
+                  <small>Auto</small>
+                  <span class="switch">
+                    <input id="vwAutoplayToggle" type="checkbox" checked>
+                    <span class="switch-track" aria-hidden="true"></span>
+                  </span>
+                </label>
+              </div>
+              <div class="v-list" id="vwRelatedList"></div>
+            </aside>
+          </div>
+        </section>
+
+        <!-- Video: Mi Video -->
+        <section class="v-section" data-video-view="video-library" id="view-video-library" aria-label="Mi Video" hidden>
+          <div class="v-head">
+            <div>
+              <p class="eyebrow">100% local · Separado de tu música</p>
+              <h1>Biblioteca de Video</h1>
+            </div>
+          </div>
+          <div class="v-lib-tabs" role="tablist" aria-label="Secciones de Biblioteca de Video">
+            <button class="mood-chip is-active" type="button" role="tab" data-video-lib-tab="downloads" aria-selected="true">Descargas offline</button>
+            <button class="mood-chip" type="button" role="tab" data-video-lib-tab="history" aria-selected="false">Historial</button>
+            <button class="mood-chip" type="button" role="tab" data-video-lib-tab="watchlater" aria-selected="false">Ver más tarde</button>
+            <button class="mood-chip" type="button" role="tab" data-video-lib-tab="playlists" aria-selected="false">Listas de video</button>
+          </div>
+          <div id="videoLibraryBody"></div>
+        </section>
+
+        <!-- Menú contextual redondeado (⋮) para tarjetas de video -->
+        <div class="v-card-menu" id="videoCardMenu" role="menu" hidden></div>
+      </div>
     </main>
 
+    <!-- Mini-reproductor flotante de video -->
+    <div class="v-mini-bar" id="videoMiniBar" hidden>
+      <img class="v-mini-thumb" id="vMiniThumb" src="" alt="" data-action-open>
+      <div class="v-mini-info" id="vMiniOpen" role="button" tabindex="0">
+        <strong id="vMiniTitle">Video</strong>
+        <small id="vMiniChannel">Sonora Video</small>
+      </div>
+      <button class="icon-btn" type="button" id="vMiniPlay" aria-label="Reproducir o pausar"><span data-icon="pause"></span></button>
+      <button class="icon-btn" type="button" id="vMiniPip" aria-label="Ventana flotante" title="Ventana flotante"><span data-icon="pip"></span></button>
+      <button class="icon-btn" type="button" id="vMiniClose" aria-label="Cerrar video"><span data-icon="close"></span></button>
+    </div>
+
+    <!-- Modal Guardar en lista de video -->
+    <dialog id="videoPlaylistDialog" class="modal" aria-labelledby="videoPlaylistTitle">
+      <div class="modal-card">
+        <header class="modal-head">
+          <div>
+            <p class="eyebrow">Listas de video (separadas de tu música)</p>
+            <h2 id="videoPlaylistTitle">Guardar video</h2>
+          </div>
+          <button class="icon-btn" type="button" data-close-dialog="videoPlaylistDialog" aria-label="Cerrar">
+            <span data-icon="close"></span>
+          </button>
+        </header>
+        <p class="count-note" id="videoPlaylistTargetTitle" style="margin:0 0 10px"></p>
+        <div class="add-choices" id="videoPlaylistChoices"></div>
+        <form class="add-new-form" id="videoPlaylistNewForm" autocomplete="off">
+          <label class="sr-only" for="videoPlaylistNewInput">Crear nueva lista de video</label>
+          <input id="videoPlaylistNewInput" type="text" maxlength="60" placeholder="O crea una lista de video nueva…" required>
+          <button class="btn btn-primary btn-sm" type="submit"><span data-icon="plus"></span> Crear y guardar</button>
+        </form>
+      </div>
+    </dialog>
+
     <!-- Navegación inferior (móvil: 3 pestañas limpias estilo YouTube Music) -->
-    <nav class="bottom-nav" aria-label="Navegación inferior">
+    <nav class="bottom-nav bottom-nav--music" aria-label="Navegación inferior">
       <a class="bottom-nav-item" href="#discover" data-nav="discover">
         <span data-icon="home"></span><span>Principal</span>
       </a>
@@ -251,6 +653,18 @@
       </a>
       <a class="bottom-nav-item" href="#library" data-nav="library">
         <span data-icon="download"></span><span>Biblioteca</span>
+      </a>
+    </nav>
+
+    <nav class="bottom-nav bottom-nav--video" aria-label="Navegación inferior de Video">
+      <a class="bottom-nav-item is-active" href="#video-home" data-video-nav="video-home">
+        <span data-icon="home"></span><span>Inicio</span>
+      </a>
+      <a class="bottom-nav-item" href="#video-search" data-video-nav="video-search">
+        <span data-icon="search"></span><span>Buscar</span>
+      </a>
+      <a class="bottom-nav-item" href="#video-library" data-video-nav="video-library">
+        <span data-icon="tv"></span><span>Mi Video</span>
       </a>
     </nav>
 

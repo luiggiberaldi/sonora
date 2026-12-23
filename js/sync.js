@@ -23,6 +23,13 @@ import {
   togglePlay,
 } from "./audio.js";
 import { toast } from "./ui.js";
+import {
+  applyVideoSyncPlayback,
+  getVideoElement,
+  setVideoSyncController,
+} from "./video-player.js";
+import { videoState } from "./video-store.js";
+import { setZone } from "./video-views.js";
 
 export const MAX_ROOM_DEVICES = 4;
 export const CHAT_MAX_LENGTH = 160;
@@ -943,6 +950,20 @@ function handleHostDataMessage(entry, raw) {
 
   if (msg.t === "request-sync") {
     sendSnapshotTo(entry, buildRoomSnapshot("resync"));
+    if (videoState.zone === "video" && videoState.currentVideo) {
+      sendVideoSnapshotTo(entry, "resync");
+    }
+    return;
+  }
+
+  if (msg.t === "video-cmd") {
+    if (syncState.djOnly) {
+      if (entry.dc && entry.dc.readyState === "open") {
+        try { entry.dc.send(JSON.stringify({ t: "dj-blocked" })); } catch { /* noop */ }
+      }
+      return;
+    }
+    handleHostVideoCommand(msg);
     return;
   }
 
@@ -1153,6 +1174,11 @@ function handleGuestDataMessage(raw) {
 
   if (msg.t === "handoff" && msg.newCode && msg.newHostId) {
     handleGuestHandoff(msg);
+    return;
+  }
+
+  if (msg.t === "video-state" && msg.video?.id) {
+    handleGuestVideoState(msg);
     return;
   }
 
@@ -1936,6 +1962,7 @@ function bindBackgroundResync() {
 
 export function initSync() {
   bindBackgroundResync();
+  bindVideoSyncController();
   // Revisa si llegaron desde un enlace/QR con ?room=XXXXXX
   try {
     const params = new URLSearchParams(window.location.search);
@@ -1950,4 +1977,149 @@ export function initSync() {
   } catch {
     /* noop */
   }
+}
+
+/* ----------------------------- Ver juntos (Video en Sala Sonora) ----------------------------- */
+
+function buildVideoSnapshot(reason = "video-sync") {
+  const v = videoState.currentVideo;
+  const el = getVideoElement();
+  if (!v?.id) return null;
+  return {
+    t: "video-state",
+    reason,
+    video: {
+      id: v.id,
+      title: v.title || "Video",
+      channel: v.channel || "YouTube",
+      duration: v.duration || 0,
+      thumbnail: v.thumbnail || `https://i.ytimg.com/vi/${v.id}/hqdefault.jpg`,
+    },
+    playing: Boolean(el && !el.paused && !el.ended),
+    positionSec: Number((el?.currentTime || 0).toFixed(2)),
+    hostMs: Date.now(),
+  };
+}
+
+function sendVideoSnapshotTo(entry, reason = "resync") {
+  const snap = buildVideoSnapshot(reason);
+  if (!snap || !entry?.dc || entry.dc.readyState !== "open") return;
+  try {
+    entry.dc.send(JSON.stringify(snap));
+  } catch {
+    /* noop */
+  }
+}
+
+function broadcastVideoState(reason = "video-sync") {
+  if (syncState.status !== "open" || syncState.role !== "host") return;
+  const snap = buildVideoSnapshot(reason);
+  if (!snap) return;
+  broadcastRaw(snap);
+}
+
+function handleHostVideoCommand(msg) {
+  const el = getVideoElement();
+  if (msg.action === "load" && msg.video?.id) {
+    setZone("video", { view: "video-watch" });
+    applyVideoSyncPlayback({ video: msg.video, playing: true, positionSec: Number(msg.positionSec) || 0 });
+    setTimeout(() => broadcastVideoState("load"), 350);
+    return;
+  }
+  if (!el || !videoState.currentVideo) return;
+  if (msg.action === "play") {
+    el.play().catch(() => {});
+  } else if (msg.action === "pause") {
+    el.pause();
+  } else if (msg.action === "seek" && Number.isFinite(Number(msg.positionSec))) {
+    el.currentTime = Math.max(0, Number(msg.positionSec));
+  }
+  broadcastVideoState(msg.action || "cmd");
+}
+
+function handleGuestVideoState(msg) {
+  const nowHost = Date.now() + (syncState.clockOffsetMs || 0);
+  const elapsedSec = msg.playing ? Math.max(0, (nowHost - (Number(msg.hostMs) || nowHost)) / 1000) : 0;
+  const targetSec = Math.max(0, (Number(msg.positionSec) || 0) + elapsedSec);
+  if (videoState.zone !== "video" || videoState.view !== "video-watch") {
+    setZone("video", { view: "video-watch" });
+  }
+  applyVideoSyncPlayback({
+    video: msg.video,
+    playing: Boolean(msg.playing),
+    positionSec: targetSec,
+  });
+  updateWatchPartyBanner();
+}
+
+function updateWatchPartyBanner() {
+  const box = document.getElementById("vwWatchPartyBox");
+  const status = document.getElementById("vwWatchPartyStatus");
+  if (!box) return;
+  const inRoom = syncState.status === "open";
+  box.hidden = !inRoom;
+  if (inRoom && status) {
+    const count = 1 + (syncState.peers?.length || 0);
+    status.textContent = `Sala ${formatRoomCode(syncState.code)} · ${count} dispositivo(s) viendo juntos. Cada quien puede ajustar su calidad (360p/720p).`;
+  }
+}
+
+export function requestVideoResync() {
+  if (syncState.status !== "open") return;
+  if (syncState.role === "guest") {
+    sendToHost({ t: "request-sync" });
+    toast("Resincronizando video con la sala…", "info", 1800);
+  } else if (syncState.role === "host") {
+    broadcastVideoState("resync");
+    toast("Sincronización enviada a todos los dispositivos.", "success", 1800);
+  }
+}
+
+function bindVideoSyncController() {
+  setVideoSyncController({
+    isInRoom() {
+      return syncState.status === "open";
+    },
+    onLocalVideoLoad(video) {
+      updateWatchPartyBanner();
+      if (syncState.status !== "open") return true;
+      if (syncState.role === "host") {
+        setTimeout(() => broadcastVideoState("load"), 350);
+        return true;
+      }
+      if (syncState.role === "guest") {
+        if (syncState.djOnly) {
+          toast("Modo DJ activo: solo el anfitrión controla el video de la sala.", "info", 2400);
+          return false;
+        }
+        sendToHost({ t: "video-cmd", action: "load", video, positionSec: 0 });
+        return false;
+      }
+      return true;
+    },
+    onLocalVideoEvent(kind) {
+      updateWatchPartyBanner();
+      if (syncState.status !== "open") return;
+      const el = getVideoElement();
+      if (syncState.role === "host") {
+        broadcastVideoState(kind);
+      } else if (syncState.role === "guest") {
+        if (syncState.djOnly) return;
+        sendToHost({
+          t: "video-cmd",
+          action: kind,
+          positionSec: Number((el?.currentTime || 0).toFixed(2)),
+        });
+      }
+    },
+  });
+
+  document.addEventListener("click", (ev) => {
+    if (ev.target.closest("#vwResyncBtn")) {
+      requestVideoResync();
+    } else if (ev.target.closest("#vwOpenChatBtn")) {
+      emit("chat:open");
+      document.querySelector("[data-chat-toggle], #chatFabBtn, #mobileChatBtn")?.click();
+    }
+  });
 }

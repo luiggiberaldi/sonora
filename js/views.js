@@ -14,10 +14,13 @@ import {
   clearHistory,
   createPlaylist,
   deletePlaylist,
+  extractArtistsFromTrack,
   favoriteTracks,
   getPlaylist,
   getTrackPlays,
+  hasStrongTaste,
   isAppOffline,
+  isOfflineSaved,
   normalizeArtistKey,
   offlineTracks,
   readViewCache,
@@ -31,6 +34,7 @@ import {
 import {
   cancelOfflineDownload,
   clearAllOffline,
+  downloadTracksBatch,
   formatBytes,
   formatSpeed,
   getActiveDownloads,
@@ -59,15 +63,25 @@ import {
   trackRow,
 } from "./ui.js";
 import { emit, on } from "./bus.js";
-import { playList, playShuffled } from "./audio.js";
-import { buildForYou, buildMoodMix, hasTasteData } from "./recommender.js";
+import { playList, playShuffled, playTrackAsMix } from "./audio.js";
+import {
+  buildDiverseListenAgain,
+  buildForYou,
+  buildMoodMix,
+  buildPersonalizedClusters,
+  buildPersonalizedMixShelf,
+  buildSessionVibeShelf,
+  hasTasteData,
+} from "./recommender.js";
 
 const dom = {};
 
 /* --------------------------- Principal (estilo YouTube Music) --------------------------- */
 
 let discoverAbort = null;
+let discoverDeferTimer = null;
 let moodAbort = null;
+let renderedClusters = [];
 
 function renderHomeMoods() {
   if (!dom.homeMoods) return;
@@ -78,13 +92,17 @@ function renderHomeMoods() {
   ).join("");
 }
 
-function ytmPickRow(track) {
+function ytmPickRow(track, { dismissible = false } = {}) {
   const uid = escapeHtml(track.uid);
   const title = escapeHtml(track.title);
-  const artist = escapeHtml(track.artist);
-  const metaParts = [artist];
+  const cleanArtist = extractArtistsFromTrack(track).primaryName || track.artist;
+  const metaParts = [cleanArtist];
   if (track.playCount > 0) metaParts.push(`${fmtCount(track.playCount)} vistas`);
   else if (track.duration > 0) metaParts.push(fmtTime(track.duration));
+  const exploreBadge = track._exploration ? `<span class="pick-tag">Nuevo para ti</span>` : "";
+  const dismissBtn = dismissible
+    ? `<button class="icon-btn ytm-pick-dismiss" type="button" data-action="dismiss-rec" data-uid="${uid}" aria-label="No me interesa ${title}" title="No me interesa">${icon("close")}</button>`
+    : "";
   return `
   <div class="ytm-pick-row" data-row-uid="${uid}">
     <button class="row-art ytm-pick-art art-box${track.artwork ? "" : " no-art"}" type="button" data-action="play" data-uid="${uid}" aria-label="Reproducir ${title}" aria-pressed="false">
@@ -93,13 +111,35 @@ function ytmPickRow(track) {
     </button>
     <button class="ytm-pick-text" type="button" data-action="play" data-uid="${uid}">
       <span class="ytm-pick-title" title="${title}">${title}</span>
-      <span class="ytm-pick-sub">${escapeHtml(metaParts.join(" · "))}</span>
+      <span class="ytm-pick-sub">${escapeHtml(metaParts.join(" · "))}${exploreBadge}</span>
     </button>
     <div class="ytm-pick-actions">
+      ${dismissBtn}
       ${likeButton(track)}
       <button class="icon-btn" type="button" data-action="track-menu" data-uid="${uid}" aria-label="Más opciones para ${title}" title="Más opciones">${icon("more")}</button>
     </div>
   </div>`;
+}
+
+function mixClusterCard(cluster) {
+  const arts = (cluster.artworks || []).slice(0, 4);
+  const isMosaic = arts.length >= 4;
+  const artHtml = isMosaic
+    ? `<div class="mix-card-mosaic">${arts.map((u) => `<img src="${escapeHtml(u)}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer">`).join("")}</div>`
+    : `<div class="mix-card-single">${arts[0] ? `<img src="${escapeHtml(arts[0])}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer">` : ""}</div>`;
+  return `
+  <button class="mix-card" type="button" data-action="play-cluster-mix" data-cluster-id="${escapeHtml(cluster.id)}">
+    <div class="mix-card-art">
+      ${artHtml}
+      <span class="mix-card-play" aria-hidden="true">${icon("play")}</span>
+      <span class="mix-card-count">${cluster.tracks.length} temas</span>
+    </div>
+    <div class="mix-card-meta">
+      <span class="mix-card-eyebrow">${escapeHtml(cluster.eyebrow)}</span>
+      <strong class="mix-card-title">${escapeHtml(cluster.title)}</strong>
+      <span class="mix-card-sub">${escapeHtml(cluster.subtitle)}</span>
+    </div>
+  </button>`;
 }
 
 function shelfSkeleton(count = 8) {
@@ -125,29 +165,27 @@ function getQuickPicksList() {
 }
 
 function getListenAgainList() {
-  const seen = new Set();
-  const list = [];
-  for (const entry of state.history) {
-    if (entry?.track?.uid && !seen.has(entry.track.uid)) {
-      seen.add(entry.track.uid);
-      list.push(entry.track);
-    }
-  }
-  for (const track of offlineTracks()) {
-    if (track?.uid && !seen.has(track.uid)) {
-      seen.add(track.uid);
-      list.push(track);
-    }
-  }
-  return list.slice(0, 16);
+  return buildDiverseListenAgain({ limit: 16, maxPerArtist: 2 });
 }
 
 function getMixesList(quickPicks) {
   const dismissed = state.taste.dismissed || {};
-  const quickUids = new Set((quickPicks || []).slice(0, 8).map((t) => t.uid));
+  const quickUids = new Set((quickPicks || []).map((t) => t.uid));
+
+  // Si hay perfil de gustos real, construir Mixes personalizados desde el Algoritmo v2 (sin tendencias ajenas)
+  if (hasStrongTaste()) {
+    const personal = buildPersonalizedMixShelf({ excludeUids: quickUids, limit: 12 });
+    if (personal.length >= 4) {
+      state.home.mixShelfTracks = personal;
+      return personal;
+    }
+  }
+
   const trends = (state.discover.tracks || []).filter((t) => t && !dismissed[t.uid]);
   const fresh = trends.filter((t) => !quickUids.has(t.uid));
-  return (fresh.length >= 4 ? fresh : trends).slice(0, 16);
+  const out = (fresh.length >= 4 ? fresh : trends).slice(0, 12);
+  state.home.mixShelfTracks = out;
+  return out;
 }
 
 function renderHome() {
@@ -183,14 +221,35 @@ function renderHome() {
       extraClass: "empty-state--compact",
     });
   } else {
-    dom.quickPicksGrid.innerHTML = quickPicks.map(ytmPickRow).join("");
+    dom.quickPicksGrid.innerHTML = quickPicks.map((t) => ytmPickRow(t, { dismissible: !activeMood })).join("");
   }
 
   if (dom.playQuickPicksBtn) {
     dom.playQuickPicksBtn.disabled = isQuickLoading || !quickPicks.length;
   }
+  if (dom.refreshForYouBtn) {
+    dom.refreshForYouBtn.hidden = Boolean(activeMood) || !hasTasteData();
+    dom.refreshForYouBtn.disabled = state.forYou.loading;
+  }
 
-  // Volver a escuchar
+  // Estantería viva: «Tu vibra de ahora» / «Porque escuchaste [Artista]»
+  if (dom.sessionVibeSection && dom.sessionVibeGrid) {
+    const quickUids = new Set(quickPicks.map((t) => t.uid));
+    const vibe = !activeMood && hasStrongTaste() ? buildSessionVibeShelf({ excludeUids: quickUids, limit: 12 }) : null;
+    if (vibe && vibe.tracks.length >= 3) {
+      state.home.sessionVibeTracks = vibe.tracks;
+      dom.sessionVibeSection.hidden = false;
+      if (dom.sessionVibeEyebrow) dom.sessionVibeEyebrow.textContent = vibe.eyebrow;
+      if (dom.sessionVibeTitle) dom.sessionVibeTitle.textContent = vibe.title;
+      dom.sessionVibeGrid.innerHTML = vibe.tracks.map((t) => ytmPickRow(t, { dismissible: true })).join("");
+    } else {
+      state.home.sessionVibeTracks = [];
+      dom.sessionVibeSection.hidden = true;
+      dom.sessionVibeGrid.innerHTML = "";
+    }
+  }
+
+  // Volver a escuchar (diversificado: máx 2 canciones por artista)
   if (dom.listenAgainSection && dom.listenAgainGrid) {
     const listenAgain = getListenAgainList();
     if (listenAgain.length >= 2) {
@@ -202,20 +261,51 @@ function renderHome() {
     }
   }
 
-  // Mixes de canciones
+  // Mixes personalizados (tarjetas por clúster de co-escucha + filas personalizadas)
+  if (dom.clusterMixesGrid) {
+    renderedClusters = hasStrongTaste() ? buildPersonalizedClusters({ maxClusters: 4 }) : [];
+    if (renderedClusters.length) {
+      dom.clusterMixesGrid.hidden = false;
+      dom.clusterMixesGrid.innerHTML = renderedClusters.map(mixClusterCard).join("");
+    } else {
+      dom.clusterMixesGrid.hidden = true;
+      dom.clusterMixesGrid.innerHTML = "";
+    }
+  }
+
   if (dom.mixesGrid) {
     const mixes = getMixesList(quickPicks);
-    if (state.discover.loading && !mixes.length) {
+    const isPersonalizedMixes = hasStrongTaste();
+    if (dom.mixesEyebrow) {
+      dom.mixesEyebrow.textContent = isPersonalizedMixes ? "Mixes personalizados" : "Explorar";
+    }
+    if (dom.mixesTitle) {
+      dom.mixesTitle.textContent = isPersonalizedMixes ? "Hechos para ti" : "Mixes de canciones";
+    }
+    if (state.discover.loading && !mixes.length && !isPersonalizedMixes) {
       dom.mixesGrid.innerHTML = shelfSkeleton(8);
-    } else if (state.discover.error && !mixes.length) {
+    } else if (state.discover.error && !mixes.length && !isPersonalizedMixes) {
       dom.mixesGrid.innerHTML = errorState(state.discover.error, { retryAction: "retry-discover" });
     } else if (!mixes.length) {
       dom.mixesGrid.innerHTML = "";
     } else {
-      dom.mixesGrid.innerHTML = mixes.map(ytmPickRow).join("");
+      dom.mixesGrid.innerHTML = mixes.map((t) => ytmPickRow(t, { dismissible: isPersonalizedMixes })).join("");
     }
     if (dom.playMixesBtn) {
       dom.playMixesBtn.disabled = !mixes.length;
+    }
+  }
+
+  // Tendencias en tu región (separadas limpiamente al final cuando ya tienes perfil)
+  if (dom.regionalTrendsSection && dom.regionalTrendsGrid) {
+    const dismissed = state.taste.dismissed || {};
+    const trends = (state.discover.tracks || []).filter((t) => t && !dismissed[t.uid]).slice(0, 12);
+    if (hasStrongTaste() && trends.length >= 4) {
+      dom.regionalTrendsSection.hidden = false;
+      dom.regionalTrendsGrid.innerHTML = trends.map((t) => ytmPickRow(t)).join("");
+    } else {
+      dom.regionalTrendsSection.hidden = true;
+      dom.regionalTrendsGrid.innerHTML = "";
     }
   }
 
@@ -264,8 +354,9 @@ async function loadHomeMood(moodId) {
   }
 }
 
-async function loadDiscover() {
+async function loadDiscover({ immediate = false } = {}) {
   discoverAbort?.abort();
+  clearTimeout(discoverDeferTimer);
   const controller = new AbortController();
   discoverAbort = controller;
   const d = state.discover;
@@ -288,6 +379,16 @@ async function loadDiscover() {
         return;
       }
     }
+  }
+
+  // Si el usuario ya tiene perfil fuerte, diferimos 1.2 s las tendencias regionales para dar prioridad total a «Para ti».
+  if (!immediate && isDefaultFeed && hasStrongTaste() && !showedCached) {
+    discoverDeferTimer = setTimeout(() => {
+      if (discoverAbort === controller && !controller.signal.aborted) {
+        loadDiscover({ immediate: true });
+      }
+    }, 1200);
+    return;
   }
 
   if (!showedCached) {
@@ -390,6 +491,7 @@ let suggestAbort = null;
 let collectionAbort = null;
 let searchDebounce = null;
 let suggestDebounce = null;
+let suggestPending = false;
 let suggestState = { open: false, items: [], activeIndex: -1, query: "" };
 
 export function getVisibleSearchResults() {
@@ -488,14 +590,29 @@ function personalizeSearchResults(tracks, query) {
 }
 
 function highlightMatch(text, query) {
-  const safe = escapeHtml(text);
+  const str = String(text || "");
   const q = String(query || "").trim();
-  if (!q) return safe;
-  const idx = text.toLowerCase().indexOf(q.toLowerCase());
-  if (idx < 0) return safe;
-  const before = escapeHtml(text.slice(0, idx));
-  const match = escapeHtml(text.slice(idx, idx + q.length));
-  const after = escapeHtml(text.slice(idx + q.length));
+  if (!q) return escapeHtml(str);
+  const strip = (s) => s.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+  const qNorm = strip(q);
+  if (!qNorm) return escapeHtml(str);
+  const chars = Array.from(str);
+  let normStr = "";
+  const map = [];
+  for (let i = 0; i < chars.length; i++) {
+    const piece = strip(chars[i]);
+    for (let j = 0; j < piece.length; j++) {
+      normStr += piece[j];
+      map.push(i);
+    }
+  }
+  const idx = normStr.indexOf(qNorm);
+  if (idx < 0) return escapeHtml(str);
+  const startChar = map[idx];
+  const endChar = map[idx + qNorm.length - 1] + 1;
+  const before = escapeHtml(chars.slice(0, startChar).join(""));
+  const match = escapeHtml(chars.slice(startChar, endChar).join(""));
+  const after = escapeHtml(chars.slice(endChar).join(""));
   return `${before}<strong class="suggest-hl">${match}</strong>${after}`;
 }
 
@@ -517,12 +634,17 @@ function renderSuggestDropdown() {
     return;
   }
   const q = suggestState.query;
+  let localHeaderShown = false;
   const html = suggestState.items
     .map((item, idx) => {
       const active = idx === suggestState.activeIndex ? " is-active" : "";
       if (item.type === "local") {
         const t = item.track;
-        return `
+        const header = !localHeaderShown
+          ? `<div class="suggest-section-label" aria-hidden="true">En tu biblioteca</div>`
+          : "";
+        localHeaderShown = true;
+        return `${header}
         <div class="suggest-row suggest-row--local${active}" role="option" aria-selected="${idx === suggestState.activeIndex}" data-suggest-idx="${idx}">
           <button class="suggest-main" type="button" data-suggest-play-uid="${escapeHtml(t.uid)}">
             <span class="suggest-thumb${t.artwork ? "" : " no-art"}">
@@ -536,13 +658,20 @@ function renderSuggestDropdown() {
         </div>`;
       }
       const ic = item.type === "recent" ? icon("history") : icon("search");
+      const removeBtn =
+        item.type === "recent"
+          ? `<button class="suggest-action suggest-remove" type="button" data-suggest-remove-recent="${escapeHtml(item.text)}" aria-label="Quitar ${escapeHtml(item.text)} de recientes" title="Quitar de recientes">${icon("close")}</button>`
+          : "";
       return `
       <div class="suggest-row${active}" role="option" aria-selected="${idx === suggestState.activeIndex}" data-suggest-idx="${idx}">
         <button class="suggest-main" type="button" data-suggestion="${escapeHtml(item.text)}">
           <span class="suggest-ic" aria-hidden="true">${ic}</span>
           <span class="suggest-text">${highlightMatch(item.text, q)}</span>
         </button>
-        <button class="suggest-fill" type="button" data-suggest-fill="${escapeHtml(item.text)}" aria-label="Completar ${escapeHtml(item.text)}" title="Completar">↖</button>
+        <div class="suggest-actions">
+          ${removeBtn}
+          <button class="suggest-action suggest-fill" type="button" data-suggest-fill="${escapeHtml(item.text)}" aria-label="Completar ${escapeHtml(item.text)}" title="Completar">${icon("arrowUpLeft")}</button>
+        </div>
       </div>`;
     })
     .join("");
@@ -554,11 +683,13 @@ function renderSuggestDropdown() {
 async function loadSuggestions(rawQuery) {
   const q = String(rawQuery || "").trim();
   suggestAbort?.abort();
+  suggestPending = false;
   if (!q || document.activeElement !== dom.searchInput) {
     closeSuggestDropdown();
     return;
   }
 
+  const offline = isAppOffline();
   const qNorm = normalizeSearchText(q);
   const buildCombined = (ytList) => {
     const items = [];
@@ -574,10 +705,11 @@ async function loadSuggestions(rawQuery) {
       if (!seen.has(term.toLowerCase())) {
         seen.add(term.toLowerCase());
         items.push({ type: "yt", text: term });
-        if (items.length >= 8) break;
+        if (items.length >= 6) break;
       }
     }
-    const localTracks = findLocalLibraryMatches(q, 2);
+    const localLimit = offline ? 6 : 2;
+    const localTracks = findLocalLibraryMatches(q, localLimit);
     for (const track of localTracks) {
       items.push({ type: "local", track, text: `${track.title} ${track.artist}` });
     }
@@ -589,10 +721,11 @@ async function loadSuggestions(rawQuery) {
   suggestState = { open: immediate.length > 0, items: immediate, activeIndex: -1, query: q };
   if (immediate.length) renderSuggestDropdown();
 
-  if (isAppOffline()) return;
+  if (offline) return;
 
   const controller = new AbortController();
   suggestAbort = controller;
+  suggestPending = true;
   try {
     const ytSuggestions = await suggestSearch(q, { signal: controller.signal });
     if (controller.signal.aborted || document.activeElement !== dom.searchInput) return;
@@ -601,6 +734,8 @@ async function loadSuggestions(rawQuery) {
     renderSuggestDropdown();
   } catch {
     // Silencioso: si falla suggest, mantenemos locales/recientes o cerramos
+  } finally {
+    if (suggestAbort === controller) suggestPending = false;
   }
 }
 
@@ -1130,10 +1265,77 @@ function paginationBarHtml(key, pg, viewName) {
 
 /* --------------------------------- Favoritos ---------------------------------- */
 
+let favSelectMode = false;
+const favSelectedUids = new Set();
+
+function favSelectableRow(track) {
+  const uid = escapeHtml(track.uid);
+  const title = escapeHtml(track.title);
+  const cleanArtist = extractArtistsFromTrack(track).primaryName || track.artist;
+  const sub = escapeHtml([cleanArtist, track.album].filter(Boolean).join(" · "));
+  const saved = isOfflineSaved(track.uid);
+  const checked = favSelectedUids.has(track.uid);
+  return `
+  <div class="fav-select-row${checked ? " is-selected" : ""}" data-action="fav-toggle-item" data-uid="${uid}" role="checkbox" aria-checked="${checked}" tabindex="0">
+    <span class="fav-select-check" aria-hidden="true">${checked ? icon("check") : ""}</span>
+    <span class="row-art ytm-pick-art art-box${track.artwork ? "" : " no-art"}">
+      ${track.artwork ? `<img src="${escapeHtml(track.artwork)}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer">` : ""}
+    </span>
+    <div class="fav-select-text">
+      <span class="fav-select-title" title="${title}">${title}</span>
+      <span class="fav-select-sub">${sub}</span>
+    </div>
+    <span class="fav-select-status">${saved ? `<span class="fav-saved-pill">${icon("check")} Guardada</span>` : "Sin descargar"}</span>
+  </div>`;
+}
+
+async function runFavoritesBatchDownload(tracksToDownload) {
+  const pending = (tracksToDownload || []).filter((t) => t?.uid && !isOfflineSaved(t.uid));
+  if (!pending.length) {
+    toast("Esas canciones ya están descargadas sin conexión.", "info", 2400);
+    return;
+  }
+  if (isAppOffline()) {
+    toast("Necesitas conexión a internet para descargar canciones.", "error", 3000);
+    return;
+  }
+  const approxMb = Math.max(4, Math.round(pending.length * 3.8));
+  if (pending.length > 10) {
+    const ok = window.confirm(
+      `¿Descargar ${pending.length} canciones favoritas para escuchar sin conexión (~${approxMb} MB aprox.)?`
+    );
+    if (!ok) return;
+  }
+  favSelectMode = false;
+  favSelectedUids.clear();
+  renderFavorites();
+  toast(
+    `Descargando ${pending.length} ${pending.length === 1 ? "canción" : "canciones"} en segundo plano…`,
+    "info",
+    3200
+  );
+  const summary = await downloadTracksBatch(pending, { concurrency: 1, delayMs: 1200 });
+  if (summary.downloaded > 0) {
+    const extra = [];
+    if (summary.failed > 0) extra.push(`${summary.failed} fallaron`);
+    if (summary.cancelled > 0) extra.push(`${summary.cancelled} canceladas`);
+    toast(
+      `Listo: ${summary.downloaded} ${summary.downloaded === 1 ? "favorito guardado" : "favoritos guardados"} sin conexión${extra.length ? ` (${extra.join(", ")})` : ""}`,
+      "success",
+      4200
+    );
+  } else if (summary.failed > 0) {
+    toast("No se pudieron descargar los favoritos. Comprueba tu conexión.", "error", 3800);
+  }
+  if (state.view === "favorites") renderFavorites();
+}
+
 function renderFavorites() {
   if (!dom.favoritesBody) return;
   const tracks = favoriteTracks();
   if (!tracks.length) {
+    favSelectMode = false;
+    favSelectedUids.clear();
     dom.favoritesBody.innerHTML = emptyState({
       iconName: "heart",
       title: "Aún no tienes favoritos",
@@ -1143,15 +1345,49 @@ function renderFavorites() {
     });
   } else {
     const pg = paginateItems(tracks, "favorites");
+    const pendingTracks = tracks.filter((t) => !isOfflineSaved(t.uid));
+    // Limpiar UIDs seleccionados que ya no estén en favoritos
+    const favUidSet = new Set(tracks.map((t) => t.uid));
+    for (const uid of [...favSelectedUids]) {
+      if (!favUidSet.has(uid)) favSelectedUids.delete(uid);
+    }
+
+    const downloadControls = favSelectMode
+      ? `<button class="btn btn-ghost btn-sm" type="button" data-action="fav-toggle-select">Cancelar</button>`
+      : pendingTracks.length > 0
+        ? `<button class="btn btn-ghost btn-sm" type="button" data-action="fav-download-all" title="Descargar todos los favoritos pendientes">${icon("download")} Descargar todos (${pendingTracks.length})</button>
+           <button class="btn btn-ghost btn-sm" type="button" data-action="fav-toggle-select" title="Elegir qué favoritos descargar">${icon("check")} Seleccionar</button>`
+        : `<span class="fav-all-saved">${icon("check")} Todos descargados</span>`;
+
+    const selectionBar = favSelectMode
+      ? `<div class="fav-select-bar" role="region" aria-label="Descarga por selección">
+          <span class="fav-select-count"><strong>${favSelectedUids.size}</strong> ${favSelectedUids.size === 1 ? "seleccionada" : "seleccionadas"}</span>
+          <div class="fav-select-actions">
+            <button class="btn btn-ghost btn-sm" type="button" data-action="fav-select-page">Esta página</button>
+            ${pendingTracks.length ? `<button class="btn btn-ghost btn-sm" type="button" data-action="fav-select-pending">Pendientes (${pendingTracks.length})</button>` : ""}
+            ${favSelectedUids.size ? `<button class="btn btn-ghost btn-sm" type="button" data-action="fav-select-clear">Limpiar</button>` : ""}
+            <button class="btn btn-primary btn-sm" type="button" data-action="fav-download-selected"${favSelectedUids.size ? "" : " disabled"}>
+              ${icon("download")} Descargar (${favSelectedUids.size})
+            </button>
+          </div>
+        </div>`
+      : "";
+
+    const bodyHtml = favSelectMode
+      ? `<div class="fav-select-list">${pg.slice.map(favSelectableRow).join("")}</div>`
+      : `<div data-context="favorites">${trackList(pg.slice)}</div>`;
+
     dom.favoritesBody.innerHTML = `
       <div class="collection-toolbar">
         <p class="collection-count">${icon("heart")} <strong>${tracks.length}</strong> ${tracks.length === 1 ? "canción guardada" : "canciones guardadas"}</p>
         <div class="toolbar-actions">
           <button class="btn btn-primary btn-sm" type="button" data-action="play-favorites">${icon("play")} Reproducir todo</button>
           <button class="btn btn-ghost btn-sm" type="button" data-action="shuffle-favorites">${icon("shuffle")} Aleatorio</button>
+          ${downloadControls}
         </div>
       </div>
-      <div data-context="favorites">${trackList(pg.slice)}</div>
+      ${selectionBar}
+      ${bodyHtml}
       ${paginationBarHtml("favorites", pg, "favorites")}`;
   }
   emit("views:rendered", { view: "favorites" });
@@ -1869,6 +2105,18 @@ function handleClick(event) {
     closeSuggestDropdown();
   }
 
+  const removeSuggestRecentBtn = target.closest("[data-suggest-remove-recent]");
+  if (removeSuggestRecentBtn) {
+    event.preventDefault();
+    const term = removeSuggestRecentBtn.dataset.suggestRemoveRecent || "";
+    if (term) {
+      removeRecentSearch(term);
+      dom.searchInput?.focus({ preventScroll: true });
+      loadSuggestions(state.search.query);
+    }
+    return;
+  }
+
   const fillBtn = target.closest("[data-suggest-fill]");
   if (fillBtn) {
     event.preventDefault();
@@ -1965,8 +2213,16 @@ function handleClick(event) {
         loadForYou({ force: true });
       }
       break;
+    case "refresh-foryou":
+      loadForYou({ force: true });
+      break;
     case "play-quick-picks": {
       const list = getQuickPicksList();
+      if (list.length) playList(list, 0);
+      break;
+    }
+    case "play-session-vibe": {
+      const list = state.home.sessionVibeTracks || [];
       if (list.length) playList(list, 0);
       break;
     }
@@ -1975,8 +2231,23 @@ function handleClick(event) {
       if (list.length) playList(list, 0);
       break;
     }
+    case "play-cluster-mix": {
+      const cid = actionEl.dataset.clusterId || "";
+      const cluster = renderedClusters.find((c) => c.id === cid);
+      if (cluster?.tracks?.length) {
+        if (cluster.tracks.length >= 6) playList(cluster.tracks, 0);
+        else playTrackAsMix(cluster.seedTrack || cluster.tracks[0]);
+      }
+      break;
+    }
     case "play-mixes": {
       const list = getMixesList(getQuickPicksList());
+      if (list.length) playList(list, 0);
+      break;
+    }
+    case "play-regional-trends": {
+      const dismissed = state.taste.dismissed || {};
+      const list = (state.discover.tracks || []).filter((t) => t && !dismissed[t.uid]);
       if (list.length) playList(list, 0);
       break;
     }
@@ -2022,6 +2293,50 @@ function handleClick(event) {
     case "shuffle-favorites": {
       const tracks = favoriteTracks();
       if (tracks.length) playShuffled(tracks);
+      break;
+    }
+    case "fav-download-all": {
+      runFavoritesBatchDownload(favoriteTracks());
+      break;
+    }
+    case "fav-toggle-select": {
+      favSelectMode = !favSelectMode;
+      if (!favSelectMode) favSelectedUids.clear();
+      renderFavorites();
+      break;
+    }
+    case "fav-toggle-item": {
+      const uid = actionEl.dataset.uid || "";
+      if (uid) {
+        if (favSelectedUids.has(uid)) favSelectedUids.delete(uid);
+        else favSelectedUids.add(uid);
+        renderFavorites();
+      }
+      break;
+    }
+    case "fav-select-page": {
+      const pg = paginateItems(favoriteTracks(), "favorites");
+      for (const t of pg.slice) {
+        if (t?.uid && !isOfflineSaved(t.uid)) favSelectedUids.add(t.uid);
+      }
+      renderFavorites();
+      break;
+    }
+    case "fav-select-pending": {
+      for (const t of favoriteTracks()) {
+        if (t?.uid && !isOfflineSaved(t.uid)) favSelectedUids.add(t.uid);
+      }
+      renderFavorites();
+      break;
+    }
+    case "fav-select-clear": {
+      favSelectedUids.clear();
+      renderFavorites();
+      break;
+    }
+    case "fav-download-selected": {
+      const selected = favoriteTracks().filter((t) => favSelectedUids.has(t.uid));
+      runFavoritesBatchDownload(selected);
       break;
     }
     case "toggle-new-playlist":
@@ -2230,11 +2545,21 @@ export function initViews() {
     quickPicksTitle: document.getElementById("quickPicksTitle"),
     quickPicksEyebrow: document.getElementById("quickPicksEyebrow"),
     quickPicksGrid: document.getElementById("quickPicksGrid"),
+    refreshForYouBtn: document.getElementById("refreshForYouBtn"),
     playQuickPicksBtn: document.getElementById("playQuickPicksBtn"),
+    sessionVibeSection: document.getElementById("sessionVibeSection"),
+    sessionVibeEyebrow: document.getElementById("sessionVibeEyebrow"),
+    sessionVibeTitle: document.getElementById("sessionVibeTitle"),
+    sessionVibeGrid: document.getElementById("sessionVibeGrid"),
     listenAgainSection: document.getElementById("listenAgainSection"),
     listenAgainGrid: document.getElementById("listenAgainGrid"),
+    clusterMixesGrid: document.getElementById("clusterMixesGrid"),
+    mixesEyebrow: document.getElementById("mixesEyebrow"),
+    mixesTitle: document.getElementById("mixesTitle"),
     mixesGrid: document.getElementById("mixesGrid"),
     playMixesBtn: document.getElementById("playMixesBtn"),
+    regionalTrendsSection: document.getElementById("regionalTrendsSection"),
+    regionalTrendsGrid: document.getElementById("regionalTrendsGrid"),
     searchBoxWrap: document.getElementById("searchBoxWrap"),
     searchForm: document.getElementById("searchForm"),
     searchInput: document.getElementById("searchInput"),
@@ -2256,7 +2581,7 @@ export function initViews() {
   });
 
   searchDebounce = debounce(() => {
-    if (suggestState.open && suggestState.activeIndex >= 0) return;
+    if (suggestState.open || suggestPending) return;
     runSearch();
   }, 460);
 
@@ -2278,10 +2603,12 @@ export function initViews() {
       event.preventDefault();
       suggestState.activeIndex = (suggestState.activeIndex + 1) % suggestState.items.length;
       renderSuggestDropdown();
+      dom.searchSuggestDropdown?.querySelector(".suggest-row.is-active")?.scrollIntoView({ block: "nearest" });
     } else if (event.key === "ArrowUp") {
       event.preventDefault();
       suggestState.activeIndex = (suggestState.activeIndex - 1 + suggestState.items.length) % suggestState.items.length;
       renderSuggestDropdown();
+      dom.searchSuggestDropdown?.querySelector(".suggest-row.is-active")?.scrollIntoView({ block: "nearest" });
     } else if (event.key === "Escape") {
       event.preventDefault();
       closeSuggestDropdown();
@@ -2322,10 +2649,18 @@ export function initViews() {
     if (state.view === "discover" && !hasTasteData()) renderForYou();
   });
 
+  const refreshHomeLive = debounce(() => {
+    if (state.view === "discover") renderHome();
+  }, 350);
+
   on("tastechange", () => {
     if (state.view === "library") renderLibrary();
-    if (state.view === "discover" && !state.forYou.tracks.length && !state.forYou.loading && hasTasteData()) {
-      loadForYou();
+    if (state.view === "discover") {
+      if (!state.forYou.tracks.length && !state.forYou.loading && hasTasteData()) {
+        loadForYou();
+      } else {
+        refreshHomeLive();
+      }
     }
   });
 
@@ -2349,6 +2684,7 @@ export function initViews() {
 
   on("offlinechange", () => {
     if (state.view === "library") renderLibrary();
+    if (state.view === "favorites") renderFavorites();
     if (state.view === "playlists" && !state.playlistsUI.openId) renderPlaylists();
   });
 
