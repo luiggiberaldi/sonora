@@ -1,22 +1,12 @@
-// Sonora — Transferencia P2P (WebRTC) de biblioteca y algoritmo sin Firewall ni misma Wi-Fi.
-// Usa el mismo servidor de señalización PeerJS + STUN que Sala Sonora, pero en un canal efímero dedicado.
+// Sonora — Transferencia instantánea y cifrada de extremo a extremo (AES-GCM-256)
+// de biblioteca y algoritmo entre dispositivos, sin Firewall y sin requerir la misma Wi-Fi.
+// Usa un relay HTTPS efímero (ntfy.sh) que solo almacena bytes cifrados opacos.
 
-const SIGNAL_HOST = "0.peerjs.com";
-const SIGNAL_PATH = "/peerjs";
-const SIGNAL_KEY = "peerjs";
-const BACKUP_PEER_PREFIX = "sonora-bk-";
+const RELAY_BASE = "https://ntfy.sh";
 const CODE_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"; // Sin 0/O ni 1/I/L
-const CHUNK_SIZE = 12000;
-const SHARE_TTL_MS = 10 * 60 * 1000;
-
-const RTC_CONFIG = {
-  iceServers: [
-    { urls: "stun:stun.l.google.com:19302" },
-    { urls: "stun:stun1.l.google.com:19302" },
-    { urls: "stun:stun2.l.google.com:19302" },
-    { urls: "stun:stun.cloudflare.com:3478" },
-  ],
-};
+const TOPIC_SALT = "sonora:e2e:topic:v2";
+const KEY_SALT = "sonora:e2e:aes256:v2";
+const MAX_PAYLOAD_BYTES = 4 * 1024 * 1024; // 4 MB
 
 function randomFromAlphabet(len) {
   let out = "";
@@ -55,344 +45,245 @@ export function normalizeP2PBackupCode(raw) {
   return "";
 }
 
-function openSignalSocket(peerId, timeoutMs = 10000) {
-  return new Promise((resolve, reject) => {
-    const token = randomFromAlphabet(12).toLowerCase();
-    const url = `wss://${SIGNAL_HOST}${SIGNAL_PATH}?key=${SIGNAL_KEY}&id=${encodeURIComponent(peerId)}&token=${encodeURIComponent(token)}`;
-    let settled = false;
-    let ws;
-    try {
-      ws = new WebSocket(url);
-    } catch {
-      reject(new Error("Este navegador no permite abrir la conexión P2P."));
-      return;
-    }
+async function sha256Bytes(text) {
+  const data = new TextEncoder().encode(text);
+  const hash = await crypto.subtle.digest("SHA-256", data);
+  return new Uint8Array(hash);
+}
 
-    const timer = setTimeout(() => {
-      if (!settled) {
-        settled = true;
-        try { ws.close(); } catch { /* noop */ }
-        reject(new Error("No se pudo conectar al servidor de enlace P2P. Comprueba tu conexión a internet."));
-      }
-    }, timeoutMs);
+function bytesToHex(bytes) {
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+}
 
-    ws.addEventListener("message", (ev) => {
-      let msg = null;
-      try { msg = JSON.parse(String(ev.data || "")); } catch { return; }
-      if (!msg || typeof msg !== "object") return;
-      if (msg.type === "OPEN" && !settled) {
-        settled = true;
-        clearTimeout(timer);
-        resolve(ws);
-      } else if ((msg.type === "ID-TAKEN" || msg.type === "ERROR") && !settled) {
-        settled = true;
-        clearTimeout(timer);
-        try { ws.close(); } catch { /* noop */ }
-        reject(new Error(msg.payload?.msg || "No se pudo reservar el código de transferencia."));
-      }
-    });
+function bytesToBase64(bytes) {
+  let bin = "";
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    bin += String.fromCharCode(...bytes.subarray(i, i + chunk));
+  }
+  return btoa(bin);
+}
 
-    ws.addEventListener("error", () => {
-      if (!settled) {
-        settled = true;
-        clearTimeout(timer);
-        reject(new Error("No se pudo establecer el enlace P2P. Verifica tu conexión a internet."));
-      }
-    });
+function base64ToBytes(b64) {
+  const bin = atob(b64);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
 
-    ws.addEventListener("close", () => {
-      if (!settled) {
-        settled = true;
-        clearTimeout(timer);
-        reject(new Error("La conexión P2P se cerró antes de completarse."));
-      }
-    });
+async function deriveTopicAndKey(code) {
+  const topicHash = await sha256Bytes(`${TOPIC_SALT}:${code}`);
+  const topic = `sonora-bk-${bytesToHex(topicHash).slice(0, 18)}`;
+  const keyRaw = await sha256Bytes(`${KEY_SALT}:${code}`);
+  const aesKey = await crypto.subtle.importKey(
+    "raw",
+    keyRaw,
+    { name: "AES-GCM" },
+    false,
+    ["encrypt", "decrypt"]
+  );
+  return { topic, aesKey };
+}
+
+async function maybeGzip(bytes) {
+  if (typeof CompressionStream === "undefined") return { gzipped: false, bytes };
+  try {
+    const cs = new CompressionStream("gzip");
+    const writer = cs.writable.getWriter();
+    writer.write(bytes);
+    writer.close();
+    const compressed = new Uint8Array(await new Response(cs.readable).arrayBuffer());
+    if (compressed.length < bytes.length) return { gzipped: true, bytes: compressed };
+  } catch {
+    /* fallback sin compresión */
+  }
+  return { gzipped: false, bytes };
+}
+
+async function maybeGunzip(bytes, gzipped) {
+  if (!gzipped) return bytes;
+  if (typeof DecompressionStream === "undefined") {
+    throw new Error("Tu navegador no soporta descompresión gzip para este respaldo.");
+  }
+  const ds = new DecompressionStream("gzip");
+  const writer = ds.writable.getWriter();
+  writer.write(bytes);
+  writer.close();
+  return new Uint8Array(await new Response(ds.readable).arrayBuffer());
+}
+
+async function encryptBackupPayload(payload, code) {
+  const jsonBytes = new TextEncoder().encode(JSON.stringify(payload));
+  if (jsonBytes.length > MAX_PAYLOAD_BYTES) {
+    throw new Error("El respaldo supera el límite de 4 MB. Usa Exportar respaldo (.json).");
+  }
+  const { gzipped, bytes } = await maybeGzip(jsonBytes);
+  const { topic, aesKey } = await deriveTopicAndKey(code);
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const cipherBuf = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, aesKey, bytes);
+  const envelope = JSON.stringify({
+    v: 2,
+    gz: gzipped ? 1 : 0,
+    iv: bytesToBase64(iv),
+    ct: bytesToBase64(new Uint8Array(cipherBuf)),
   });
+  return { topic, envelope };
 }
 
-function sendSignal(ws, payload) {
-  if (ws && ws.readyState === WebSocket.OPEN) {
-    ws.send(JSON.stringify(payload));
+async function decryptBackupEnvelope(envelopeText, code) {
+  let env = null;
+  try {
+    env = JSON.parse(String(envelopeText || ""));
+  } catch {
+    throw new Error("El respaldo recibido no tiene un formato válido.");
   }
-}
-
-async function sendPayloadOverChannel(dc, jsonStr, onProgress) {
-  const totalChunks = Math.max(1, Math.ceil(jsonStr.length / CHUNK_SIZE));
-  dc.send(JSON.stringify({ type: "meta", totalChunks, totalChars: jsonStr.length }));
-  for (let i = 0; i < totalChunks; i++) {
-    if (dc.readyState !== "open") throw new Error("El canal P2P se cerró durante el envío.");
-    while (dc.bufferedAmount > 128 * 1024) {
-      await new Promise((r) => setTimeout(r, 20));
-      if (dc.readyState !== "open") throw new Error("El canal P2P se cerró durante el envío.");
-    }
-    const slice = jsonStr.slice(i * CHUNK_SIZE, (i + 1) * CHUNK_SIZE);
-    dc.send(JSON.stringify({ type: "chunk", index: i, data: slice }));
-    if (typeof onProgress === "function") {
-      onProgress(Math.round(((i + 1) / totalChunks) * 100));
-    }
+  if (!env || env.v !== 2 || !env.iv || !env.ct) {
+    throw new Error("El respaldo recibido está incompleto o corrupto.");
   }
-  dc.send(JSON.stringify({ type: "done" }));
+  const { aesKey } = await deriveTopicAndKey(code);
+  const iv = base64ToBytes(env.iv);
+  const ct = base64ToBytes(env.ct);
+  let plainBytes;
+  try {
+    const plainBuf = await crypto.subtle.decrypt({ name: "AES-GCM", iv }, aesKey, ct);
+    plainBytes = new Uint8Array(plainBuf);
+  } catch {
+    throw new Error("No se pudo descifrar el respaldo. Revisa que el código sea correcto.");
+  }
+  const decodedBytes = await maybeGunzip(plainBytes, Boolean(env.gz));
+  const text = new TextDecoder().decode(decodedBytes);
+  const parsed = JSON.parse(text);
+  if (!parsed || typeof parsed !== "object") {
+    throw new Error("El respaldo descifrado no es válido.");
+  }
+  return parsed;
 }
 
-export async function startP2PBackupShare(payload, { onStatus, onSent } = {}) {
-  const jsonStr = JSON.stringify(payload);
+export async function startP2PBackupShare(payload, { onStatus } = {}) {
+  if (typeof crypto === "undefined" || !crypto.subtle) {
+    throw new Error("Este entorno no soporta cifrado WebCrypto para transferencia segura.");
+  }
   const code = randomFromAlphabet(6);
-  const myPeerId = `${BACKUP_PEER_PREFIX}${code}`;
-  const ws = await openSignalSocket(myPeerId);
+  if (typeof onStatus === "function") onStatus("Cifrando y preparando código…");
 
-  const peers = new Map();
-  let stopped = false;
+  const { topic, envelope } = await encryptBackupPayload(payload, code);
 
-  const heartbeat = setInterval(() => {
-    sendSignal(ws, { type: "HEARTBEAT" });
-  }, 20000);
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 15000);
+  let resp;
+  try {
+    resp = await fetch(`${RELAY_BASE}/${encodeURIComponent(topic)}`, {
+      method: "PUT",
+      headers: {
+        Filename: "sonora-backup.enc",
+        "Content-Type": "text/plain; charset=utf-8",
+      },
+      body: envelope,
+      signal: controller.signal,
+    });
+  } catch {
+    throw new Error("No se pudo subir el respaldo cifrado. Comprueba tu conexión a internet.");
+  } finally {
+    clearTimeout(timer);
+  }
 
-  const stop = () => {
-    if (stopped) return;
-    stopped = true;
-    clearInterval(heartbeat);
-    clearTimeout(ttlTimer);
-    for (const entry of peers.values()) {
-      try { entry.dc?.close(); } catch { /* noop */ }
-      try { entry.pc?.close(); } catch { /* noop */ }
-    }
-    peers.clear();
-    try { ws.close(); } catch { /* noop */ }
-  };
+  if (!resp.ok) {
+    throw new Error(`El servidor de transferencia respondió ${resp.status}. Intenta de nuevo.`);
+  }
 
-  const ttlTimer = setTimeout(() => {
-    stop();
-    if (typeof onStatus === "function") onStatus("Código expirado. Genera uno nuevo si aún lo necesitas.");
-  }, SHARE_TTL_MS);
-
-  ws.addEventListener("message", async (ev) => {
-    if (stopped) return;
-    let msg = null;
-    try { msg = JSON.parse(String(ev.data || "")); } catch { return; }
-    if (!msg || typeof msg !== "object") return;
-    const src = String(msg.src || "");
-    if (!src) return;
-
-    if (msg.type === "OFFER" && msg.payload?.sdp) {
-      const connId = msg.payload.connectionId || `bk_${randomFromAlphabet(6)}`;
-      const pc = new RTCPeerConnection(RTC_CONFIG);
-      const entry = { pc, dc: null, remoteReady: false, pending: [] };
-      peers.set(src, entry);
-
-      pc.onicecandidate = (e) => {
-        if (e.candidate && !stopped) {
-          sendSignal(ws, {
-            type: "CANDIDATE",
-            dst: src,
-            payload: { candidate: e.candidate, connectionId: connId, type: "data" },
-          });
-        }
-      };
-
-      pc.ondatachannel = (e) => {
-        const dc = e.channel;
-        entry.dc = dc;
-        dc.onopen = async () => {
-          if (typeof onStatus === "function") onStatus("Dispositivo conectado. Enviando respaldo…");
-          try {
-            await sendPayloadOverChannel(dc, jsonStr, (pct) => {
-              if (typeof onStatus === "function") onStatus(`Enviando respaldo… ${pct}%`);
-            });
-          } catch {
-            if (typeof onStatus === "function") onStatus("Se interrumpió el envío. Puedes intentar de nuevo.");
-          }
-        };
-        dc.onmessage = (mev) => {
-          try {
-            const reply = JSON.parse(String(mev.data || ""));
-            if (reply?.type === "ack") {
-              if (typeof onStatus === "function") onStatus("Respaldo enviado correctamente.");
-              if (typeof onSent === "function") onSent();
-              setTimeout(() => {
-                try { dc.close(); } catch { /* noop */ }
-                try { pc.close(); } catch { /* noop */ }
-                peers.delete(src);
-              }, 300);
-            }
-          } catch { /* noop */ }
-        };
-      };
-
-      try {
-        await pc.setRemoteDescription(new RTCSessionDescription(msg.payload.sdp));
-        entry.remoteReady = true;
-        for (const cand of entry.pending) {
-          await pc.addIceCandidate(new RTCIceCandidate(cand)).catch(() => {});
-        }
-        entry.pending = [];
-        const answer = await pc.createAnswer();
-        await pc.setLocalDescription(answer);
-        sendSignal(ws, {
-          type: "ANSWER",
-          dst: src,
-          payload: { sdp: pc.localDescription, connectionId: connId, type: "data" },
-        });
-      } catch {
-        try { pc.close(); } catch { /* noop */ }
-        peers.delete(src);
-      }
-    } else if (msg.type === "CANDIDATE" && msg.payload?.candidate) {
-      const entry = peers.get(src);
-      if (!entry) return;
-      if (entry.remoteReady) {
-        entry.pc.addIceCandidate(new RTCIceCandidate(msg.payload.candidate)).catch(() => {});
-      } else {
-        entry.pending.push(msg.payload.candidate);
-      }
-    }
-  });
-
-  ws.addEventListener("close", () => {
-    clearInterval(heartbeat);
-  });
+  if (typeof onStatus === "function") {
+    onStatus(`Listo para escanear o escribir el código ${code} (cifrado E2E, sin Firewall).`);
+  }
 
   return {
     code,
     qrText: `sonora://backup/${code}`,
-    stop,
+    stop: () => {},
   };
 }
 
-export async function receiveP2PBackup(rawCode, { onProgress, timeoutMs = 22000 } = {}) {
+export async function receiveP2PBackup(rawCode, { timeoutMs = 15000 } = {}) {
   const code = normalizeP2PBackupCode(rawCode);
   if (!code) {
     throw new Error("Código de transferencia no válido. Debe tener 6 letras o números.");
   }
-  const targetPeerId = `${BACKUP_PEER_PREFIX}${code}`;
-  const myPeerId = `sonora-bkr-${randomFromAlphabet(8).toLowerCase()}`;
-  const ws = await openSignalSocket(myPeerId, 10000);
+  if (typeof crypto === "undefined" || !crypto.subtle) {
+    throw new Error("Este entorno no soporta cifrado WebCrypto.");
+  }
 
-  return new Promise((resolve, reject) => {
-    const connId = `bk_${randomFromAlphabet(6)}`;
-    const pc = new RTCPeerConnection(RTC_CONFIG);
-    const dc = pc.createDataChannel("sonora-backup", { ordered: true });
-    let remoteReady = false;
-    const pendingCandidates = [];
-    let settled = false;
-    let totalChunks = 0;
-    const chunks = [];
+  const { topic } = await deriveTopicAndKey(code);
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
 
-    const cleanup = () => {
+  let attachmentUrl = "";
+  let inlineMessage = "";
+
+  for (let attempt = 0; attempt < 2; attempt++) {
+    let pollResp;
+    try {
+      pollResp = await fetch(`${RELAY_BASE}/${encodeURIComponent(topic)}/json?poll=1&since=1h`, {
+        cache: "no-store",
+        signal: controller.signal,
+      });
+    } catch {
       clearTimeout(timer);
-      try { dc.close(); } catch { /* noop */ }
-      try { pc.close(); } catch { /* noop */ }
-      try { ws.close(); } catch { /* noop */ }
-    };
+      throw new Error("No se pudo conectar para descargar el respaldo. Comprueba tu conexión a internet.");
+    }
 
-    const fail = (message) => {
-      if (settled) return;
-      settled = true;
-      cleanup();
-      reject(new Error(message));
-    };
+    if (!pollResp.ok) {
+      clearTimeout(timer);
+      throw new Error("No se encontró ningún respaldo con ese código.");
+    }
 
-    const finish = (backupObj) => {
-      if (settled) return;
-      settled = true;
+    const rawLines = await pollResp.text();
+    const lines = rawLines
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(Boolean);
+
+    for (let i = lines.length - 1; i >= 0; i--) {
       try {
-        if (dc.readyState === "open") dc.send(JSON.stringify({ type: "ack" }));
-      } catch { /* noop */ }
-      setTimeout(cleanup, 250);
-      resolve(backupObj);
-    };
-
-    const timer = setTimeout(() => {
-      fail("No se pudo conectar con el otro dispositivo. Verifica que el código siga abierto en pantalla y que ambos tengan internet.");
-    }, timeoutMs);
-
-    pc.onicecandidate = (e) => {
-      if (e.candidate && !settled) {
-        sendSignal(ws, {
-          type: "CANDIDATE",
-          dst: targetPeerId,
-          payload: { candidate: e.candidate, connectionId: connId, type: "data" },
-        });
-      }
-    };
-
-    pc.onconnectionstatechange = () => {
-      if (pc.connectionState === "failed") {
-        fail("La conexión directa entre dispositivos falló. Intenta generar un nuevo código o usar Exportar/Importar .json.");
-      }
-    };
-
-    dc.onmessage = (ev) => {
-      if (settled) return;
-      let msg = null;
-      try { msg = JSON.parse(String(ev.data || "")); } catch { return; }
-      if (!msg || typeof msg !== "object") return;
-      if (msg.type === "meta") {
-        totalChunks = Math.max(1, Number(msg.totalChunks) || 1);
-        chunks.length = totalChunks;
-      } else if (msg.type === "chunk") {
-        const idx = Number(msg.index);
-        if (idx >= 0 && idx < totalChunks) {
-          chunks[idx] = String(msg.data || "");
-          if (typeof onProgress === "function") {
-            const received = chunks.filter((c) => typeof c === "string").length;
-            onProgress(Math.round((received / totalChunks) * 100));
-          }
+        const msg = JSON.parse(lines[i]);
+        if (msg?.attachment?.url) {
+          attachmentUrl = String(msg.attachment.url);
+          break;
         }
-      } else if (msg.type === "done") {
-        try {
-          const fullJson = chunks.join("");
-          const parsed = JSON.parse(fullJson);
-          if (!parsed || typeof parsed !== "object") {
-            fail("El respaldo recibido está incompleto o dañado.");
-            return;
-          }
-          finish(parsed);
-        } catch {
-          fail("No se pudo leer el respaldo recibido. Intenta de nuevo.");
+        if (typeof msg?.message === "string" && msg.message.startsWith('{"v":2')) {
+          inlineMessage = msg.message;
+          break;
         }
-      }
-    };
-
-    ws.addEventListener("message", async (ev) => {
-      if (settled) return;
-      let msg = null;
-      try { msg = JSON.parse(String(ev.data || "")); } catch { return; }
-      if (!msg || typeof msg !== "object") return;
-
-      if (msg.type === "ANSWER" && msg.payload?.sdp) {
-        try {
-          await pc.setRemoteDescription(new RTCSessionDescription(msg.payload.sdp));
-          remoteReady = true;
-          for (const cand of pendingCandidates) {
-            await pc.addIceCandidate(new RTCIceCandidate(cand)).catch(() => {});
-          }
-          pendingCandidates.length = 0;
-        } catch {
-          fail("No se pudo negociar la conexión directa con el otro dispositivo.");
-        }
-      } else if (msg.type === "CANDIDATE" && msg.payload?.candidate) {
-        if (remoteReady) {
-          pc.addIceCandidate(new RTCIceCandidate(msg.payload.candidate)).catch(() => {});
-        } else {
-          pendingCandidates.push(msg.payload.candidate);
-        }
-      } else if (msg.type === "LEAVE" || msg.type === "EXPIRE") {
-        fail("El código expiró o el otro dispositivo cerró la ventana de compartir.");
-      }
-    });
-
-    (async () => {
-      try {
-        const offer = await pc.createOffer();
-        await pc.setLocalDescription(offer);
-        sendSignal(ws, {
-          type: "OFFER",
-          dst: targetPeerId,
-          payload: { sdp: pc.localDescription, connectionId: connId, type: "data" },
-        });
       } catch {
-        fail("No se pudo iniciar la transferencia P2P.");
+        /* ignora líneas no JSON */
       }
-    })();
-  });
+    }
+
+    if (attachmentUrl || inlineMessage) break;
+    if (attempt === 0) {
+      await new Promise((r) => setTimeout(r, 850));
+    }
+  }
+
+  if (!attachmentUrl && !inlineMessage) {
+    clearTimeout(timer);
+    throw new Error("Código no encontrado o expirado. Verifica las 6 letras o genera un código nuevo.");
+  }
+
+  let envelopeText = inlineMessage;
+  if (attachmentUrl) {
+    let dlResp;
+    try {
+      dlResp = await fetch(attachmentUrl, { cache: "no-store", signal: controller.signal });
+    } catch {
+      clearTimeout(timer);
+      throw new Error("Se interrumpió la descarga del respaldo. Intenta de nuevo.");
+    }
+    if (!dlResp.ok) {
+      clearTimeout(timer);
+      throw new Error("El respaldo expiró o ya no está disponible. Genera un código nuevo.");
+    }
+    envelopeText = await dlResp.text();
+  }
+  clearTimeout(timer);
+
+  return decryptBackupEnvelope(envelopeText, code);
 }
