@@ -425,3 +425,14 @@
 - Versión alineada a `1.0.18`.
 **Casos y errores:** ninguno nuevo.
 **Verificación:** `python -m py_compile desktop.py`, `node --check`, `npm test` (19/19 en verde), `npm run docs:check` y compilación release de APK + instalador Windows `.exe`.
+
+
+## 2026-12-22 — Pulido de marca lateral y aviso automático de actualizaciones al abrir/volver a Sonora
+
+**Contexto:** el subtítulo `MÚSICA LIBRE · V1.0.17` se partía en 2 líneas en PC y las actualizaciones nuevas no aparecían automáticamente al abrir o volver a la app por el enfriamiento de 2 horas.
+**Cambios:**
+- Marca ([index.html](index.html), [css/layout.css](css/layout.css)): versión movida a una pastilla discreta junto a **Sonora** (`.brand-version`) y subtítulo limpio en 1 sola línea (`AUDIO HI-FI`).
+- Auto-actualizador ([js/updater.js](js/updater.js)): consulta automática siempre al abrir la app (`onStartup: true`, 2 s), al volver a primer plano (`visibilitychange`, mínimo 5 min entre chequeos) y cada 15 min mientras esté abierta contra `latest.json` (CDN sin límite), además de resolver automáticamente la URL de `Sonora-Setup-X.Y.Z.exe` para Windows desde el manifiesto.
+- Assets sincronizados en `android/app/src/main/assets/www/` y `sw.js` (`sonora-v1.0.18-r2`).
+**Casos y errores:** ninguno nuevo.
+**Verificación:** `node --check`, `npm test` (19/19 en verde) y `npm run docs:check`.

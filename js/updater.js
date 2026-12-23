@@ -14,8 +14,10 @@ import { getBackendBase } from "./api.js";
 import { escapeHtml } from "./utils.js";
 import { toast } from "./ui.js";
 
-// Evita consultas automáticas excesivas (2 horas entre chequeos automáticos; el botón manual siempre consulta al instante).
+// Cooldown para respaldo GitHub API (2 h) y chequeo rápido contra latest.json CDN sin límite (5 min).
 export const CHECK_COOLDOWN_MS = 2 * 60 * 60 * 1000;
+const AUTO_MANIFEST_COOLDOWN_MS = 5 * 60 * 1000;
+const AUTO_POLL_INTERVAL_MS = 15 * 60 * 1000;
 const KEY_LAST_CHECK = `${STORAGE_PREFIX}updater:lastCheck`;
 const KEY_DISMISSED = `${STORAGE_PREFIX}updater:dismissedVersion`;
 
@@ -326,7 +328,13 @@ export function pickManifestDownloadUrl(manifest, platform = updaterState.platfo
       return assets.apk || null;
     }
     if (/Windows/i.test(ua) || platform === "windows" || platform === "electron") {
-      return assets.windowsExe || assets.exe || null;
+      if (assets.windowsExe || assets.exe) return assets.windowsExe || assets.exe;
+      const ver = cleanVersion(manifest.version || manifest.tag || "");
+      const tag = manifest.tag || (ver ? `v${ver}` : "");
+      if (ver && tag) {
+        return `https://github.com/luiggiberaldi/sonora/releases/download/${tag}/Sonora-Setup-${ver}.exe`;
+      }
+      return null;
     }
     if (/Mac/i.test(ua)) {
       return assets.mac || null;
@@ -395,7 +403,7 @@ export async function fetchLatestReleaseInfo(platform = updaterState.platform) {
   };
 }
 
-export async function checkForUpdates({ manual = false } = {}) {
+export async function checkForUpdates({ manual = false, onStartup = false } = {}) {
   // 1. Si estamos en Electron con puente nativo de electron-updater:
   if (window.sonoraElectron?.updater?.checkForUpdates) {
     updaterState.status = "checking";
@@ -412,10 +420,12 @@ export async function checkForUpdates({ manual = false } = {}) {
     return;
   }
 
-  // 2. Comprobación estándar contra latest.json (CDN sin límite) con respaldo a GitHub Releases API:
-  if (!manual) {
+  // 2. Comprobación contra latest.json (CDN sin límite):
+  // - Al abrir la app (onStartup) siempre consulta al instante.
+  // - En segundo plano / al volver a la app usa un margen corto de 5 min.
+  if (!manual && !onStartup) {
     const last = Number(localStorage.getItem(KEY_LAST_CHECK) || "0");
-    if (last && Date.now() - last < CHECK_COOLDOWN_MS) return;
+    if (last && Date.now() - last < AUTO_MANIFEST_COOLDOWN_MS) return;
   }
 
   updaterState.status = "checking";
@@ -673,10 +683,22 @@ export function initUpdater() {
 
   renderUpdaterUI();
 
-  // Detecta el actualizador nativo de Windows primero y revisa automáticamente al abrir (2,5 s)
+  // Detecta el actualizador nativo de Windows primero y revisa automáticamente al abrir (2 s)
   detectWindowsUpdaterCapability().finally(() => {
     window.setTimeout(() => {
-      checkForUpdates({ manual: false });
-    }, 2500);
+      checkForUpdates({ manual: false, onStartup: true });
+    }, 2000);
   });
+
+  // Revisa automáticamente también al volver a la app (móvil/PC) y cada 15 min si queda abierta
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible") {
+      checkForUpdates({ manual: false });
+    }
+  });
+  window.setInterval(() => {
+    if (!document.hidden) {
+      checkForUpdates({ manual: false });
+    }
+  }, AUTO_POLL_INTERVAL_MS);
 }

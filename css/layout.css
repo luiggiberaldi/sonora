@@ -51,6 +51,13 @@
   display: flex;
   flex-direction: column;
   line-height: 1.1;
+  min-width: 0;
+}
+
+.brand-head {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
 }
 
 .brand-name {
@@ -60,13 +67,27 @@
   letter-spacing: -0.035em;
 }
 
+.brand-version {
+  font-size: 0.62rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  color: var(--text-3);
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  padding: 2px 6px;
+  border-radius: 999px;
+  line-height: 1.1;
+  white-space: nowrap;
+}
+
 .brand-tag {
   margin-top: 3px;
   font-size: 0.62rem;
   font-weight: 700;
-  letter-spacing: 0.18em;
+  letter-spacing: 0.16em;
   text-transform: uppercase;
   color: var(--text-3);
+  white-space: nowrap;
 }
 
 .nav {
