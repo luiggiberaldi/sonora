@@ -1677,7 +1677,8 @@ function showYouTubeLoginRequiredToast() {
   const now = Date.now();
   if (now - lastBotPromptAtMs < 6000) return;
   lastBotPromptAtMs = now;
-  const hasNativeLogin = typeof window !== "undefined" && typeof window.SonoraAndroid?.openYouTubeLogin === "function";
+  const hasAndroidLogin = typeof window !== "undefined" && typeof window.SonoraAndroid?.openYouTubeLogin === "function";
+  const hasDesktopLogin = typeof window !== "undefined" && typeof window.pywebview?.api?.open_youtube_login === "function";
   toast(
     "YouTube pide iniciar sesión en esta red para reproducir.",
     "error",
@@ -1685,8 +1686,10 @@ function showYouTubeLoginRequiredToast() {
     {
       actionLabel: "Iniciar sesión",
       onAction: () => {
-        if (hasNativeLogin) {
+        if (hasAndroidLogin) {
           window.SonoraAndroid.openYouTubeLogin();
+        } else if (hasDesktopLogin) {
+          window.pywebview.api.open_youtube_login();
         } else {
           emit("sonora:open-cookies-settings");
         }

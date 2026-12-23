@@ -317,12 +317,17 @@ function bindDialogs() {
       return;
     }
 
+    const settingsTabBtn = target.closest("[data-settings-tab]");
+    if (settingsTabBtn) {
+      haptic("tick");
+      setActiveSettingsTab(settingsTabBtn.dataset.settingsTab || "general");
+      return;
+    }
+
     if (target.closest("#loginYouTubeBtn")) {
       haptic("tick");
-      if (typeof window.SonoraAndroid?.openYouTubeLogin === "function") {
-        window.SonoraAndroid.openYouTubeLogin();
-      } else {
-        toast("Usa Subir cookies.txt en PC o Firefox automático.", "info", 2800);
+      if (!triggerNativeYouTubeLogin()) {
+        toast("Usa Subir cookies.txt en el navegador o abre Sonora.exe.", "info", 2800);
       }
       return;
     }
@@ -1564,7 +1569,19 @@ function syncSettingsUI() {
     dom.settingEqEnabled.checked = Boolean(s.eqEnabled && !s.pureMode);
     dom.settingEqEnabled.disabled = Boolean(s.pureMode);
   }
-  if (dom.eqPanel) dom.eqPanel.classList.toggle("is-off", !s.eqEnabled || s.pureMode);
+  if (dom.eqPanel) {
+    const eqOff = !s.eqEnabled || s.pureMode;
+    dom.eqPanel.classList.toggle("is-off", eqOff);
+    dom.eqPanel.classList.toggle("is-collapsed", eqOff);
+  }
+  const eqHint = el("settingEqHint");
+  if (eqHint) {
+    eqHint.textContent = s.pureMode
+      ? "Desactiva el Modo puro arriba si quieres usar el ecualizador."
+      : s.eqEnabled
+      ? "10 bandas con protección anti-distorsión. Los cambios suenan al instante."
+      : "Activa el interruptor para elegir perfiles de sonido o ajustar las 10 bandas.";
+  }
 
   if (dom.settingEqPreamp) {
     const preamp = clamp(Number(s.eqPreamp) || 0, -6, 6);
@@ -1602,7 +1619,25 @@ function syncSettingsUI() {
   syncAudioQualityUI();
 }
 
-function openSettingsDialog() {
+let activeSettingsTab = "general";
+
+function setActiveSettingsTab(tab = "general") {
+  const valid = ["general", "audio", "youtube", "data"].includes(tab) ? tab : "general";
+  activeSettingsTab = valid;
+  document.querySelectorAll("[data-settings-tab]").forEach((btn) => {
+    const isAct = btn.dataset.settingsTab === valid;
+    btn.classList.toggle("is-active", isAct);
+    btn.setAttribute("aria-selected", String(isAct));
+  });
+  document.querySelectorAll("[data-settings-panel]").forEach((panel) => {
+    panel.hidden = panel.dataset.settingsPanel !== valid;
+  });
+  const body = dom.settingsDialog?.querySelector(".settings-body");
+  if (body) body.scrollTop = 0;
+}
+
+function openSettingsDialog({ tab = "general" } = {}) {
+  setActiveSettingsTab(tab);
   syncSettingsUI();
   refreshCookiesUI();
   const backendError = el("settingBackendError");
@@ -1654,6 +1689,23 @@ function renderCookiesStatus(info) {
 
   setCookiesDropdownValue(info.mode === "browser" ? (info.browser || "") : "");
 
+  const section = el("settingsCookiesSection");
+  const loginBtn = el("loginYouTubeBtn");
+  const uploadBtn = el("uploadCookiesBtn");
+  const isConnected = Boolean(info && info.active);
+  if (section) section.classList.toggle("is-connected", isConnected);
+  const hasNativeLogin = hasNativeYouTubeLogin();
+  if (loginBtn) {
+    loginBtn.hidden = !hasNativeLogin;
+    loginBtn.classList.toggle("btn-primary", !isConnected && hasNativeLogin);
+    loginBtn.classList.toggle("btn-ghost", isConnected || !hasNativeLogin);
+  }
+  if (uploadBtn) {
+    const primaryUpload = !isConnected && !hasNativeLogin;
+    uploadBtn.classList.toggle("btn-primary", primaryUpload);
+    uploadBtn.classList.toggle("btn-ghost", !primaryUpload);
+  }
+
   if (info.mode === "file") {
     badge.textContent = "Conectado · cookies.txt";
     badge.classList.add("is-on");
@@ -1687,6 +1739,25 @@ function isAndroidRuntime() {
   return Boolean(window.SonoraAndroid) || /-android$/i.test(String(state.backend?.info?.version || ""));
 }
 
+function hasNativeYouTubeLogin() {
+  return (
+    typeof window.SonoraAndroid?.openYouTubeLogin === "function" ||
+    typeof window.pywebview?.api?.open_youtube_login === "function"
+  );
+}
+
+function triggerNativeYouTubeLogin() {
+  if (typeof window.SonoraAndroid?.openYouTubeLogin === "function") {
+    window.SonoraAndroid.openYouTubeLogin();
+    return true;
+  }
+  if (typeof window.pywebview?.api?.open_youtube_login === "function") {
+    window.pywebview.api.open_youtube_login();
+    return true;
+  }
+  return false;
+}
+
 async function refreshCookiesUI() {
   const section = el("settingsCookiesSection");
   const browserDrop = el("cookiesBrowserDropdown");
@@ -1695,17 +1766,13 @@ async function refreshCookiesUI() {
   const cookiesHelp = el("settingCookiesHelp");
   const dataHelp = el("settingDataHelp");
   const isAndroid = isAndroidRuntime();
+  const hasNativeLogin = hasNativeYouTubeLogin();
+  if (loginBtn) loginBtn.hidden = !hasNativeLogin;
   if (isAndroid) {
     if (browserDrop) browserDrop.hidden = true;
-    const hasNativeLogin = typeof window.SonoraAndroid?.openYouTubeLogin === "function";
-    if (loginBtn) loginBtn.hidden = !hasNativeLogin;
-    if (uploadBtn) {
-      uploadBtn.classList.toggle("btn-primary", !hasNativeLogin);
-      uploadBtn.classList.toggle("btn-ghost", hasNativeLogin);
-    }
     if (cookiesHelp) {
       cookiesHelp.textContent = hasNativeLogin
-        ? "Si YouTube bloquea canciones en tu red, inicia sesión aquí en 1 toque (se guarda privado solo en tu teléfono) o sube un archivo cookies.txt."
+        ? "Conecta tu cuenta en 1 toque solo si tu red pide verificación. Todo se guarda privado en tu teléfono."
         : "Si YouTube bloquea canciones en tu red, sube un archivo cookies.txt para conectar tu sesión en este teléfono.";
     }
     if (dataHelp) {
@@ -1714,11 +1781,15 @@ async function refreshCookiesUI() {
     }
   } else {
     if (browserDrop) browserDrop.hidden = false;
-    if (loginBtn) loginBtn.hidden = true;
-    if (uploadBtn) {
-      uploadBtn.classList.add("btn-primary");
-      uploadBtn.classList.remove("btn-ghost");
+    if (cookiesHelp) {
+      cookiesHelp.textContent = hasNativeLogin
+        ? "Conecta tu cuenta en 1 clic si YouTube pide verificación en tu red. Tus cookies se guardan privadas solo en este PC."
+        : "Conecta tu cuenta solo si tu red pide verificar que no eres un bot. Tus datos se guardan únicamente en este dispositivo.";
     }
+  }
+  if (uploadBtn) {
+    uploadBtn.classList.toggle("btn-primary", !hasNativeLogin);
+    uploadBtn.classList.toggle("btn-ghost", hasNativeLogin);
   }
   try {
     const res = await fetch(`${getBackendBase()}/api/cookies/status`, { cache: "no-store" });
@@ -2485,6 +2556,9 @@ export function initOverlays() {
   });
 
   if (typeof window !== "undefined") {
+    window.addEventListener("pywebviewready", () => {
+      refreshCookiesUI();
+    });
     window.addEventListener("sonora:cookies-changed", (ev) => {
       const detail = ev?.detail || {};
       refreshCookiesUI();
@@ -2498,10 +2572,7 @@ export function initOverlays() {
   }
 
   on("sonora:open-cookies-settings", () => {
-    openSettingsDialog();
-    setTimeout(() => {
-      el("settingsCookiesSection")?.scrollIntoView({ behavior: "smooth", block: "center" });
-    }, 120);
+    openSettingsDialog({ tab: "youtube" });
   });
 
   if (typeof navigator !== "undefined" && navigator.serviceWorker) {

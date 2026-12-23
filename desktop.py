@@ -8,6 +8,7 @@ Si WebView2 no estuviera disponible en una PC antigua, abre el navegador por def
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import shutil
@@ -17,6 +18,7 @@ import threading
 import time
 import urllib.request
 import webbrowser
+from email.utils import parsedate_to_datetime
 from pathlib import Path
 
 import uvicorn
@@ -101,6 +103,133 @@ def _purge_stale_webview_http_cache(storage_dir: Path) -> None:
         pass
 
 
+def _extract_cookies_to_netscape(raw_cookies: list) -> tuple[str, int, set[str]]:
+    """Convierte cookies de pywebview (SimpleCookie) a formato Netscape cookies.txt."""
+    lines = ["# Netscape HTTP Cookie File"]
+    names: set[str] = set()
+    far_expiry = int(time.time()) + 365 * 24 * 3600
+    for item in raw_cookies or []:
+        try:
+            entries = item.items() if hasattr(item, "items") else []
+        except Exception:
+            continue
+        for name, morsel in entries:
+            key = str(name or "").strip()
+            val = str(getattr(morsel, "value", "") or "").strip()
+            if not key or "\n" in val or "\r" in val:
+                continue
+            domain = str(morsel.get("domain") or ".youtube.com").strip() or ".youtube.com"
+            if not domain.startswith("."):
+                domain = "." + domain
+            path = str(morsel.get("path") or "/").strip() or "/"
+            secure = "TRUE" if morsel.get("secure") else "FALSE"
+            exp_raw = str(morsel.get("expires") or "").strip()
+            exp_ts = far_expiry
+            if exp_raw:
+                try:
+                    dt = parsedate_to_datetime(exp_raw)
+                    ts = int(dt.timestamp())
+                    if ts > 0:
+                        exp_ts = ts
+                except Exception:
+                    pass
+            prefix = "#HttpOnly_" if morsel.get("httponly") else ""
+            lines.append(f"{prefix}{domain}\tTRUE\t{path}\t{secure}\t{exp_ts}\t{key}\t{val}")
+            names.add(key)
+    return "\n".join(lines) + "\n", len(names), names
+
+
+def _has_auth_youtube_cookies(names: set[str]) -> bool:
+    has_auth = bool(names & {"SAPISID", "__Secure-3PAPISID", "SID"})
+    has_login = bool(names & {"LOGIN_INFO", "HSID", "SSID"})
+    return has_auth and has_login
+
+
+class _DesktopBridge:
+    """Puente nativo entre la interfaz web y WebView2 en Windows (.exe)."""
+
+    def __init__(self, main_win_ref: list) -> None:
+        self._main_win_ref = main_win_ref
+        self._login_lock = threading.Lock()
+        self._login_win = None
+
+    def _notify_cookies(self, ok: bool, count: int, message: str = "") -> None:
+        win = self._main_win_ref[0] if self._main_win_ref else None
+        if win is None:
+            return
+        payload = json.dumps({"ok": ok, "cookie_count": count, "message": message}, ensure_ascii=False)
+        try:
+            win.evaluate_js(
+                f"window.dispatchEvent(new CustomEvent('sonora:cookies-changed', {{ detail: {payload} }}));"
+            )
+        except Exception:
+            pass
+
+    def open_youtube_login(self) -> dict:
+        import webview
+
+        with self._login_lock:
+            if self._login_win is not None:
+                try:
+                    self._login_win.show()
+                    return {"ok": True, "already_open": True}
+                except Exception:
+                    self._login_win = None
+
+            captured = {"done": False}
+            login_win = webview.create_window(
+                title="Iniciar sesión en YouTube — Sonora",
+                url="https://accounts.google.com/ServiceLogin?service=youtube&continue=https%3A%2F%2Fwww.youtube.com%2F",
+                width=520,
+                height=680,
+                min_size=(400, 520),
+                background_color="#0a0b0e",
+                on_top=True,
+            )
+            self._login_win = login_win
+
+            def _try_capture(require_auth: bool = True) -> bool:
+                if captured["done"]:
+                    return True
+                try:
+                    cur_url = str(login_win.get_current_url() or "")
+                except Exception:
+                    cur_url = ""
+                if require_auth and ("youtube.com" not in cur_url or "accounts.google.com" in cur_url):
+                    return False
+                try:
+                    raw = login_win.get_cookies() or []
+                except Exception:
+                    return False
+                content, count, names = _extract_cookies_to_netscape(raw)
+                if count == 0 or (require_auth and not _has_auth_youtube_cookies(names)):
+                    return False
+                try:
+                    DATA_DIR.mkdir(parents=True, exist_ok=True)
+                    (DATA_DIR / "cookies.txt").write_text(content, encoding="utf-8")
+                    captured["done"] = True
+                    self._notify_cookies(True, count, f"Sesión de YouTube conectada ({count} cookies).")
+                    try:
+                        login_win.destroy()
+                    except Exception:
+                        pass
+                    return True
+                except Exception as exc:
+                    logging.warning("No se pudo guardar cookies.txt desde WebView2: %s", exc)
+                    return False
+
+            def _on_loaded() -> None:
+                threading.Thread(target=_try_capture, args=(True,), daemon=True).start()
+
+            def _on_closed() -> None:
+                with self._login_lock:
+                    self._login_win = None
+
+            login_win.events.loaded += _on_loaded
+            login_win.events.closed += _on_closed
+            return {"ok": True}
+
+
 def main() -> None:
     _configure_logging()
     DATA_DIR.mkdir(parents=True, exist_ok=True)
@@ -148,15 +277,19 @@ def main() -> None:
     try:
         import webview
 
-        webview.create_window(
+        main_win_ref: list = []
+        bridge = _DesktopBridge(main_win_ref)
+        main_win = webview.create_window(
             title=f"Sonora v{APP_VERSION}",
             url=local_url,
+            js_api=bridge,
             width=1240,
             height=800,
             min_size=(400, 600),
             background_color="#0a0b0e",
             text_select=False,
         )
+        main_win_ref.append(main_win)
         opened_native = True
         webview.start(
             gui="edgechromium",

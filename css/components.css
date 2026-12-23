@@ -1686,22 +1686,78 @@ dialog::backdrop {
 
 /* ----------------------------------- Ajustes ------------------------------------ */
 
+.settings-tabs {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+  padding: 6px 24px 12px;
+  border-bottom: 1px solid var(--line);
+  flex: 0 0 auto;
+}
+
+.settings-tab {
+  min-height: 36px;
+  padding: 6px 10px;
+  border-radius: 999px;
+  border: 1px solid transparent;
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--text-2);
+  font: inherit;
+  font-size: 0.82rem;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.16s ease, color 0.16s ease, border-color 0.16s ease;
+}
+
+.settings-tab:hover {
+  color: var(--text-1);
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.settings-tab.is-active {
+  background: rgba(var(--accent-rgb), 0.16);
+  border-color: rgba(var(--accent-rgb), 0.42);
+  color: var(--accent);
+}
+
 .settings-body {
   display: flex;
   flex-direction: column;
-  padding: 2px 24px 24px;
+  padding: 16px 24px 24px;
   overflow-y: auto;
   overscroll-behavior: contain;
 }
 
-.settings-section {
-  padding: 20px 0;
-  border-bottom: 1px solid var(--line);
+.settings-tab-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
 }
 
-.settings-section:last-child {
-  padding-bottom: 4px;
-  border-bottom: 0;
+.settings-tab-panel[hidden] {
+  display: none !important;
+}
+
+.settings-section {
+  padding: 16px 18px;
+  border-radius: 16px;
+  background: rgba(255, 255, 255, 0.028);
+  border: 1px solid var(--line);
+}
+
+.settings-section.is-connected {
+  border-color: rgba(var(--accent-rgb), 0.28);
+  background: rgba(var(--accent-rgb), 0.045);
+}
+
+.settings-section--danger {
+  border-color: rgba(255, 107, 122, 0.26);
+  background: rgba(255, 90, 108, 0.045);
+}
+
+.settings-section--danger h3 {
+  color: #ff98a2;
 }
 
 .settings-section h3 {
@@ -1958,6 +2014,10 @@ dialog::backdrop {
 
 .eq-panel.is-off {
   opacity: 0.6;
+}
+
+.eq-panel.is-collapsed {
+  display: none;
 }
 
 .eq-panel.is-off:hover,
@@ -2686,8 +2746,22 @@ dialog::backdrop {
     padding: 18px 18px 14px;
   }
 
+  .settings-tabs {
+    padding: 6px 16px 10px;
+    gap: 5px;
+  }
+
+  .settings-tab {
+    padding: 6px 6px;
+    font-size: 0.78rem;
+  }
+
   .settings-body {
-    padding: 2px 18px 20px;
+    padding: 12px 16px 20px;
+  }
+
+  .settings-section {
+    padding: 14px 14px;
   }
 
   .add-track {

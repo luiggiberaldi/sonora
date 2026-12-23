@@ -404,3 +404,24 @@
 - Versión alineada a `1.0.17`.
 **Casos y errores:** ninguno nuevo.
 **Verificación:** `node --check`, `npm test` (19/19 en verde), `npm run docs:check` y compilación release de APK + instalador Windows `.exe`.
+
+
+## 2026-12-22 — Rediseño de Ajustes en 4 pestañas y tarjetas agrupadas
+
+**Contexto:** tras la auditoría `/auditar-sonora` de la pantalla de Ajustes, el dueño aprobó reorganizar los 7 bloques largos en una estructura limpia, escaneable y sin ruido visual.
+**Cambios:**
+- Interfaz ([index.html](index.html), [js/overlays.js](js/overlays.js), [css/components.css](css/components.css)): creadas **4 pestañas fijas** (*General*, *Sonido*, *YouTube*, *Datos*), cada sección convertida en tarjeta oscura con bordes redondeados (`16 px`), separación clara de la **Zona de peligro**, tarjeta de **Sesión de YouTube** calmada cuando ya está conectada (botón principal solo cuando está desconectada), **Ecualizador de 10 bandas** replegado automáticamente mientras está apagado y apertura directa en la pestaña *YouTube* cuando salta el aviso anti-bot.
+- Assets sincronizados en `android/app/src/main/assets/www/` y `sw.js` actualizado (`sonora-v1.0.17-r2`).
+**Casos y errores:** ninguno nuevo.
+**Verificación:** `node --check`, `npm test` (19/19 en verde) y `npm run docs:check`. Prueba visual en PC/móvil pendiente.
+
+
+## 2026-12-22 — Inicio de sesión en YouTube en 1 clic también en Windows `.exe` (`v1.0.18`)
+
+**Contexto:** en Windows los navegadores basados en Chrome cifran sus cookies impidiendo lectura automática; se agregó el mismo inicio de sesión directo de 1 clic dentro de `Sonora.exe` (WebView2) y se empaquetó junto con el nuevo diseño de Ajustes en 4 pestañas.
+**Cambios:**
+- App Windows ([desktop.py](desktop.py)): puente nativo `_DesktopBridge.open_youtube_login()` que abre una ventana WebView2 de YouTube, captura automáticamente las cookies autenticadas (`get_cookies()`), las guarda en formato Netscape en `%LOCALAPPDATA%/Sonora/cookies.txt` y notifica a la interfaz (`sonora:cookies-changed`).
+- Interfaz y Audio ([js/overlays.js](js/overlays.js), [js/audio.js](js/audio.js)): botón **Iniciar sesión en YouTube** habilitado tanto en Android como en Windows `.exe`, y aviso anti-bot conectado directamente al inicio de sesión nativo en ambas plataformas.
+- Versión alineada a `1.0.18`.
+**Casos y errores:** ninguno nuevo.
+**Verificación:** `python -m py_compile desktop.py`, `node --check`, `npm test` (19/19 en verde), `npm run docs:check` y compilación release de APK + instalador Windows `.exe`.

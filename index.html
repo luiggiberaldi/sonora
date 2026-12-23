@@ -389,195 +389,219 @@
         </button>
       </header>
 
+      <nav class="settings-tabs" role="tablist" aria-label="Categorías de ajustes">
+        <button class="settings-tab is-active" type="button" role="tab" data-settings-tab="general" aria-selected="true" aria-controls="settingsTabGeneral">General</button>
+        <button class="settings-tab" type="button" role="tab" data-settings-tab="audio" aria-selected="false" aria-controls="settingsTabAudio">Sonido</button>
+        <button class="settings-tab" type="button" role="tab" data-settings-tab="youtube" aria-selected="false" aria-controls="settingsTabYoutube">YouTube</button>
+        <button class="settings-tab" type="button" role="tab" data-settings-tab="data" aria-selected="false" aria-controls="settingsTabData">Datos</button>
+      </nav>
+
       <div class="settings-body">
-        <section class="settings-section" id="settingsCookiesSection" aria-labelledby="setCookiesTitle">
-          <div class="settings-section-head">
-            <h3 id="setCookiesTitle">Sesión de YouTube · Cookies</h3>
-            <span class="status-badge" id="settingCookiesStatus">Sin cookies</span>
-          </div>
-          <p class="settings-help" id="settingCookiesHelp">Si YouTube pide confirmar que no eres un bot, conecta tu sesión subiendo un archivo <code>cookies.txt</code> (exportado desde youtube.com) o leyendo directamente las cookies de tu navegador.</p>
-          <div class="settings-actions">
-            <button class="btn btn-primary btn-sm" type="button" id="loginYouTubeBtn" hidden>
-              <span data-icon="users"></span> Iniciar sesión en YouTube
-            </button>
-            <button class="btn btn-primary btn-sm" type="button" id="uploadCookiesBtn">
-              <span data-icon="plus"></span> Subir cookies.txt
-            </button>
-            <input id="uploadCookiesInput" type="file" accept=".txt,text/plain" hidden>
-            <div class="sonora-dropdown" id="cookiesBrowserDropdown" data-value="">
-              <button class="btn btn-ghost btn-sm sonora-dropdown-trigger" type="button" id="cookiesBrowserBtn" aria-haspopup="listbox" aria-expanded="false" aria-label="Leer cookies del navegador">
-                <span id="cookiesBrowserLabel">Desde navegador: Ninguno</span>
-                <span class="sonora-dropdown-chevron" data-icon="chevronDown" aria-hidden="true"></span>
+        <!-- Pestaña 1: General -->
+        <div class="settings-tab-panel" id="settingsTabGeneral" data-settings-panel="general" role="tabpanel">
+          <section class="settings-section" aria-labelledby="setAppearanceTitle">
+            <h3 id="setAppearanceTitle">Apariencia</h3>
+            <p class="settings-label">Color de acento</p>
+            <div class="accent-swatches" id="accentSwatches" role="group" aria-label="Color de acento"></div>
+          </section>
+
+          <section class="settings-section" aria-labelledby="setRegionTitle">
+            <h3 id="setRegionTitle">Región de Descubrir</h3>
+            <p class="settings-help">Elige qué mercados aparecen en las tendencias de Descubrir (sin filtrar tus búsquedas manuales).</p>
+            <div class="segmented" id="discoverRegionSeg" role="group" aria-label="Región de Descubrir">
+              <button class="seg-btn" type="button" data-discover-region="latam_intl" aria-pressed="true">Latam + Intl</button>
+              <button class="seg-btn" type="button" data-discover-region="latam" aria-pressed="false">Solo Latino</button>
+              <button class="seg-btn" type="button" data-discover-region="us" aria-pressed="false">EE. UU.</button>
+              <button class="seg-btn" type="button" data-discover-region="world" aria-pressed="false">Mundial</button>
+            </div>
+          </section>
+
+          <section class="settings-section" id="settingsUpdateSection" aria-labelledby="setUpdateTitle">
+            <div class="settings-section-head">
+              <h3 id="setUpdateTitle">Actualizaciones</h3>
+              <span class="status-badge" id="settingUpdateVersion" data-app-version>v1.0.2</span>
+            </div>
+            <p class="settings-help" id="settingUpdateStatus" aria-live="polite">Pulsa para comprobar si hay una nueva versión disponible.</p>
+            <div class="update-progress" id="settingUpdateProgress" hidden>
+              <div class="update-progress-bar" id="settingUpdateProgressBar"></div>
+            </div>
+            <div class="settings-actions">
+              <button class="btn btn-ghost btn-sm" type="button" id="checkUpdateBtn">
+                <span data-icon="radio"></span> Buscar actualizaciones
               </button>
-              <div class="sonora-dropdown-menu" id="cookiesBrowserMenu" role="listbox" aria-label="Leer cookies del navegador" hidden>
-                <button class="sonora-dropdown-option is-selected" type="button" role="option" aria-selected="true" data-dropdown-value="">
-                  <span>Ninguno (modo anónimo)</span>
+              <button class="btn btn-primary btn-sm" type="button" id="installUpdateBtn" hidden>
+                <span data-icon="download"></span> Actualizar ahora
+              </button>
+            </div>
+          </section>
+        </div>
+
+        <!-- Pestaña 2: Sonido y Ecualizador -->
+        <div class="settings-tab-panel" id="settingsTabAudio" data-settings-panel="audio" role="tabpanel" hidden>
+          <section class="settings-section" aria-labelledby="setPlaybackTitle">
+            <h3 id="setPlaybackTitle">Reproducción y calidad de sonido</h3>
+            <div class="settings-stack">
+              <label class="switch-row" for="settingInfinite">
+                <span class="switch-text">
+                  <strong>Radio infinita</strong>
+                  <small>Al acabar la cola, añade más música parecida automáticamente.</small>
+                </span>
+                <span class="switch">
+                  <input id="settingInfinite" type="checkbox">
+                  <span class="switch-track" aria-hidden="true"></span>
+                </span>
+              </label>
+
+              <label class="switch-row" for="settingNormalize">
+                <span class="switch-text">
+                  <strong>Normalización de volumen</strong>
+                  <small>Iguala el volumen entre canciones antiguas y modernas.</small>
+                </span>
+                <span class="switch">
+                  <input id="settingNormalize" type="checkbox">
+                  <span class="switch-track" aria-hidden="true"></span>
+                </span>
+              </label>
+
+              <label class="switch-row" for="settingLimiter">
+                <span class="switch-text">
+                  <strong>Limitador anti-distorsión</strong>
+                  <small>Evita saturación al subir graves o usar el ecualizador.</small>
+                </span>
+                <span class="switch">
+                  <input id="settingLimiter" type="checkbox">
+                  <span class="switch-track" aria-hidden="true"></span>
+                </span>
+              </label>
+
+              <label class="switch-row" for="settingPureMode">
+                <span class="switch-text">
+                  <strong>Modo puro (directo)</strong>
+                  <small>Desactiva ecualizador y efectos para escuchar la señal intacta.</small>
+                </span>
+                <span class="switch">
+                  <input id="settingPureMode" type="checkbox">
+                  <span class="switch-track" aria-hidden="true"></span>
+                </span>
+              </label>
+
+              <div class="setting-slider-row">
+                <div class="setting-slider-head">
+                  <label for="settingCrossfade"><strong>Crossfade entre canciones</strong></label>
+                  <output id="settingCrossfadeVal" for="settingCrossfade">Sin corte (Gapless)</output>
+                </div>
+                <input class="seek seek--eq" id="settingCrossfade" type="range" min="0" max="8" step="1" value="0" aria-label="Segundos de crossfade entre canciones">
+                <small class="setting-slider-hint">En 0 s cambia sin silencios; de 1 a 8 s mezcla suavemente una canción con la siguiente.</small>
+              </div>
+            </div>
+          </section>
+
+          <section class="settings-section" aria-labelledby="setEqTitle">
+            <div class="settings-section-head">
+              <h3 id="setEqTitle">Ecualizador de 10 bandas</h3>
+              <label class="switch switch--inline">
+                <input id="settingEqEnabled" type="checkbox" aria-label="Activar ecualizador">
+                <span class="switch-track" aria-hidden="true"></span>
+              </label>
+            </div>
+            <p class="settings-help" id="settingEqHint">Activa el interruptor para elegir perfiles de sonido o ajustar las 10 bandas al instante.</p>
+            <div class="eq-panel" id="eqPanel">
+              <div class="eq-presets" id="eqPresets" role="group" aria-label="Presets de ecualizador"></div>
+              <div class="eq-preamp-row">
+                <div class="eq-band-head">
+                  <label for="settingEqPreamp">Preamp</label>
+                  <output id="settingEqPreampVal" for="settingEqPreamp">0 dB</output>
+                </div>
+                <input class="seek seek--eq" id="settingEqPreamp" type="range" min="-6" max="6" step="0.5" value="0" aria-label="Ganancia previa del ecualizador">
+              </div>
+              <div class="eq-bands" id="eqBands"></div>
+              <button class="btn btn-ghost btn-sm" type="button" id="eqResetBtn">
+                <span data-icon="radio"></span> Restablecer a plano
+              </button>
+            </div>
+          </section>
+        </div>
+
+        <!-- Pestaña 3: YouTube -->
+        <div class="settings-tab-panel" id="settingsTabYoutube" data-settings-panel="youtube" role="tabpanel" hidden>
+          <section class="settings-section" id="settingsCookiesSection" aria-labelledby="setCookiesTitle">
+            <div class="settings-section-head">
+              <h3 id="setCookiesTitle">Sesión de YouTube</h3>
+              <span class="status-badge" id="settingCookiesStatus">Sin sesión</span>
+            </div>
+            <p class="settings-help" id="settingCookiesHelp">Conecta tu cuenta solo si tu red pide verificar que no eres un bot. Tus datos se guardan únicamente en este dispositivo.</p>
+            <p class="settings-detail" id="settingCookiesDetail" aria-live="polite"></p>
+            <div class="settings-actions">
+              <button class="btn btn-primary btn-sm" type="button" id="loginYouTubeBtn" hidden>
+                <span data-icon="users"></span> Iniciar sesión en YouTube
+              </button>
+              <button class="btn btn-primary btn-sm" type="button" id="uploadCookiesBtn">
+                <span data-icon="plus"></span> Subir cookies.txt
+              </button>
+              <input id="uploadCookiesInput" type="file" accept=".txt,text/plain" hidden>
+              <div class="sonora-dropdown" id="cookiesBrowserDropdown" data-value="">
+                <button class="btn btn-ghost btn-sm sonora-dropdown-trigger" type="button" id="cookiesBrowserBtn" aria-haspopup="listbox" aria-expanded="false" aria-label="Leer cookies del navegador">
+                  <span id="cookiesBrowserLabel">Desde navegador: Ninguno</span>
+                  <span class="sonora-dropdown-chevron" data-icon="chevronDown" aria-hidden="true"></span>
                 </button>
-                <button class="sonora-dropdown-option" type="button" role="option" aria-selected="false" data-dropdown-value="firefox">
-                  <span>Firefox (automático)</span>
-                </button>
+                <div class="sonora-dropdown-menu" id="cookiesBrowserMenu" role="listbox" aria-label="Leer cookies del navegador" hidden>
+                  <button class="sonora-dropdown-option is-selected" type="button" role="option" aria-selected="true" data-dropdown-value="">
+                    <span>Ninguno (modo anónimo)</span>
+                  </button>
+                  <button class="sonora-dropdown-option" type="button" role="option" aria-selected="false" data-dropdown-value="firefox">
+                    <span>Firefox (automático)</span>
+                  </button>
+                </div>
+              </div>
+              <button class="btn btn-ghost btn-sm" type="button" id="clearCookiesBtn" hidden>
+                <span data-icon="close"></span> Desconectar
+              </button>
+            </div>
+          </section>
+        </div>
+
+        <!-- Pestaña 4: Datos y privacidad -->
+        <div class="settings-tab-panel" id="settingsTabData" data-settings-panel="data" role="tabpanel" hidden>
+          <section class="settings-section" aria-labelledby="setDataTitle">
+            <h3 id="setDataTitle">Respaldo y transferencia</h3>
+            <p class="settings-help" id="settingDataHelp">Tu algoritmo, favoritos, listas y descargas se guardan localmente en este dispositivo.</p>
+            <div class="settings-actions">
+              <button class="btn btn-primary btn-sm" type="button" id="shareQrBtn">
+                <span data-icon="sparkle"></span> Compartir por QR
+              </button>
+              <button class="btn btn-ghost btn-sm" type="button" id="exportBackupBtn">
+                <span data-icon="download"></span> Exportar respaldo (.json)
+              </button>
+              <button class="btn btn-ghost btn-sm" type="button" id="importBackupBtn">
+                <span data-icon="plus"></span> Importar respaldo
+              </button>
+              <input id="importBackupInput" type="file" accept="application/json,.json" hidden>
+            </div>
+            <div class="qr-share-panel" id="qrSharePanel" hidden>
+              <div class="qr-share-code" id="qrShareCode" aria-label="Código QR de respaldo"></div>
+              <div class="qr-share-meta">
+                <p class="settings-help"><strong>Escanea desde tu móvil (misma Wi-Fi)</strong>. Transfiere tu algoritmo, favoritos, listas, historial y lista de descargas. Caduca en 10 minutos.</p>
+                <div class="qr-share-url-row">
+                  <input id="qrShareUrl" type="text" readonly aria-label="Enlace de respaldo local">
+                  <button class="btn btn-ghost btn-sm" type="button" id="copyQrUrlBtn">Copiar</button>
+                </div>
               </div>
             </div>
-            <button class="btn btn-ghost btn-sm" type="button" id="clearCookiesBtn" hidden>
-              <span data-icon="close"></span> Desconectar
-            </button>
-          </div>
-          <p class="settings-detail" id="settingCookiesDetail" aria-live="polite"></p>
-        </section>
+          </section>
 
-        <section class="settings-section" aria-labelledby="setAppearanceTitle">
-          <h3 id="setAppearanceTitle">Apariencia</h3>
-          <p class="settings-label">Color de acento</p>
-          <div class="accent-swatches" id="accentSwatches" role="group" aria-label="Color de acento"></div>
-        </section>
-
-        <section class="settings-section" aria-labelledby="setRegionTitle">
-          <h3 id="setRegionTitle">Región de Descubrir</h3>
-          <p class="settings-help">Elige qué mercados aparecen en las tendencias de Descubrir (sin filtrar tus búsquedas manuales).</p>
-          <div class="segmented" id="discoverRegionSeg" role="group" aria-label="Región de Descubrir">
-            <button class="seg-btn" type="button" data-discover-region="latam_intl" aria-pressed="true">Latam + Intl</button>
-            <button class="seg-btn" type="button" data-discover-region="latam" aria-pressed="false">Solo Latino</button>
-            <button class="seg-btn" type="button" data-discover-region="us" aria-pressed="false">EE. UU.</button>
-            <button class="seg-btn" type="button" data-discover-region="world" aria-pressed="false">Mundial</button>
-          </div>
-        </section>
-
-        <section class="settings-section" aria-labelledby="setPlaybackTitle">
-          <h3 id="setPlaybackTitle">Reproducción y calidad de sonido</h3>
-          <div class="settings-stack">
-            <label class="switch-row" for="settingInfinite">
-              <span class="switch-text">
-                <strong>Radio infinita</strong>
-                <small>Al acabar la cola, añade más música parecida de YouTube automáticamente.</small>
-              </span>
-              <span class="switch">
-                <input id="settingInfinite" type="checkbox">
-                <span class="switch-track" aria-hidden="true"></span>
-              </span>
-            </label>
-
-            <label class="switch-row" for="settingNormalize">
-              <span class="switch-text">
-                <strong>Normalización de volumen</strong>
-                <small>Iguala el volumen entre canciones antiguas y modernas (estilo Spotify / Apple Music).</small>
-              </span>
-              <span class="switch">
-                <input id="settingNormalize" type="checkbox">
-                <span class="switch-track" aria-hidden="true"></span>
-              </span>
-            </label>
-
-            <label class="switch-row" for="settingLimiter">
-              <span class="switch-text">
-                <strong>Limitador anti-distorsión</strong>
-                <small>Protege los picos al subir graves o usar el ecualizador para mantener un sonido limpio.</small>
-              </span>
-              <span class="switch">
-                <input id="settingLimiter" type="checkbox">
-                <span class="switch-track" aria-hidden="true"></span>
-              </span>
-            </label>
-
-            <label class="switch-row" for="settingPureMode">
-              <span class="switch-text">
-                <strong>Modo puro (directo)</strong>
-                <small>Desactiva ecualizador, normalización y limitador para reproducir la señal intacta.</small>
-              </span>
-              <span class="switch">
-                <input id="settingPureMode" type="checkbox">
-                <span class="switch-track" aria-hidden="true"></span>
-              </span>
-            </label>
-
-            <div class="setting-slider-row">
-              <div class="setting-slider-head">
-                <label for="settingCrossfade"><strong>Crossfade entre canciones</strong></label>
-                <output id="settingCrossfadeVal" for="settingCrossfade">Sin corte (Gapless)</output>
-              </div>
-              <input class="seek seek--eq" id="settingCrossfade" type="range" min="0" max="8" step="1" value="0" aria-label="Segundos de crossfade entre canciones">
-              <small class="setting-slider-hint">En 0 s cambia al instante sin silencios (Gapless); de 1 a 8 s funde suavemente una pista con la siguiente.</small>
+          <section class="settings-section settings-section--danger" aria-labelledby="setDangerTitle">
+            <h3 id="setDangerTitle">Zona de peligro</h3>
+            <p class="settings-help">Estas acciones borran información local de forma permanente. Haz un respaldo antes si quieres conservar tus listas.</p>
+            <div class="settings-actions">
+              <button class="btn btn-ghost btn-sm btn-danger" type="button" id="resetDataBtn">
+                <span data-icon="trash"></span> Borrar datos de la app
+              </button>
+              <button class="btn btn-ghost btn-sm btn-danger" type="button" id="resetTasteBtn">
+                <span data-icon="trash"></span> Eliminar algoritmo
+              </button>
             </div>
-          </div>
-        </section>
-
-        <section class="settings-section" aria-labelledby="setEqTitle">
-          <div class="settings-section-head">
-            <h3 id="setEqTitle">Ecualizador de 10 bandas</h3>
-            <label class="switch switch--inline">
-              <input id="settingEqEnabled" type="checkbox" aria-label="Activar ecualizador">
-              <span class="switch-track" aria-hidden="true"></span>
-            </label>
-          </div>
-          <p class="settings-help">10 bandas ISO (32 Hz – 16 kHz) con compensación automática anti-clipping y preamp manual. Se aplica al instante.</p>
-          <div class="eq-panel" id="eqPanel">
-            <div class="eq-presets" id="eqPresets" role="group" aria-label="Presets de ecualizador"></div>
-            <div class="eq-preamp-row">
-              <div class="eq-band-head">
-                <label for="settingEqPreamp">Preamp</label>
-                <output id="settingEqPreampVal" for="settingEqPreamp">0 dB</output>
-              </div>
-              <input class="seek seek--eq" id="settingEqPreamp" type="range" min="-6" max="6" step="0.5" value="0" aria-label="Ganancia previa del ecualizador">
-            </div>
-            <div class="eq-bands" id="eqBands"></div>
-            <button class="btn btn-ghost btn-sm" type="button" id="eqResetBtn">
-              <span data-icon="radio"></span> Restablecer a plano
-            </button>
-          </div>
-        </section>
-
-        <section class="settings-section" id="settingsUpdateSection" aria-labelledby="setUpdateTitle">
-          <div class="settings-section-head">
-            <h3 id="setUpdateTitle">Actualizaciones</h3>
-            <span class="status-badge" id="settingUpdateVersion" data-app-version>v1.0.2</span>
-          </div>
-          <p class="settings-help" id="settingUpdateStatus" aria-live="polite">Pulsa para comprobar si hay una nueva versión disponible.</p>
-          <div class="update-progress" id="settingUpdateProgress" hidden>
-            <div class="update-progress-bar" id="settingUpdateProgressBar"></div>
-          </div>
-          <div class="settings-actions">
-            <button class="btn btn-ghost btn-sm" type="button" id="checkUpdateBtn">
-              <span data-icon="radio"></span> Buscar actualizaciones
-            </button>
-            <button class="btn btn-primary btn-sm" type="button" id="installUpdateBtn" hidden>
-              <span data-icon="download"></span> Actualizar ahora
-            </button>
-          </div>
-        </section>
-
-        <section class="settings-section settings-section--danger" aria-labelledby="setDataTitle">
-          <h3 id="setDataTitle">Datos y privacidad</h3>
-          <p class="settings-help" id="settingDataHelp">Sonora guarda una copia persistente de tu algoritmo en este PC para que nunca se pierda al limpiar el navegador. Solo se elimina si pulsas «Eliminar algoritmo».</p>
-          <div class="settings-actions">
-            <button class="btn btn-primary btn-sm" type="button" id="shareQrBtn">
-              <span data-icon="sparkle"></span> Compartir por QR
-            </button>
-            <button class="btn btn-ghost btn-sm" type="button" id="exportBackupBtn">
-              <span data-icon="download"></span> Exportar respaldo (.json)
-            </button>
-            <button class="btn btn-ghost btn-sm" type="button" id="importBackupBtn">
-              <span data-icon="plus"></span> Importar respaldo
-            </button>
-            <input id="importBackupInput" type="file" accept="application/json,.json" hidden>
-          </div>
-          <div class="qr-share-panel" id="qrSharePanel" hidden>
-            <div class="qr-share-code" id="qrShareCode" aria-label="Código QR de respaldo"></div>
-            <div class="qr-share-meta">
-              <p class="settings-help"><strong>Escanea desde tu móvil (misma Wi-Fi)</strong>. Transfiere tu algoritmo, favoritos, listas, historial y lista de descargas. Caduca en 10 minutos.</p>
-              <div class="qr-share-url-row">
-                <input id="qrShareUrl" type="text" readonly aria-label="Enlace de respaldo local">
-                <button class="btn btn-ghost btn-sm" type="button" id="copyQrUrlBtn">Copiar</button>
-              </div>
-            </div>
-          </div>
-          <div class="settings-actions">
-            <button class="btn btn-ghost btn-sm btn-danger" type="button" id="resetDataBtn">
-              <span data-icon="trash"></span> Borrar datos de la app
-            </button>
-            <button class="btn btn-ghost btn-sm btn-danger" type="button" id="resetTasteBtn">
-              <span data-icon="trash"></span> Eliminar algoritmo
-            </button>
-          </div>
-        </section>
+          </section>
+        </div>
       </div>
     </div>
   </dialog>
