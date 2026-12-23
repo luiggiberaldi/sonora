@@ -456,3 +456,13 @@
 - Empaquetado junto con el rediseño vidrio del botón Play en PC (`v1.0.20`).
 **Casos y errores:** ninguno nuevo.
 **Verificación:** `SpeedBenchTest` (`BUILD SUCCESSFUL`), `npm test` (19/19 en verde) y `npm run docs:check`.
+
+
+## 2026-12-22 — Cookies + `SAPISIDHASH` enviados también a `youtubei.googleapis.com` en Android (`v1.0.21`)
+
+**Contexto:** el filtro de dominios de `NewPipeDownloader.kt` enviaba cookies y `SAPISIDHASH` solo a `youtube.com`/`google.com`, omitiendo `youtubei.googleapis.com` (host real del reproductor InnerTube en Android).
+**Cambios:**
+- Motor Android ([NewPipeDownloader.kt](android/app/src/main/java/app/sonora/android/NewPipeDownloader.kt), [LocalSonoraServer.kt](android/app/src/main/java/app/sonora/android/LocalSonoraServer.kt), [SonoraExtractor.kt](android/app/src/main/java/app/sonora/android/SonoraExtractor.kt)): incluido `googleapis.com` en `getCookieHeaderForUrl` y `/youtubei/` en la inyección de `Authorization: SAPISIDHASH` + `Origin`/`X-Origin`/`X-Goog-AuthUser`.
+- Versión alineada a `1.0.21`.
+**Casos y errores:** ninguno nuevo.
+**Verificación:** `SpeedBenchTest` (`2959 KB` en `1346 ms` -> `2198 KB/s`, `BUILD SUCCESSFUL`), `npm test` (19/19 en verde) y `npm run docs:check`.

@@ -116,6 +116,7 @@ class NewPipeDownloader : Downloader() {
             host.endsWith("youtube.com") ||
             host.endsWith("youtu.be") ||
             host.endsWith("googlevideo.com") ||
+            host.endsWith("googleapis.com") ||
             host.endsWith("google.com")
         ) {
             header
@@ -245,9 +246,9 @@ class NewPipeDownloader : Downloader() {
         }
         if (mergedCookie.isNotEmpty()) {
             builder.header("Cookie", mergedCookie)
-            // YouTube InnerTube (/youtubei/v1/*) ignora el header Cookie a menos que vaya acompañado
-            // del token criptográfico Authorization: SAPISIDHASH + Origin/X-Origin.
-            if (url.contains("youtube.com/youtubei/", ignoreCase = true)) {
+            // YouTube InnerTube (tanto youtube.com/youtubei/ como youtubei.googleapis.com/youtubei/)
+            // ignora el header Cookie a menos que vaya acompañado de Authorization: SAPISIDHASH + Origin/X-Origin.
+            if (url.contains("/youtubei/", ignoreCase = true)) {
                 val origin = if (url.contains("music.youtube.com", ignoreCase = true)) {
                     "https://music.youtube.com"
                 } else {

@@ -350,7 +350,7 @@ class LocalSonoraServer(
                 val cookieHdr = SonoraExtractor.downloader.getCookieHeaderForUrl(resolved.url)
                 val headReq = Request.Builder()
                     .url(resolved.url)
-                    .header("User-Agent", NewPipeDownloader.USER_AGENT)
+                    .header("User-Agent", resolved.userAgent)
                     .header("Accept-Encoding", "identity")
                     .apply {
                         if (cookieHdr.isNotEmpty()) header("Cookie", cookieHdr)
@@ -398,7 +398,7 @@ class LocalSonoraServer(
             val cookieHdr = SonoraExtractor.downloader.getCookieHeaderForUrl(resolved.url)
             val firstReq = Request.Builder()
                 .url(resolved.url)
-                .header("User-Agent", NewPipeDownloader.USER_AGENT)
+                .header("User-Agent", resolved.userAgent)
                 .header("Accept-Encoding", "identity")
                 .header("Range", "bytes=$reqStart-$firstChunkEnd")
                 .apply { if (cookieHdr.isNotEmpty()) header("Cookie", cookieHdr) }
@@ -445,6 +445,7 @@ class LocalSonoraServer(
                     source = source,
                     id = id,
                     initialUrl = resolved.url,
+                    initialUserAgent = resolved.userAgent,
                     firstChunk = firstBytes,
                     nextOffset = nextStart,
                     endOffset = finalEnd
@@ -554,12 +555,15 @@ class LocalSonoraServer(
         private val source: String,
         private val id: String,
         initialUrl: String,
+        initialUserAgent: String,
         firstChunk: ByteArray,
         private var nextOffset: Long,
         private val endOffset: Long
     ) : InputStream() {
         @Volatile
         private var activeUrl: String = initialUrl
+        @Volatile
+        private var activeUserAgent: String = initialUserAgent
         private var currentBuf: ByteArray? = firstChunk
         private var currentPos: Int = 0
         private val pending = ArrayDeque<Future<ByteArray>>()
@@ -581,18 +585,19 @@ class LocalSonoraServer(
 
         private fun fetchRangeOnce(targetUrl: String, start: Long, end: Long, useQueryRange: Boolean): Pair<Int, ByteArray?> {
             val cookieHdr = SonoraExtractor.downloader.getCookieHeaderForUrl(targetUrl)
+            val ua = activeUserAgent
             val req = if (useQueryRange) {
                 val sep = if (targetUrl.contains("?")) "&" else "?"
                 Request.Builder()
                     .url("${targetUrl}${sep}range=$start-$end")
-                    .header("User-Agent", NewPipeDownloader.USER_AGENT)
+                    .header("User-Agent", ua)
                     .header("Accept-Encoding", "identity")
                     .apply { if (cookieHdr.isNotEmpty()) header("Cookie", cookieHdr) }
                     .build()
             } else {
                 Request.Builder()
                     .url(targetUrl)
-                    .header("User-Agent", NewPipeDownloader.USER_AGENT)
+                    .header("User-Agent", ua)
                     .header("Accept-Encoding", "identity")
                     .header("Range", "bytes=$start-$end")
                     .apply { if (cookieHdr.isNotEmpty()) header("Cookie", cookieHdr) }
@@ -626,6 +631,7 @@ class LocalSonoraServer(
                             val fresh = SonoraExtractor.resolveAudioStreams(source, id, forceRefresh = true)
                             if (fresh.isNotEmpty()) {
                                 activeUrl = fresh.first().url
+                                activeUserAgent = fresh.first().userAgent
                             }
                         } catch (re: Exception) {
                             Log.w(TAG, "Stream URL refresh failed during chunk ($source:$id): ${re.message}")

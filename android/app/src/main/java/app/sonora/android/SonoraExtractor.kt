@@ -1,6 +1,9 @@
 package app.sonora.android
 
 import android.util.Log
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 import org.schabi.newpipe.extractor.MediaFormat
@@ -49,7 +52,8 @@ data class ResolvedStream(
     val mimeType: String,
     val expiresAtMs: Long,
     val ext: String = "m4a",
-    val bitrate: Int = 128
+    val bitrate: Int = 128,
+    val userAgent: String = NewPipeDownloader.USER_AGENT
 )
 
 object SonoraExtractor {
@@ -381,6 +385,97 @@ object SonoraExtractor {
         } catch (e: ExecutionException) {
             throw (e.cause ?: e)
         }
+    }
+
+    private fun extractYouTubeViaInnerTubeIos(videoId: String): List<ResolvedStream> {
+        val now = System.currentTimeMillis()
+        val iosUa = "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)"
+        val payload = JSONObject().apply {
+            put("videoId", videoId)
+            put("contentCheckOk", true)
+            put("racyCheckOk", true)
+            put("context", JSONObject().apply {
+                put("client", JSONObject().apply {
+                    put("clientName", "IOS")
+                    put("clientVersion", "20.10.4")
+                    put("deviceMake", "Apple")
+                    put("deviceModel", "iPhone16,2")
+                    put("osName", "iPhone")
+                    put("osVersion", "18.3.2.22D82")
+                    put("hl", "es")
+                    put("gl", "US")
+                })
+            })
+        }
+        val reqBuilder = Request.Builder()
+            .url("https://www.youtube.com/youtubei/v1/player?prettyPrint=false")
+            .post(payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
+            .header("User-Agent", iosUa)
+            .header("Content-Type", "application/json")
+            .header("Accept", "application/json")
+
+        val cookieHdr = downloader.getCookieHeaderForUrl("https://www.youtube.com/youtubei/v1/player")
+        if (cookieHdr.isNotEmpty()) {
+            reqBuilder.header("Cookie", cookieHdr)
+        }
+
+        val bodyStr = downloader.client.newCall(reqBuilder.build()).execute().use { resp ->
+            if (!resp.isSuccessful) {
+                throw IllegalStateException("InnerTube IOS HTTP ${resp.code}")
+            }
+            resp.body?.string().orEmpty()
+        }
+        if (bodyStr.isBlank()) return emptyList()
+
+        val root = JSONObject(bodyStr)
+        val status = root.optJSONObject("playabilityStatus")?.optString("status", "").orEmpty()
+        if (status != "OK") {
+            val reason = root.optJSONObject("playabilityStatus")?.optString("reason", "").orEmpty()
+            throw IllegalStateException("InnerTube IOS $status: $reason")
+        }
+
+        val streamingData = root.optJSONObject("streamingData") ?: return emptyList()
+        val adaptive = streamingData.optJSONArray("adaptiveFormats") ?: JSONArray()
+        val candidates = mutableListOf<Pair<Int, ResolvedStream>>()
+
+        for (i in 0 until adaptive.length()) {
+            val fmt = adaptive.optJSONObject(i) ?: continue
+            val url = fmt.optString("url", "").trim()
+            if (url.isEmpty()) continue
+            val rawMime = fmt.optString("mimeType", "").trim()
+            if (!rawMime.startsWith("audio/", ignoreCase = true)) continue
+            val baseMime = rawMime.substringBefore(';').trim().lowercase()
+            val ext = when {
+                baseMime.contains("webm") -> "webm"
+                baseMime.contains("mp4") || baseMime.contains("m4a") -> "m4a"
+                baseMime.contains("mpeg") -> "mp3"
+                else -> "m4a"
+            }
+            val bitrateBps = fmt.optInt("averageBitrate", fmt.optInt("bitrate", 128000))
+            val kbps = (bitrateBps / 1000).coerceAtLeast(32)
+            var score = kbps
+            score += when (ext) {
+                "m4a" -> 400
+                "mp3" -> 300
+                "webm" -> 150
+                else -> 0
+            }
+            candidates.add(
+                score to ResolvedStream(
+                    url = url,
+                    mimeType = baseMime.ifEmpty { "audio/mp4" },
+                    expiresAtMs = now + STREAM_TTL_MS,
+                    ext = ext,
+                    bitrate = kbps,
+                    userAgent = iosUa
+                )
+            )
+        }
+
+        return candidates
+            .sortedByDescending { it.first }
+            .map { it.second }
+            .distinctBy { it.url }
     }
 
     private fun extractAudioStreamsNow(src: String, id: String): List<ResolvedStream> {
