@@ -45,8 +45,10 @@ import {
   apiErrorMessage,
   checkBackend,
   createBackupShare,
+  fetchBackupShare,
   fetchLyrics,
   getBackendBase,
+  parseBackupImportInput,
 } from "./api.js";
 import { SOURCE_LABEL, emptyState, haptic, sourcePill, toast, trackList } from "./ui.js";
 import { emit, on } from "./bus.js";
@@ -344,6 +346,35 @@ function bindDialogs() {
 
     if (target.closest("#shareQrBtn")) {
       handleShareQr();
+      return;
+    }
+
+    if (target.closest("#receiveQrBtn")) {
+      toggleReceiveQrPanel();
+      return;
+    }
+
+    const qrModeBtn = target.closest("[data-qr-import-mode]");
+    if (qrModeBtn) {
+      setQrImportMode(qrModeBtn.dataset.qrImportMode === "replace" ? "replace" : "merge");
+      return;
+    }
+
+    if (target.closest("#qrReceiveGoBtn")) {
+      const inp = el("qrReceiveInput");
+      if (inp instanceof HTMLInputElement) {
+        handleReceiveBackupUrl(inp.value);
+      }
+      return;
+    }
+
+    if (target.closest("#qrReceiveScanBtn")) {
+      startBackupQrScanner();
+      return;
+    }
+
+    if (target.closest("#qrReceiveStopScanBtn")) {
+      stopBackupQrScanner();
       return;
     }
 
@@ -2062,16 +2093,17 @@ function askImportDownload(count) {
   });
 }
 
-export async function applyImportedBackup(raw) {
-  const result = importBackupPayload(raw);
+export async function applyImportedBackup(raw, { replaceTaste = false } = {}) {
+  const result = importBackupPayload(raw, { replaceTaste });
   if (!result.ok) {
     toast(result.error || "No se pudo importar el respaldo.", "error", 3600);
     return false;
   }
   syncSettingsUI();
   const c = result.counts;
+  const modeLabel = replaceTaste ? "algoritmo reemplazado" : "algoritmo combinado";
   toast(
-    `Respaldo importado: ${c.favorites} favoritos, ${c.playlists} listas, ${c.tasteArtists} artistas en tu algoritmo`,
+    `Respaldo importado (${modeLabel}): ${c.favorites} favoritos, ${c.playlists} listas, ${c.tasteArtists} artistas`,
     "success",
     4200
   );
@@ -2115,16 +2147,186 @@ async function handleImportBackupFile(file) {
   }
 }
 
+let qrImportMode = "merge";
+let backupScanStream = null;
+let backupScanTimer = null;
+
+function setQrImportMode(mode) {
+  qrImportMode = mode === "replace" ? "replace" : "merge";
+  document.querySelectorAll("[data-qr-import-mode]").forEach((btn) => {
+    const active = btn.dataset.qrImportMode === qrImportMode;
+    btn.classList.toggle("is-active", active);
+    btn.setAttribute("aria-pressed", String(active));
+  });
+}
+
+function stopBackupQrScanner() {
+  if (backupScanTimer) {
+    clearInterval(backupScanTimer);
+    backupScanTimer = null;
+  }
+  if (backupScanStream) {
+    try {
+      backupScanStream.getTracks().forEach((t) => t.stop());
+    } catch {
+      /* noop */
+    }
+    backupScanStream = null;
+  }
+  const video = el("qrReceiveScannerVideo");
+  if (video instanceof HTMLVideoElement) {
+    video.srcObject = null;
+  }
+  const wrap = el("qrReceiveScannerWrap");
+  if (wrap) wrap.hidden = true;
+}
+
+function toggleReceiveQrPanel() {
+  const receivePanel = el("qrReceivePanel");
+  const sharePanel = el("qrSharePanel");
+  if (!receivePanel) return;
+  const willOpen = receivePanel.hidden;
+  if (willOpen && sharePanel) sharePanel.hidden = true;
+  if (!willOpen) stopBackupQrScanner();
+  receivePanel.hidden = !willOpen;
+  if (willOpen) {
+    const inp = el("qrReceiveInput");
+    if (inp instanceof HTMLInputElement) focusLater(inp);
+  }
+}
+
+async function startBackupQrScanner() {
+  const wrap = el("qrReceiveScannerWrap");
+  const video = el("qrReceiveScannerVideo");
+  const hint = el("qrReceiveScannerHint");
+  if (!wrap || !(video instanceof HTMLVideoElement)) return;
+
+  if (backupScanStream) {
+    stopBackupQrScanner();
+    return;
+  }
+
+  if (typeof window.BarcodeDetector === "undefined") {
+    toast("Este equipo no soporta lectura de QR por cámara; pega el enlace arriba.", "info", 3600);
+    return;
+  }
+  if (!navigator.mediaDevices?.getUserMedia) {
+    toast("No se encontró cámara disponible. Pega el enlace de respaldo arriba.", "error", 3400);
+    return;
+  }
+
+  let detector;
+  try {
+    detector = new window.BarcodeDetector({ formats: ["qr_code"] });
+  } catch {
+    toast("No se pudo iniciar el lector de QR; pega el enlace arriba.", "error", 3200);
+    return;
+  }
+
+  wrap.hidden = false;
+  if (hint) hint.textContent = "Abriendo cámara…";
+
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: { ideal: "environment" } },
+      audio: false,
+    });
+    backupScanStream = stream;
+    video.srcObject = stream;
+    await video.play().catch(() => {});
+    if (hint) hint.textContent = "Apunta la cámara al código QR de respaldo…";
+
+    let busy = false;
+    backupScanTimer = setInterval(async () => {
+      if (busy || !backupScanStream || video.readyState < 2) return;
+      busy = true;
+      try {
+        const codes = await detector.detect(video);
+        for (const item of codes || []) {
+          const rawVal = String(item?.rawValue || "").trim();
+          if (parseBackupImportInput(rawVal)) {
+            stopBackupQrScanner();
+            const inp = el("qrReceiveInput");
+            if (inp instanceof HTMLInputElement) inp.value = rawVal;
+            haptic("success");
+            handleReceiveBackupUrl(rawVal);
+            break;
+          }
+        }
+      } catch {
+        /* noop */
+      } finally {
+        busy = false;
+      }
+    }, 220);
+  } catch (err) {
+    stopBackupQrScanner();
+    const denied = err?.name === "NotAllowedError" || err?.name === "PermissionDeniedError";
+    toast(
+      denied
+        ? "Permite el acceso a la cámara para escanear el código QR."
+        : "No se pudo abrir la cámara. Puedes pegar el enlace arriba.",
+      "error",
+      3800
+    );
+  }
+}
+
+async function handleReceiveBackupUrl(rawInput) {
+  const clean = String(rawInput || "").trim();
+  if (!clean) {
+    toast("Pega el enlace de respaldo o escanea el código QR primero.", "info", 2800);
+    return;
+  }
+  const btn = el("qrReceiveGoBtn");
+  if (btn) btn.disabled = true;
+  toast("Descargando respaldo desde el otro dispositivo…", "info", 2200);
+  try {
+    const backup = await fetchBackupShare(clean);
+    const favCount = Array.isArray(backup?.favorites) ? backup.favorites.length : 0;
+    const plCount = Array.isArray(backup?.playlists) ? backup.playlists.length : 0;
+    const histCount = Array.isArray(backup?.history) ? backup.history.length : 0;
+    const artistCount = backup?.taste?.artists ? Object.keys(backup.taste.artists).length : 0;
+    const dlCount = Array.isArray(backup?.offlineList) ? backup.offlineList.length : 0;
+    const replaceTaste = qrImportMode === "replace";
+    const modeDesc = replaceTaste
+      ? "Tu algoritmo actual será REEMPLAZADO por este (tus favoritos y listas se conservan)."
+      : "Se combinará con tu algoritmo y biblioteca actual sin borrar nada.";
+    const confirmed = window.confirm(
+      `¿Importar este respaldo?\n\n• ${favCount} favoritos\n• ${plCount} listas\n• ${histCount} canciones en historial\n• ${artistCount} artistas en el algoritmo\n• ${dlCount} canciones en lista de descargas\n\n${modeDesc}`
+    );
+    if (!confirmed) {
+      toast("Importación cancelada.", "info", 2200);
+      return;
+    }
+    const ok = await applyImportedBackup(backup, { replaceTaste });
+    if (ok) {
+      const panel = el("qrReceivePanel");
+      const inp = el("qrReceiveInput");
+      if (inp instanceof HTMLInputElement) inp.value = "";
+      if (panel) panel.hidden = true;
+    }
+  } catch (error) {
+    toast(error?.message || "No se pudo importar el respaldo.", "error", 4800);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
 async function handleShareQr() {
   const btn = el("shareQrBtn");
   const panel = el("qrSharePanel");
+  const receivePanel = el("qrReceivePanel");
   const codeBox = el("qrShareCode");
   const urlInput = el("qrShareUrl");
   if (btn) btn.disabled = true;
+  stopBackupQrScanner();
+  if (receivePanel) receivePanel.hidden = true;
   try {
     const payload = exportBackupPayload();
     const data = await createBackupShare(payload);
-    if (codeBox) codeBox.innerHTML = data.qrSvg || "";
+    const svg = (data.url ? renderQrSvg(data.url) : "") || data.qrSvg || "";
+    if (codeBox) codeBox.innerHTML = svg;
     if (urlInput instanceof HTMLInputElement) urlInput.value = data.url || "";
     if (panel) panel.hidden = false;
     toast("Código QR listo (válido por 10 minutos)", "success", 2600);
@@ -2540,9 +2742,22 @@ export function initOverlays() {
   }
   dom.settingsDialog?.addEventListener("close", () => {
     closeCookiesDropdown();
+    stopBackupQrScanner();
     const panel = el("qrSharePanel");
     if (panel) panel.hidden = true;
+    const receivePanel = el("qrReceivePanel");
+    if (receivePanel) receivePanel.hidden = true;
   });
+
+  const qrReceiveInput = el("qrReceiveInput");
+  if (qrReceiveInput instanceof HTMLInputElement) {
+    qrReceiveInput.addEventListener("keydown", (event) => {
+      if (event.key === "Enter") {
+        event.preventDefault();
+        handleReceiveBackupUrl(qrReceiveInput.value);
+      }
+    });
+  }
   syncSettingsUI();
   syncTransportUI();
   updateCurrentTrackUI(null);

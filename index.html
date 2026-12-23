@@ -572,21 +572,47 @@
               <button class="btn btn-primary btn-sm" type="button" id="shareQrBtn">
                 <span data-icon="sparkle"></span> Compartir por QR
               </button>
+              <button class="btn btn-ghost btn-sm" type="button" id="receiveQrBtn">
+                <span data-icon="qr"></span> Recibir por QR / enlace
+              </button>
               <button class="btn btn-ghost btn-sm" type="button" id="exportBackupBtn">
                 <span data-icon="download"></span> Exportar respaldo (.json)
               </button>
               <button class="btn btn-ghost btn-sm" type="button" id="importBackupBtn">
-                <span data-icon="plus"></span> Importar respaldo
+                <span data-icon="plus"></span> Importar archivo
               </button>
               <input id="importBackupInput" type="file" accept="application/json,.json" hidden>
             </div>
             <div class="qr-share-panel" id="qrSharePanel" hidden>
               <div class="qr-share-code" id="qrShareCode" aria-label="Código QR de respaldo"></div>
               <div class="qr-share-meta">
-                <p class="settings-help"><strong>Escanea desde tu móvil (misma Wi-Fi)</strong>. Transfiere tu algoritmo, favoritos, listas, historial y lista de descargas. Caduca en 10 minutos.</p>
+                <p class="settings-help"><strong>En tu otro dispositivo (misma Wi-Fi)</strong>, abre Sonora → Ajustes → Datos → <strong>Recibir por QR / enlace</strong> y escanea este código o pega el enlace. Caduca en 10 minutos.</p>
                 <div class="qr-share-url-row">
                   <input id="qrShareUrl" type="text" readonly aria-label="Enlace de respaldo local">
                   <button class="btn btn-ghost btn-sm" type="button" id="copyQrUrlBtn">Copiar</button>
+                </div>
+              </div>
+            </div>
+            <div class="qr-receive-panel" id="qrReceivePanel" hidden>
+              <div class="qr-receive-head">
+                <p class="settings-help"><strong>Recibir algoritmo y biblioteca desde otro equipo (misma Wi-Fi).</strong> Escanea el QR mostrado en el otro dispositivo o pega su enlace.</p>
+              </div>
+              <div class="qr-mode-pills" role="radiogroup" aria-label="Modo de importación del algoritmo">
+                <button class="qr-mode-pill is-active" type="button" data-qr-import-mode="merge" aria-pressed="true">Combinar con mi algoritmo</button>
+                <button class="qr-mode-pill" type="button" data-qr-import-mode="replace" aria-pressed="false">Reemplazar mi algoritmo</button>
+              </div>
+              <div class="qr-share-url-row qr-receive-row">
+                <input id="qrReceiveInput" type="url" placeholder="http://192.168.1.x:8787/?import=..." autocomplete="off" spellcheck="false" aria-label="Enlace de respaldo recibido">
+                <button class="btn btn-primary btn-sm" type="button" id="qrReceiveGoBtn">Importar</button>
+                <button class="btn btn-ghost btn-sm" type="button" id="qrReceiveScanBtn">
+                  <span data-icon="qr"></span> Escanear QR
+                </button>
+              </div>
+              <div class="qr-receive-scanner" id="qrReceiveScannerWrap" hidden>
+                <video id="qrReceiveScannerVideo" autoplay playsinline muted></video>
+                <div class="qr-receive-scanner-bar">
+                  <span id="qrReceiveScannerHint">Apunta la cámara al código QR de respaldo…</span>
+                  <button class="btn btn-ghost btn-sm" type="button" id="qrReceiveStopScanBtn">Cerrar cámara</button>
                 </div>
               </div>
             </div>

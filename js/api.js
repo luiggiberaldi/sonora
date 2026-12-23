@@ -955,15 +955,62 @@ export async function createBackupShare(payload) {
   return data;
 }
 
-export async function fetchBackupShare(token) {
+const BACKUP_TOKEN_RE = /^[A-Za-z0-9_-]{4,24}$/;
+
+export function parseBackupImportInput(rawInput) {
+  const clean = String(rawInput || "").trim();
+  if (!clean) return null;
+
+  if (BACKUP_TOKEN_RE.test(clean)) {
+    return { origin: getBackendBase(), token: clean, isRemote: false };
+  }
+
+  let candidate = clean;
+  if (!/^https?:\/\//i.test(candidate) && /^(?:\d{1,3}\.){3}\d{1,3}(?::\d+)?\//.test(candidate)) {
+    candidate = `http://${candidate}`;
+  }
+
+  try {
+    const parsed = new URL(candidate);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
+    let token = (parsed.searchParams.get("import") || "").trim();
+    if (!token) {
+      const m = parsed.pathname.match(/\/api\/backup\/([A-Za-z0-9_-]{4,24})\/?$/);
+      if (m) token = m[1];
+    }
+    if (!BACKUP_TOKEN_RE.test(token)) return null;
+    const origin = parsed.origin.replace(/\/+$/, "");
+    const localOrigin = getBackendBase().replace(/\/+$/, "");
+    return { origin, token, isRemote: origin !== localOrigin };
+  } catch {
+    return null;
+  }
+}
+
+export async function fetchBackupShare(tokenOrUrl) {
+  const parsed = parseBackupImportInput(tokenOrUrl);
+  if (!parsed) {
+    throw new ApiError("Enlace o código de respaldo no válido. Pega el enlace completo o escanea el QR.", "validation");
+  }
+  const { origin, token, isRemote } = parsed;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 10000);
   let response;
   try {
-    response = await fetch(`${getBackendBase()}/api/backup/${encodeURIComponent(token)}`, {
+    response = await fetch(`${origin}/api/backup/${encodeURIComponent(token)}`, {
       headers: { Accept: "application/json" },
       cache: "no-store",
+      signal: controller.signal,
     });
   } catch {
-    throw new ApiError("No se pudo conectar con el servidor local para importar el respaldo.", "backend_down");
+    throw new ApiError(
+      isRemote
+        ? `No se pudo conectar con ${origin}. Comprueba que ambos dispositivos estén en la misma Wi-Fi y que el Firewall de Windows permita Sonora (o usa Exportar/Importar .json).`
+        : "No se pudo conectar con el servidor local para importar el respaldo.",
+      "backend_down"
+    );
+  } finally {
+    clearTimeout(timer);
   }
   const data = await response.json().catch(() => null);
   if (!response.ok || !data?.ok || !data.backup) {

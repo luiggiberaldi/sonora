@@ -516,3 +516,13 @@
 - `css/player.css`: blindado el ancho de `.now-playing`, `.np-shell`, `.np-body`, `.np-left`, `.np-right`, `.np-actions` y `.np-upnext-meta` (`width: 100%; max-width: 100%; min-width: 0; overflow-x: hidden; flex-wrap: wrap`) para cero recortes laterales; unificado el scroll en móvil a un único contenedor (`.np-body`) eliminando el doble scroll anidado de `.np-upnext-list` y ocultando la barra gris gruesa en móvil.
 - `css/components.css` y `js/overlays.js`: ampliado el agarre táctil dedicado (`=`) a `34px × 40px` (`touch-action: none` solo en el agarre para dejar el scroll 100% libre en el resto de la fila), añadido arrastre flotante en tiempo real con vibración háptica, indicador coral brillante, auto-scroll inteligente al acercarse a los bordes, corrección de índices en colas paginadas y micro-animación al soltar; corregido el swipe hacia abajo en la carátula para que solo cierre cuando `.np-body.scrollTop <= 2`.
 **Verificación:** `npm test` (19/19 en verde) y `npm run docs:check` (0 errores). Pendiente prueba visual y táctil directa en el teléfono al compilar el próximo APK.
+
+## 2026-12-22 — Auditoría y reparación completa de transferencia de algoritmo por QR (PC + Android)
+
+**Contexto:** la auditoría del flujo «Compartir por QR» detectó 4 fallos: el QR en PC salía recortado por falta de `viewBox` en `segno`, en Android el cuadro QR salía vacío, escanear con la cámara del móvil abría Chrome sin actualizar `Sonora.apk`, y no se podía elegir reemplazar el algoritmo.
+**Cambios:**
+- `js/overlays.js` y `server/app.py`: ahora el QR de respaldo se renderiza con `renderQrSvg(data.url)` (completo, nítido y escalable en PC, Web y Android) y `segno` emite `omitsize=True` con `viewBox`.
+- `index.html`, `css/components.css`, `js/api.js` y `js/overlays.js`: añadido botón y panel **«Recibir por QR / enlace»** en **Ajustes → Datos** con lector de cámara integrado (`BarcodeDetector`), pegado de enlace LAN (`parseBackupImportInput`), soporte de descarga entre dispositivos en la misma Wi-Fi (`fetchBackupShare`), aviso claro sobre Firewall de Windows y selector de modo (**Combinar con mi algoritmo** / **Reemplazar mi algoritmo**).
+- `js/store.js`: `importBackupPayload(raw, { replaceTaste })` soporta reemplazo limpio del algoritmo conservando favoritos, listas e historial con rollback atómico.
+- `scripts/test-core.mjs`: agregada prueba `24` que valida el parseo multi-dispositivo y los modos combinar/reemplazar algoritmo.
+**Verificación:** `npm test` (20/20 en verde) y `npm run docs:check` (0 errores).

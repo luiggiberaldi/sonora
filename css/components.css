@@ -3040,9 +3040,88 @@ dialog::backdrop {
 }
 
 .qr-share-code svg {
-  width: 168px;
-  height: 168px;
+  width: 176px;
+  height: 176px;
+  max-width: 100%;
+  height: auto;
   display: block;
+}
+
+.qr-receive-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px;
+  margin-bottom: 14px;
+  border-radius: 16px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid var(--line);
+}
+
+.qr-mode-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.qr-mode-pill {
+  height: 32px;
+  padding: 0 12px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: rgba(255, 255, 255, 0.03);
+  color: var(--text-2);
+  font-size: 0.78rem;
+  font-weight: 600;
+  transition: background 0.16s ease, color 0.16s ease, border-color 0.16s ease;
+}
+
+.qr-mode-pill:hover {
+  color: var(--text);
+  background: rgba(255, 255, 255, 0.07);
+}
+
+.qr-mode-pill.is-active {
+  background: rgba(var(--accent-rgb), 0.16);
+  border-color: rgba(var(--accent-rgb), 0.55);
+  color: var(--accent);
+}
+
+.qr-receive-row {
+  flex-wrap: wrap;
+  margin-top: 2px;
+}
+
+.qr-receive-row input {
+  flex: 1 1 200px;
+}
+
+.qr-receive-scanner {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  border-radius: 14px;
+  background: rgba(0, 0, 0, 0.36);
+  border: 1px solid var(--line);
+}
+
+.qr-receive-scanner video {
+  width: 100%;
+  max-height: 240px;
+  border-radius: 10px;
+  background: #000;
+  object-fit: cover;
+}
+
+.qr-receive-scanner-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 0.78rem;
+  color: var(--text-2);
 }
 
 .qr-share-meta {

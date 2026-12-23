@@ -787,7 +787,7 @@ export function exportBackupPayload() {
   };
 }
 
-export function importBackupPayload(raw) {
+export function importBackupPayload(raw, { replaceTaste = false } = {}) {
   if (!raw || typeof raw !== "object") {
     return { ok: false, error: "El archivo no contiene un respaldo válido de Sonora." };
   }
@@ -896,8 +896,18 @@ export function importBackupPayload(raw) {
     if (!writeJSON(KEYS.history, state.history)) return rollback();
   }
 
-  // 5. Perfil del algoritmo (taste)
+  // 5. Perfil del algoritmo (taste): combinar por defecto o reemplazar si el usuario lo eligió
   if (raw.taste && typeof raw.taste === "object") {
+    if (replaceTaste) {
+      state.taste = {
+        tracks: {},
+        artists: {},
+        genres: {},
+        tags: {},
+        timeSlots: { morning: {}, afternoon: {}, night: {} },
+        dismissed: {},
+      };
+    }
     const t = state.taste;
     if (raw.taste.tracks && typeof raw.taste.tracks === "object") {
       for (const [uid, entry] of Object.entries(raw.taste.tracks)) {

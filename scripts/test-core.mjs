@@ -336,5 +336,36 @@ check(
   disc1.length === 1 && disc2.length === 1 && prefRes === null && prefetchCalls === beforePausedPrefetch
 );
 
+// 24: Transferencia por QR multi-dispositivo (parseo de URL LAN + combinar/reemplazar algoritmo)
+const pLan = apiMod.parseBackupImportInput("http://192.168.1.7:8787/?import=1PvSOepa");
+const pApi = apiMod.parseBackupImportInput("http://192.168.1.9:8787/api/backup/AbCd1234");
+const pBad = apiMod.parseBackupImportInput("javascript:alert(1)");
+store.state.taste.artists = { viejo: { name: "Artista Viejo", plays: 9, skips: 0, lastAt: 100 } };
+const incomingBackup = {
+  taste: {
+    artists: { nuevo: { name: "Artista Nuevo", plays: 5, skips: 0, lastAt: 200 } },
+    tracks: {},
+    genres: { rock: { plays: 5, lastAt: 200 } },
+    tags: {},
+    timeSlots: { morning: {}, afternoon: {}, night: {} },
+    dismissed: {},
+  },
+};
+const mergeRes = store.importBackupPayload(incomingBackup, { replaceTaste: false });
+const mergedHasBoth = Boolean(store.state.taste.artists.viejo && store.state.taste.artists.nuevo);
+const replaceRes = store.importBackupPayload(incomingBackup, { replaceTaste: true });
+const replacedOnlyNew = !store.state.taste.artists.viejo && Boolean(store.state.taste.artists.nuevo);
+check(
+  "24 Transferencia QR multi-dispositivo y modo combinar/reemplazar algoritmo",
+  pLan?.origin === "http://192.168.1.7:8787" &&
+    pLan?.token === "1PvSOepa" &&
+    pApi?.token === "AbCd1234" &&
+    pBad === null &&
+    mergeRes.ok &&
+    mergedHasBoth &&
+    replaceRes.ok &&
+    replacedOnlyNew
+);
+
 console.log(`\nResultado: ${passed}/${passed + failed} pruebas en verde.`);
 if (failed > 0) process.exit(1);

@@ -65,7 +65,7 @@ CACHE_DIR = DATA_DIR / "cache"
 AUDIO_CACHE_DIR = CACHE_DIR / "audio"
 YTDLP_CACHE_DIR = CACHE_DIR / "ytdlp"
 
-APP_VERSION = "1.0.26"
+APP_VERSION = "1.0.27"
 SOURCES = ("youtube",)
 YT_ID_RE = re.compile(r"^[A-Za-z0-9_-]{6,20}$")
 ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
@@ -1927,7 +1927,7 @@ def _make_qr_svg(text: str) -> str:
         import segno
 
         qr = segno.make(text, error="m")
-        return qr.svg_inline(scale=6, border=2, dark="#0a0b0e", light="#ffffff")
+        return qr.svg_inline(scale=6, border=2, dark="#0a0b0e", light="#ffffff", omitsize=True)
     except Exception:  # noqa: BLE001
         return ""
 
