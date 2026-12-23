@@ -63,6 +63,15 @@ object SonoraExtractor {
     private const val DISCOVER_TTL_MS = 30 * 60 * 1000L
     private const val STREAM_TTL_MS = 2 * 60 * 60 * 1000L
     private const val STREAM_CACHE_MAX = 150
+    private const val VISITOR_DATA_TTL_MS = 30 * 60 * 1000L
+    private const val VISIONOS_UA =
+        "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15"
+
+    @Volatile
+    private var cachedVisitorData: String = ""
+    @Volatile
+    private var cachedVisitorDataAtMs: Long = 0L
+    private val visitorLock = Any()
 
     data class StreamResolveResult(
         val streams: List<ResolvedStream>,
@@ -387,51 +396,143 @@ object SonoraExtractor {
         }
     }
 
-    private fun extractYouTubeViaInnerTubeIos(videoId: String): List<ResolvedStream> {
+    private val visitorDataRegex = Regex("\"(?:VISITOR_DATA|visitorData)\"\\s*:\\s*\"([^\"]+)\"")
+
+    private fun fetchVisionOsVisitorData(cookieHdr: String, authHdr: String): String {
         val now = System.currentTimeMillis()
-        val iosUa = "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)"
+        val cached = cachedVisitorData
+        if (cached.isNotEmpty() && now - cachedVisitorDataAtMs < VISITOR_DATA_TTL_MS) {
+            return cached
+        }
+        synchronized(visitorLock) {
+            val nowLocked = System.currentTimeMillis()
+            if (cachedVisitorData.isNotEmpty() && nowLocked - cachedVisitorDataAtMs < VISITOR_DATA_TTL_MS) {
+                return cachedVisitorData
+            }
+            // Obtenemos el VISITOR_DATA real de la sesión iniciada desde youtube.com
+            // (el endpoint /visitor_id devuelve un ID anónimo que provoca HTTP 403 en el 2º bloque de audio).
+            var visitorData = ""
+            try {
+                val homeReq = Request.Builder()
+                    .url("https://www.youtube.com/")
+                    .header("User-Agent", NewPipeDownloader.USER_AGENT)
+                    .apply { if (cookieHdr.isNotEmpty()) header("Cookie", cookieHdr) }
+                    .get()
+                    .build()
+                downloader.client.newCall(homeReq).execute().use { resp ->
+                    if (resp.isSuccessful) {
+                        val html = resp.body?.string().orEmpty()
+                        visitorData = visitorDataRegex.find(html)?.groupValues?.getOrNull(1).orEmpty()
+                    }
+                }
+            } catch (_: Exception) {
+            }
+
+            if (visitorData.isEmpty()) {
+                val payload = JSONObject().apply {
+                    put("context", JSONObject().apply {
+                        put("client", JSONObject().apply {
+                            put("clientName", "VISIONOS")
+                            put("clientVersion", "1.02")
+                            put("hl", "en")
+                        })
+                    })
+                }
+                val reqBuilder = Request.Builder()
+                    .url("https://www.youtube.com/youtubei/v1/visitor_id?prettyPrint=false")
+                    .post(payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
+                    .header("User-Agent", VISIONOS_UA)
+                    .header("Content-Type", "application/json")
+                    .header("Origin", "https://www.youtube.com")
+                    .header("X-Origin", "https://www.youtube.com")
+                if (cookieHdr.isNotEmpty()) reqBuilder.header("Cookie", cookieHdr)
+                if (authHdr.isNotEmpty()) {
+                    reqBuilder.header("Authorization", authHdr)
+                    reqBuilder.header("X-Goog-AuthUser", "0")
+                }
+                visitorData = try {
+                    downloader.client.newCall(reqBuilder.build()).execute().use { resp ->
+                        if (!resp.isSuccessful) ""
+                        else {
+                            val txt = resp.body?.string().orEmpty()
+                            JSONObject(txt).optJSONObject("responseContext")?.optString("visitorData", "").orEmpty()
+                        }
+                    }
+                } catch (_: Exception) {
+                    ""
+                }
+            }
+            if (visitorData.isNotEmpty()) {
+                cachedVisitorData = visitorData
+                cachedVisitorDataAtMs = System.currentTimeMillis()
+            }
+            return visitorData
+        }
+    }
+
+    private fun extractYouTubeViaAuthenticatedVisionOs(videoId: String): List<ResolvedStream> {
+        val now = System.currentTimeMillis()
+        val origin = "https://www.youtube.com"
+        val cookieHdr = downloader.getCookieHeaderForUrl("https://www.youtube.com/youtubei/v1/player")
+        val authHdr = downloader.buildSapisidAuthHeader(origin)
+        val visitorData = fetchVisionOsVisitorData(cookieHdr, authHdr)
+
         val payload = JSONObject().apply {
             put("videoId", videoId)
             put("contentCheckOk", true)
             put("racyCheckOk", true)
             put("context", JSONObject().apply {
                 put("client", JSONObject().apply {
-                    put("clientName", "IOS")
-                    put("clientVersion", "20.10.4")
+                    put("clientName", "VISIONOS")
+                    put("clientVersion", "1.02")
                     put("deviceMake", "Apple")
-                    put("deviceModel", "iPhone16,2")
-                    put("osName", "iPhone")
-                    put("osVersion", "18.3.2.22D82")
-                    put("hl", "es")
-                    put("gl", "US")
+                    put("deviceModel", "RealityDevice17,1")
+                    put("userAgent", VISIONOS_UA)
+                    put("osName", "visionOS")
+                    put("osVersion", "26.5.23O471")
+                    put("hl", "en")
+                    put("timeZone", "UTC")
+                    put("utcOffsetMinutes", 0)
                 })
             })
         }
+
         val reqBuilder = Request.Builder()
             .url("https://www.youtube.com/youtubei/v1/player?prettyPrint=false")
             .post(payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
-            .header("User-Agent", iosUa)
+            .header("User-Agent", VISIONOS_UA)
             .header("Content-Type", "application/json")
             .header("Accept", "application/json")
+            .header("X-Youtube-Client-Name", "101")
+            .header("X-Youtube-Client-Version", "1.02")
+            .header("Origin", origin)
+            .header("X-Origin", origin)
 
-        val cookieHdr = downloader.getCookieHeaderForUrl("https://www.youtube.com/youtubei/v1/player")
         if (cookieHdr.isNotEmpty()) {
             reqBuilder.header("Cookie", cookieHdr)
+        }
+        if (authHdr.isNotEmpty()) {
+            reqBuilder.header("Authorization", authHdr)
+            reqBuilder.header("X-Goog-AuthUser", "0")
+        }
+        if (visitorData.isNotEmpty()) {
+            reqBuilder.header("X-Goog-Visitor-Id", visitorData)
         }
 
         val bodyStr = downloader.client.newCall(reqBuilder.build()).execute().use { resp ->
             if (!resp.isSuccessful) {
-                throw IllegalStateException("InnerTube IOS HTTP ${resp.code}")
+                throw IllegalStateException("InnerTube VISIONOS HTTP ${resp.code}")
             }
             resp.body?.string().orEmpty()
         }
         if (bodyStr.isBlank()) return emptyList()
 
         val root = JSONObject(bodyStr)
-        val status = root.optJSONObject("playabilityStatus")?.optString("status", "").orEmpty()
+        val playability = root.optJSONObject("playabilityStatus")
+        val status = playability?.optString("status", "").orEmpty()
         if (status != "OK") {
-            val reason = root.optJSONObject("playabilityStatus")?.optString("reason", "").orEmpty()
-            throw IllegalStateException("InnerTube IOS $status: $reason")
+            val reason = playability?.optString("reason", "").orEmpty()
+            throw IllegalStateException("YouTube $status: $reason")
         }
 
         val streamingData = root.optJSONObject("streamingData") ?: return emptyList()
@@ -467,7 +568,7 @@ object SonoraExtractor {
                     expiresAtMs = now + STREAM_TTL_MS,
                     ext = ext,
                     bitrate = kbps,
-                    userAgent = iosUa
+                    userAgent = NewPipeDownloader.USER_AGENT
                 )
             )
         }
@@ -480,6 +581,19 @@ object SonoraExtractor {
 
     private fun extractAudioStreamsNow(src: String, id: String): List<ResolvedStream> {
         val now = System.currentTimeMillis()
+        var authError: Throwable? = null
+        if (src == "youtube" && downloader.hasCookies()) {
+            try {
+                val direct = extractYouTubeViaAuthenticatedVisionOs(id)
+                if (direct.isNotEmpty()) {
+                    return direct
+                }
+            } catch (e: Throwable) {
+                authError = e
+                Log.w(TAG, "Authenticated VISIONOS failed for $id, falling back to NewPipe: ${e.message}")
+            }
+        }
+
         val service: StreamingService
         val watchUrl: String
         if (src == "soundcloud") {
@@ -491,7 +605,11 @@ object SonoraExtractor {
             watchUrl = "https://www.youtube.com/watch?v=$id"
         }
 
-        val info = StreamInfo.getInfo(service, watchUrl)
+        val info = try {
+            StreamInfo.getInfo(service, watchUrl)
+        } catch (e: Throwable) {
+            throw (authError ?: e)
+        }
         val ranked = rankAudioStreams(info.audioStreams).map { stream ->
             ResolvedStream(
                 url = stream.content,
@@ -575,6 +693,8 @@ object SonoraExtractor {
 
     fun clearStreamCache() {
         streamCache.clear()
+        cachedVisitorData = ""
+        cachedVisitorDataAtMs = 0L
     }
 
     private fun rankAudioStreams(streams: List<AudioStream>): List<AudioStream> {

@@ -21,9 +21,24 @@ import webbrowser
 from email.utils import parsedate_to_datetime
 from pathlib import Path
 
+import re
 import uvicorn
 
-from server.app import APP_VERSION, DATA_DIR, app
+from server.app import APP_VERSION as _SERVER_APP_VERSION, DATA_DIR, ROOT_DIR, app
+
+
+def _resolve_runtime_version() -> str:
+    try:
+        cfg = (ROOT_DIR / "js" / "config.js").read_text(encoding="utf-8", errors="ignore")
+        m = re.search(r'export\s+const\s+APP_VERSION\s*=\s*"([^"]+)"', cfg)
+        if m and m.group(1):
+            return m.group(1).strip()
+    except OSError:
+        pass
+    return _SERVER_APP_VERSION
+
+
+APP_VERSION = _resolve_runtime_version()
 
 
 def _is_sonora_running(url: str) -> bool:

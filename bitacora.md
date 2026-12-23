@@ -466,3 +466,15 @@
 - Versión alineada a `1.0.21`.
 **Casos y errores:** ninguno nuevo.
 **Verificación:** `SpeedBenchTest` (`2959 KB` en `1346 ms` -> `2198 KB/s`, `BUILD SUCCESSFUL`), `npm test` (19/19 en verde) y `npm run docs:check`.
+
+## 2026-12-22 — Reproducción autenticada en Android (VISIONOS 1.02) y versión dinámica en título de ventana PC (v1.0.22)
+
+**Contexto:** tras iniciar sesión de YouTube en Android, YouTube devolvía `VISIONOS player response is not valid` (porque `youtubei.googleapis.com` rechazaba `SAPISIDHASH` con HTTP 400) y en Windows el título de la ventana seguía mostrando `Sonora v1.0.19` por tener la versión congelada en el ejecutable.
+**Cambios:**
+- `android/app/src/main/java/app/sonora/android/NewPipeDownloader.kt`: restringido el envío de `Cookie` y `SAPISIDHASH` solo a `youtube.com` / `youtu.be` / `google.com` (nunca a `youtubei.googleapis.com` ni `googlevideo.com`, eliminando los HTTP 400 y HTTP 403 en bloques de audio).
+- `android/app/src/main/java/app/sonora/android/SonoraExtractor.kt`: reemplazada la ruta iOS no usada por `extractYouTubeViaAuthenticatedVisionOs` (`VISIONOS 1.02` sobre `www.youtube.com/youtubei/v1/player` con `VISITOR_DATA` de la sesión iniciada, `Cookie` y `SAPISIDHASH`), usada primero cuando hay sesión iniciada y con respaldo automático a NewPipe anónimo.
+- `android/app/src/test/java/app/sonora/android/SpeedBenchTest.kt`: añadida prueba de descarga completa autenticada (`benchmarkAuthenticatedVisionOsDownload`, opcional si existe `server/cookies.txt` local).
+- `desktop.py`: lectura en tiempo de ejecución de `APP_VERSION` desde `js/config.js` (con respaldo a `server.app`) y recompilación completa de `Sonora.exe` para que el título de la ventana coincida siempre con la versión instalada.
+- Versión actualizada a `v1.0.22` en todos los módulos (`package.json`, `js/config.js`, `server/app.py`, `android/app/build.gradle.kts`, `sw.js`, `instalador-windows.iss`).
+**Casos y errores:** ninguno nuevo.
+**Verificación:** `SpeedBenchTest` en verde tanto en modo autenticado (`2659 KB` en `213 ms` -> `12486 KB/s`) como en modo anónimo (`2959 KB` en `412 ms` -> `7182 KB/s`); `npm test` (19/19) y `npm run docs:check` en verde.

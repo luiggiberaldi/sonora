@@ -115,8 +115,6 @@ class NewPipeDownloader : Downloader() {
         return if (
             host.endsWith("youtube.com") ||
             host.endsWith("youtu.be") ||
-            host.endsWith("googlevideo.com") ||
-            host.endsWith("googleapis.com") ||
             host.endsWith("google.com")
         ) {
             header
@@ -141,7 +139,7 @@ class NewPipeDownloader : Downloader() {
         return sb.toString()
     }
 
-    private fun buildSapisidAuthHeader(origin: String = "https://www.youtube.com"): String {
+    fun buildSapisidAuthHeader(origin: String = "https://www.youtube.com"): String {
         val map = cookieMap
         if (map.isEmpty()) return ""
         val sapisid = map["SAPISID"] ?: map["__Secure-3PAPISID"] ?: ""
@@ -246,10 +244,15 @@ class NewPipeDownloader : Downloader() {
         }
         if (mergedCookie.isNotEmpty()) {
             builder.header("Cookie", mergedCookie)
-            // YouTube InnerTube (tanto youtube.com/youtubei/ como youtubei.googleapis.com/youtubei/)
-            // ignora el header Cookie a menos que vaya acompañado de Authorization: SAPISIDHASH + Origin/X-Origin.
-            if (url.contains("/youtubei/", ignoreCase = true)) {
-                val origin = if (url.contains("music.youtube.com", ignoreCase = true)) {
+            // Solo añadir SAPISIDHASH a endpoints de youtube.com/youtubei/ (nunca a youtubei.googleapis.com,
+            // que rechaza SAPISIDHASH con HTTP 400).
+            val host = try {
+                URI(url).host?.lowercase().orEmpty()
+            } catch (_: Exception) {
+                ""
+            }
+            if (host.endsWith("youtube.com") && url.contains("/youtubei/", ignoreCase = true)) {
+                val origin = if (host.startsWith("music.")) {
                     "https://music.youtube.com"
                 } else {
                     "https://www.youtube.com"
