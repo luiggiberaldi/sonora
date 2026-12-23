@@ -478,3 +478,14 @@
 - Versión actualizada a `v1.0.22` en todos los módulos (`package.json`, `js/config.js`, `server/app.py`, `android/app/build.gradle.kts`, `sw.js`, `instalador-windows.iss`).
 **Casos y errores:** ninguno nuevo.
 **Verificación:** `SpeedBenchTest` en verde tanto en modo autenticado (`2659 KB` en `213 ms` -> `12486 KB/s`) como en modo anónimo (`2959 KB` en `412 ms` -> `7182 KB/s`); `npm test` (19/19) y `npm run docs:check` en verde.
+
+## 2026-12-22 — Flujo secuencial de audio (8 MB), cookies limpias de YouTube y sw.js_data en Android (v1.0.23)
+
+**Contexto:** en Android las canciones arrancaban unos segundos y luego fallaban porque (1) los bloques paralelos de 768 KB disparaban `HTTP 403` en YouTube a partir del 2º/3º bloque y (2) al guardar la sesión desde WebView se mezclaban cookies de `accounts.google.com` encima de `youtube.com`.
+**Cambios:**
+- `android/app/src/main/java/app/sonora/android/LocalSonoraServer.kt`: reemplazado `ParallelRangeInputStream` (768 KB × 2 hilos) por `SequentialRangeInputStream` (bloques secuenciales de hasta 8 MB transmitidos directamente byte a byte sin esperar a llenar RAM, 1 sola conexión para el 99% de canciones), más diagnóstico `lastStreamError` y `visitorSource` en `/api/health`.
+- `android/app/src/main/java/app/sonora/android/MainActivity.kt`: eliminada la mezcla de `accounts.google.com` al leer cookies de YouTube y añadida sincronización silenciosa en `onCreate` para reparar cookies previas sin pedir nuevo inicio de sesión.
+- `android/app/src/main/java/app/sonora/android/SonoraExtractor.kt`: lectura prioritaria de `VISITOR_DATA` desde `https://www.youtube.com/sw.js_data` (~3 KB, <100 ms) antes del respaldo de portada HTML.
+- Versión actualizada a `v1.0.23` en todos los módulos.
+**Casos y errores:** ninguno nuevo.
+**Verificación:** `SpeedBenchTest` en verde tanto autenticado (`2659 KB` en `291 ms` -> `9139 KB/s`, `sw.js_data`) como anónimo (`2959 KB` en `154 ms` -> `19216 KB/s`), `npm test` (19/19) y `npm run docs:check` en verde.

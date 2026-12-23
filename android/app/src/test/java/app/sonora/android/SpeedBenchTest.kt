@@ -58,6 +58,7 @@ class SpeedBenchTest {
             val streams = SonoraExtractor.resolveAudioStreams("youtube", id, forceRefresh = true)
             assertTrue("Should resolve audio streams via authenticated VISIONOS", streams.isNotEmpty())
             assertTrue("Should resolve VISIONOS stream URL", streams.first().url.contains("c=VISIONOS"))
+            assertEquals("Should fetch visitorData from sw.js_data", "sw.js_data", SonoraExtractor.lastVisitorSource)
 
             val client = SonoraExtractor.downloader.streamClient
             val t0 = System.currentTimeMillis()

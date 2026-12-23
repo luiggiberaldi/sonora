@@ -71,6 +71,8 @@ object SonoraExtractor {
     private var cachedVisitorData: String = ""
     @Volatile
     private var cachedVisitorDataAtMs: Long = 0L
+    @Volatile
+    var lastVisitorSource: String = "none"
     private val visitorLock = Any()
 
     data class StreamResolveResult(
@@ -398,6 +400,21 @@ object SonoraExtractor {
 
     private val visitorDataRegex = Regex("\"(?:VISITOR_DATA|visitorData)\"\\s*:\\s*\"([^\"]+)\"")
 
+    private fun parseSwJsVisitorData(raw: String): String {
+        val cleaned = if (raw.startsWith(")]}'")) raw.substring(4).trim() else raw.trim()
+        if (cleaned.isEmpty()) return ""
+        return try {
+            val root = JSONArray(cleaned)
+            val entry = root.optJSONArray(0)
+                ?.optJSONArray(2)
+                ?.optJSONArray(0)
+                ?.optJSONArray(0)
+            entry?.optString(13, "").orEmpty().trim()
+        } catch (_: Exception) {
+            ""
+        }
+    }
+
     private fun fetchVisionOsVisitorData(cookieHdr: String, authHdr: String): String {
         val now = System.currentTimeMillis()
         val cached = cachedVisitorData
@@ -409,25 +426,49 @@ object SonoraExtractor {
             if (cachedVisitorData.isNotEmpty() && nowLocked - cachedVisitorDataAtMs < VISITOR_DATA_TTL_MS) {
                 return cachedVisitorData
             }
-            // Obtenemos el VISITOR_DATA real de la sesión iniciada desde youtube.com
-            // (el endpoint /visitor_id devuelve un ID anónimo que provoca HTTP 403 en el 2º bloque de audio).
             var visitorData = ""
+            var source = "none"
+
+            // 1) /sw.js_data (~3 KB, <100 ms): devuelve el VISITOR_DATA exacto de la sesión iniciada
+            // sin descargar el HTML de 1.2 MB de youtube.com (evita timeouts en red móvil).
             try {
-                val homeReq = Request.Builder()
-                    .url("https://www.youtube.com/")
+                val swReq = Request.Builder()
+                    .url("https://www.youtube.com/sw.js_data")
                     .header("User-Agent", NewPipeDownloader.USER_AGENT)
                     .apply { if (cookieHdr.isNotEmpty()) header("Cookie", cookieHdr) }
                     .get()
                     .build()
-                downloader.client.newCall(homeReq).execute().use { resp ->
+                downloader.client.newCall(swReq).execute().use { resp ->
                     if (resp.isSuccessful) {
-                        val html = resp.body?.string().orEmpty()
-                        visitorData = visitorDataRegex.find(html)?.groupValues?.getOrNull(1).orEmpty()
+                        val txt = resp.body?.string().orEmpty()
+                        visitorData = parseSwJsVisitorData(txt)
+                        if (visitorData.isNotEmpty()) source = "sw.js_data"
                     }
                 }
             } catch (_: Exception) {
             }
 
+            // 2) Respaldo: página principal de youtube.com
+            if (visitorData.isEmpty()) {
+                try {
+                    val homeReq = Request.Builder()
+                        .url("https://www.youtube.com/")
+                        .header("User-Agent", NewPipeDownloader.USER_AGENT)
+                        .apply { if (cookieHdr.isNotEmpty()) header("Cookie", cookieHdr) }
+                        .get()
+                        .build()
+                    downloader.client.newCall(homeReq).execute().use { resp ->
+                        if (resp.isSuccessful) {
+                            val html = resp.body?.string().orEmpty()
+                            visitorData = visitorDataRegex.find(html)?.groupValues?.getOrNull(1).orEmpty()
+                            if (visitorData.isNotEmpty()) source = "homepage"
+                        }
+                    }
+                } catch (_: Exception) {
+                }
+            }
+
+            // 3) Último recurso: /youtubei/v1/visitor_id
             if (visitorData.isEmpty()) {
                 val payload = JSONObject().apply {
                     put("context", JSONObject().apply {
@@ -461,10 +502,13 @@ object SonoraExtractor {
                 } catch (_: Exception) {
                     ""
                 }
+                if (visitorData.isNotEmpty()) source = "visitor_id"
             }
+
             if (visitorData.isNotEmpty()) {
                 cachedVisitorData = visitorData
                 cachedVisitorDataAtMs = System.currentTimeMillis()
+                lastVisitorSource = source
             }
             return visitorData
         }

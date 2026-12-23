@@ -64,6 +64,10 @@ class LocalSonoraServer(
             put("yt_dlp", "NewPipeExtractor 0.27.1")
             put("ffmpeg", true)
             put("cookies", SonoraExtractor.downloader.hasCookies())
+            put("visitorSource", SonoraExtractor.lastVisitorSource)
+            if (lastStreamError.isNotEmpty()) {
+                put("lastStreamError", lastStreamError)
+            }
             put("sources", JSONArray().put("youtube"))
         }
         return jsonOk(json)
@@ -383,8 +387,9 @@ class LocalSonoraServer(
                 return withCors(headResp)
             }
 
-            // Parseamos el Range del cliente (si lo hay). Siempre pedimos a YouTube en bloques acotados
-            // de 512 KB en paralelo para evitar el throttling de ~30 KB/s de googlevideo.com en GET abiertos.
+            // Parseamos el Range del cliente (si lo hay). Pedimos a googlevideo.com en bloques
+            // secuenciales de hasta 8 MB (como yt-dlp) con fin explícito para obtener velocidad
+            // máxima (>10 MB/s) sin disparar los bloqueos HTTP 403 por peticiones paralelas.
             val parsedRange = parseClientRange(rangeHeader)
             val clientWantedRange = parsedRange != null
             val reqStart = parsedRange?.first ?: 0L
@@ -413,46 +418,47 @@ class LocalSonoraServer(
 
             if (upstream.code in listOf(401, 403, 404, 410) || (!upstream.isSuccessful && upstream.code != 206)) {
                 lastCode = upstream.code
+                lastStreamError = "first ${upstream.code} [$source:$id] vis=${SonoraExtractor.lastVisitorSource}"
                 upstream.close()
                 continue
             }
 
             val contentType = upstream.header("Content-Type") ?: resolved.mimeType
             val upstreamRange = upstream.header("Content-Range")
+            val firstBodyLen = upstream.header("Content-Length")?.toLongOrNull() ?: -1L
             val totalSize = parseTotalFromContentRange(upstreamRange)
-                ?: if (upstream.code == 200) (upstream.header("Content-Length")?.toLongOrNull() ?: -1L) else -1L
+                ?: if (upstream.code == 200) firstBodyLen else -1L
 
-            val firstBytes = try {
-                upstream.use { it.body?.bytes() }
-            } catch (e: Exception) {
-                Log.w(TAG, "First chunk read failed for $source:$id: ${e.message}")
-                null
-            }
-            if (firstBytes == null || firstBytes.isEmpty()) {
+            val bodyStream = upstream.body?.byteStream()
+            if (bodyStream == null) {
+                upstream.close()
                 continue
             }
 
             val finalEnd = when {
                 reqEnd != null && totalSize > 0 -> minOf(reqEnd, totalSize - 1)
                 totalSize > 0 -> totalSize - 1
-                else -> reqStart + firstBytes.size - 1
+                firstBodyLen > 0 -> reqStart + firstBodyLen - 1
+                else -> firstChunkEnd
             }
-            val responseLength = (finalEnd - reqStart + 1).coerceAtLeast(firstBytes.size.toLong())
-            val nextStart = reqStart + firstBytes.size
-
-            val inputStream: InputStream = if (nextStart <= finalEnd && totalSize > 0) {
-                ParallelRangeInputStream(
-                    source = source,
-                    id = id,
-                    initialUrl = resolved.url,
-                    initialUserAgent = resolved.userAgent,
-                    firstChunk = firstBytes,
-                    nextOffset = nextStart,
-                    endOffset = finalEnd
-                )
+            val responseLength = (finalEnd - reqStart + 1).coerceAtLeast(1L)
+            val firstDeliveredEnd = if (firstBodyLen > 0) {
+                reqStart + firstBodyLen - 1
             } else {
-                ByteArrayInputStream(firstBytes)
+                minOf(firstChunkEnd, finalEnd)
             }
+            val nextStart = firstDeliveredEnd + 1
+
+            val inputStream: InputStream = SequentialRangeInputStream(
+                source = source,
+                id = id,
+                initialUrl = resolved.url,
+                initialUserAgent = resolved.userAgent,
+                initialResponse = upstream,
+                initialStream = bodyStream,
+                nextOffset = nextStart,
+                endOffset = finalEnd
+            )
 
             val status = if (clientWantedRange) Response.Status.PARTIAL_CONTENT else Response.Status.OK
             val resp = newFixedLengthResponse(status, contentType, inputStream, responseLength)
@@ -551,12 +557,13 @@ class LocalSonoraServer(
         return header.substring(slash + 1).trim().toLongOrNull()
     }
 
-    private class ParallelRangeInputStream(
+    private class SequentialRangeInputStream(
         private val source: String,
         private val id: String,
         initialUrl: String,
         initialUserAgent: String,
-        firstChunk: ByteArray,
+        initialResponse: okhttp3.Response,
+        initialStream: InputStream,
         private var nextOffset: Long,
         private val endOffset: Long
     ) : InputStream() {
@@ -564,126 +571,120 @@ class LocalSonoraServer(
         private var activeUrl: String = initialUrl
         @Volatile
         private var activeUserAgent: String = initialUserAgent
-        private var currentBuf: ByteArray? = firstChunk
-        private var currentPos: Int = 0
-        private val pending = ArrayDeque<Future<ByteArray>>()
+        private var currentResponse: okhttp3.Response? = initialResponse
+        private var currentStream: InputStream? = initialStream
         @Volatile
         private var closed = false
 
-        init {
-            fillWindow()
+        private fun closeCurrent() {
+            try {
+                currentStream?.close()
+            } catch (_: Exception) {
+            }
+            try {
+                currentResponse?.close()
+            } catch (_: Exception) {
+            }
+            currentStream = null
+            currentResponse = null
         }
 
-        private fun fillWindow() {
-            while (!closed && pending.size < PARALLEL_CHUNKS && nextOffset <= endOffset) {
-                val start = nextOffset
-                val end = minOf(start + CHUNK_SIZE - 1, endOffset)
-                nextOffset = end + 1
-                pending.addLast(chunkPool.submit<ByteArray> { fetchChunk(start, end) })
-            }
-        }
-
-        private fun fetchRangeOnce(targetUrl: String, start: Long, end: Long, useQueryRange: Boolean): Pair<Int, ByteArray?> {
-            val cookieHdr = SonoraExtractor.downloader.getCookieHeaderForUrl(targetUrl)
-            val ua = activeUserAgent
-            val req = if (useQueryRange) {
-                val sep = if (targetUrl.contains("?")) "&" else "?"
-                Request.Builder()
-                    .url("${targetUrl}${sep}range=$start-$end")
-                    .header("User-Agent", ua)
-                    .header("Accept-Encoding", "identity")
-                    .apply { if (cookieHdr.isNotEmpty()) header("Cookie", cookieHdr) }
-                    .build()
-            } else {
-                Request.Builder()
-                    .url(targetUrl)
-                    .header("User-Agent", ua)
-                    .header("Accept-Encoding", "identity")
-                    .header("Range", "bytes=$start-$end")
-                    .apply { if (cookieHdr.isNotEmpty()) header("Cookie", cookieHdr) }
-                    .build()
-            }
-            SonoraExtractor.downloader.streamClient.newCall(req).execute().use { resp ->
-                if (resp.isSuccessful || resp.code == 206) {
-                    return resp.code to (resp.body?.bytes() ?: ByteArray(0))
-                }
-                return resp.code to null
-            }
-        }
-
-        private fun fetchChunk(start: Long, end: Long): ByteArray {
+        private fun openNextChunk(): Boolean {
+            closeCurrent()
+            if (closed || nextOffset > endOffset) return false
+            val start = nextOffset
+            val end = minOf(start + CHUNK_SIZE - 1, endOffset)
             var lastErr: Exception? = null
-            // Estrategia anti-403 de googlevideo.com:
-            // 1) Range header en URL activa
-            // 2) Query ?range=start-end (formato nativo de YouTube) si dio 403/401/410
-            // 3) Refrescar URL del stream desde NewPipeExtractor y reintentar
+
             for (attempt in 0 until 3) {
-                if (closed) return ByteArray(0)
+                if (closed) return false
                 try {
-                    val urlNow = activeUrl
+                    val targetUrl = activeUrl
                     val useQuery = attempt == 1
-                    val (code, bytes) = fetchRangeOnce(urlNow, start, end, useQueryRange = useQuery)
-                    if (bytes != null) return bytes
-                    lastErr = IOException("Chunk HTTP $code ($start-$end)")
-                    if (code in listOf(401, 403, 410) && attempt == 1) {
-                        try {
-                            SonoraExtractor.invalidateStream(source, id)
-                            val fresh = SonoraExtractor.resolveAudioStreams(source, id, forceRefresh = true)
-                            if (fresh.isNotEmpty()) {
-                                activeUrl = fresh.first().url
-                                activeUserAgent = fresh.first().userAgent
+                    val cookieHdr = SonoraExtractor.downloader.getCookieHeaderForUrl(targetUrl)
+                    val req = if (useQuery) {
+                        val sep = if (targetUrl.contains("?")) "&" else "?"
+                        Request.Builder()
+                            .url("${targetUrl}${sep}range=$start-$end")
+                            .header("User-Agent", activeUserAgent)
+                            .header("Accept-Encoding", "identity")
+                            .apply { if (cookieHdr.isNotEmpty()) header("Cookie", cookieHdr) }
+                            .build()
+                    } else {
+                        Request.Builder()
+                            .url(targetUrl)
+                            .header("User-Agent", activeUserAgent)
+                            .header("Accept-Encoding", "identity")
+                            .header("Range", "bytes=$start-$end")
+                            .apply { if (cookieHdr.isNotEmpty()) header("Cookie", cookieHdr) }
+                            .build()
+                    }
+                    val resp = SonoraExtractor.downloader.streamClient.newCall(req).execute()
+                    if (resp.isSuccessful || resp.code == 206) {
+                        val bodyStream = resp.body?.byteStream()
+                        if (bodyStream != null) {
+                            val len = resp.header("Content-Length")?.toLongOrNull() ?: (end - start + 1)
+                            nextOffset = start + len
+                            currentResponse = resp
+                            currentStream = bodyStream
+                            return true
+                        }
+                        resp.close()
+                        lastErr = IOException("Empty chunk body ($start-$end)")
+                    } else {
+                        val code = resp.code
+                        resp.close()
+                        lastErr = IOException("Chunk HTTP $code ($start-$end)")
+                        lastStreamError = "chunk $code ($start-$end) [$source:$id] vis=${SonoraExtractor.lastVisitorSource}"
+                        if (code in listOf(401, 403, 410) && attempt == 1) {
+                            try {
+                                SonoraExtractor.clearStreamCache()
+                                val fresh = SonoraExtractor.resolveAudioStreams(source, id, forceRefresh = true)
+                                if (fresh.isNotEmpty()) {
+                                    activeUrl = fresh.first().url
+                                    activeUserAgent = fresh.first().userAgent
+                                }
+                            } catch (re: Exception) {
+                                Log.w(TAG, "Stream URL refresh failed during chunk ($source:$id): ${re.message}")
                             }
-                        } catch (re: Exception) {
-                            Log.w(TAG, "Stream URL refresh failed during chunk ($source:$id): ${re.message}")
                         }
                     }
                 } catch (e: Exception) {
                     lastErr = e
+                    lastStreamError = "chunk ex (${e.message}) [$source:$id]"
                 }
             }
             throw lastErr ?: IOException("Chunk failed ($start-$end)")
         }
 
-        private fun ensureBuffer(): Boolean {
-            while (true) {
-                val buf = currentBuf
-                if (buf != null && currentPos < buf.size) return true
-                if (closed || pending.isEmpty()) return false
-                val nextFuture = pending.removeFirst()
-                fillWindow()
-                val nextBytes = try {
-                    nextFuture.get()
-                } catch (e: Exception) {
-                    throw IOException("Error descargando bloque de audio: ${e.message}", e)
-                }
-                if (nextBytes.isEmpty()) return false
-                currentBuf = nextBytes
-                currentPos = 0
-            }
-        }
-
         override fun read(): Int {
-            if (!ensureBuffer()) return -1
-            val buf = currentBuf ?: return -1
-            return buf[currentPos++].toInt() and 0xFF
+            while (!closed) {
+                val s = currentStream
+                if (s != null) {
+                    val b = s.read()
+                    if (b != -1) return b
+                }
+                if (!openNextChunk()) return -1
+            }
+            return -1
         }
 
         override fun read(b: ByteArray, off: Int, len: Int): Int {
             if (len == 0) return 0
-            if (!ensureBuffer()) return -1
-            val buf = currentBuf ?: return -1
-            val toCopy = minOf(len, buf.size - currentPos)
-            System.arraycopy(buf, currentPos, b, off, toCopy)
-            currentPos += toCopy
-            return toCopy
+            while (!closed) {
+                val s = currentStream
+                if (s != null) {
+                    val n = s.read(b, off, len)
+                    if (n != -1) return n
+                }
+                if (!openNextChunk()) return -1
+            }
+            return -1
         }
 
         override fun close() {
             closed = true
-            while (pending.isNotEmpty()) {
-                pending.removeFirst().cancel(true)
-            }
-            currentBuf = null
+            closeCurrent()
             super.close()
         }
     }
@@ -691,14 +692,12 @@ class LocalSonoraServer(
     companion object {
         private const val TAG = "LocalSonoraServer"
         const val PORT = 8787
-        private const val CHUNK_SIZE = 768L * 1024L
-        private const val PARALLEL_CHUNKS = 2
+        @Volatile
+        var lastStreamError: String = ""
+        private const val CHUNK_SIZE = 8L * 1024L * 1024L
         private const val BACKUP_TTL_MS = 10 * 60 * 1000L
         private val BACKUP_TOKEN_RE = Regex("^[A-Za-z0-9_-]{4,24}$")
         private val backupStore = ConcurrentHashMap<String, Pair<Long, String>>()
         private val RANGE_RE = Regex("^bytes=(\\d+)-(\\d*)$", RegexOption.IGNORE_CASE)
-        private val chunkPool = Executors.newFixedThreadPool(8) { r ->
-            Thread(r, "sonora-chunk").apply { isDaemon = true }
-        }
     }
 }

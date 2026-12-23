@@ -325,11 +325,13 @@ class MainActivity : AppCompatActivity() {
         } catch (_: Exception) {
         }
         val merged = LinkedHashMap<String, String>()
+        // Solo leemos cookies de dominios YouTube (www.youtube.com al final para máxima prioridad).
+        // NUNCA mezclamos accounts.google.com porque sobrescribe SAPISID/PSID de youtube.com
+        // y provoca HTTP 403 en el segundo bloque de audio.
         val urls = listOf(
-            "https://www.youtube.com",
-            "https://m.youtube.com",
             "https://music.youtube.com",
-            "https://accounts.google.com"
+            "https://m.youtube.com",
+            "https://www.youtube.com"
         )
         for (u in urls) {
             val raw = cm.getCookie(u) ?: continue
@@ -497,6 +499,17 @@ class MainActivity : AppCompatActivity() {
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+
+        // Si el usuario ya inició sesión en YouTube dentro de WebView, sincronizamos silenciosamente
+        // cookies limpias de youtube.com (repara automáticamente cookies contaminadas de versiones previas).
+        try {
+            SonoraExtractor.downloader.initCookiesDir(filesDir)
+            val ytCookies = collectYouTubeCookiesFromManager()
+            if (hasAuthenticatedYouTubeCookies(ytCookies)) {
+                SonoraExtractor.downloader.saveCookiesFromHeaderMap(ytCookies)
+            }
+        } catch (_: Exception) {
+        }
 
         requestNotificationPermissionIfNeeded()
 
