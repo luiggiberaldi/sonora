@@ -1,6 +1,6 @@
 # Memoria Viva — Cómo funciona Sonora hoy
 
-**Última actualización:** 2026-12-22 · **Versión actual:** `v1.0.28` · **Manual por pantallas:** [INICIO.md](sistema/INICIO.md) · **Publicaciones:** [RELEASES-Y-ACTUALIZACIONES.md](RELEASES-Y-ACTUALIZACIONES.md)
+**Última actualización:** 2026-12-22 · **Versión actual:** `v1.0.29` · **Manual por pantallas:** [INICIO.md](sistema/INICIO.md) · **Publicaciones:** [RELEASES-Y-ACTUALIZACIONES.md](RELEASES-Y-ACTUALIZACIONES.md)
 
 ## En resumen
 
@@ -29,7 +29,7 @@
 ## 3. Biblioteca, Respaldos e Importación desde YouTube Music
 
 - **Todo en tu dispositivo:** favoritos, playlists, historial (hasta 60 pistas recientes), perfil de gustos y ajustes viven localmente (`localStorage` con prefijo `sonora:v1:`).
-- **Respaldo temporal entre equipos:** el backend incluye `/api/backup` para transferir tu biblioteca con un código temporal (válido 10 minutos, hasta 2 MB) o mediante archivo JSON desde Ajustes.
+- **Transferencia P2P sin Firewall ni misma Wi-Fi (`js/transfer.js`):** en **Ajustes → Datos**, compartir por QR genera un código corto de 6 letras + QR que envía tu biblioteca y algoritmo por WebRTC P2P directo entre dispositivos (con respaldo automático a red local `/api/backup` o archivo `.json`).
 - **Importador de Google Takeout:** `tools/import_takeout.py` convierte tu exportación de YouTube y YouTube Music en un archivo `sonora-algoritmo-musica.json` listo para importar en Sonora (favoritos, historial, playlists y gustos).
 
 ## 4. Backend local y App de escritorio Windows ([BACKEND-LOCAL.md](sistema/modulos/BACKEND-LOCAL.md))

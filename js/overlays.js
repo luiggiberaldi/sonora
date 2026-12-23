@@ -50,6 +50,11 @@ import {
   getBackendBase,
   parseBackupImportInput,
 } from "./api.js";
+import {
+  normalizeP2PBackupCode,
+  receiveP2PBackup,
+  startP2PBackupShare,
+} from "./transfer.js";
 import { SOURCE_LABEL, emptyState, haptic, sourcePill, toast, trackList } from "./ui.js";
 import { emit, on } from "./bus.js";
 import {
@@ -2150,6 +2155,14 @@ async function handleImportBackupFile(file) {
 let qrImportMode = "merge";
 let backupScanStream = null;
 let backupScanTimer = null;
+let activeP2PShare = null;
+
+function stopActiveP2PShare() {
+  if (activeP2PShare) {
+    try { activeP2PShare.stop(); } catch { /* noop */ }
+    activeP2PShare = null;
+  }
+}
 
 function setQrImportMode(mode) {
   qrImportMode = mode === "replace" ? "replace" : "merge";
@@ -2186,8 +2199,12 @@ function toggleReceiveQrPanel() {
   const sharePanel = el("qrSharePanel");
   if (!receivePanel) return;
   const willOpen = receivePanel.hidden;
-  if (willOpen && sharePanel) sharePanel.hidden = true;
-  if (!willOpen) stopBackupQrScanner();
+  if (willOpen) {
+    stopActiveP2PShare();
+    if (sharePanel) sharePanel.hidden = true;
+  } else {
+    stopBackupQrScanner();
+  }
   receivePanel.hidden = !willOpen;
   if (willOpen) {
     const inp = el("qrReceiveInput");
@@ -2244,12 +2261,13 @@ async function startBackupQrScanner() {
         const codes = await detector.detect(video);
         for (const item of codes || []) {
           const rawVal = String(item?.rawValue || "").trim();
-          if (parseBackupImportInput(rawVal)) {
+          const p2pCode = normalizeP2PBackupCode(rawVal);
+          if (p2pCode || parseBackupImportInput(rawVal)) {
             stopBackupQrScanner();
             const inp = el("qrReceiveInput");
-            if (inp instanceof HTMLInputElement) inp.value = rawVal;
+            if (inp instanceof HTMLInputElement) inp.value = p2pCode || rawVal;
             haptic("success");
-            handleReceiveBackupUrl(rawVal);
+            handleReceiveBackupUrl(p2pCode || rawVal);
             break;
           }
         }
@@ -2275,14 +2293,23 @@ async function startBackupQrScanner() {
 async function handleReceiveBackupUrl(rawInput) {
   const clean = String(rawInput || "").trim();
   if (!clean) {
-    toast("Pega el enlace de respaldo o escanea el código QR primero.", "info", 2800);
+    toast("Escribe el código de 6 letras o escanea el QR primero.", "info", 2800);
     return;
   }
   const btn = el("qrReceiveGoBtn");
   if (btn) btn.disabled = true;
-  toast("Descargando respaldo desde el otro dispositivo…", "info", 2200);
+  const p2pCode = normalizeP2PBackupCode(clean);
+  toast(
+    p2pCode
+      ? `Conectando por P2P con el código ${p2pCode}…`
+      : "Descargando respaldo desde el otro dispositivo…",
+    "info",
+    2400
+  );
   try {
-    const backup = await fetchBackupShare(clean);
+    const backup = p2pCode
+      ? await receiveP2PBackup(p2pCode)
+      : await fetchBackupShare(clean);
     const favCount = Array.isArray(backup?.favorites) ? backup.favorites.length : 0;
     const plCount = Array.isArray(backup?.playlists) ? backup.playlists.length : 0;
     const histCount = Array.isArray(backup?.history) ? backup.history.length : 0;
@@ -2319,17 +2346,45 @@ async function handleShareQr() {
   const receivePanel = el("qrReceivePanel");
   const codeBox = el("qrShareCode");
   const urlInput = el("qrShareUrl");
+  const statusEl = el("qrShareStatus");
   if (btn) btn.disabled = true;
   stopBackupQrScanner();
+  stopActiveP2PShare();
   if (receivePanel) receivePanel.hidden = true;
+  const payload = exportBackupPayload();
+
   try {
-    const payload = exportBackupPayload();
+    // 1. Transferencia directa P2P WebRTC (funciona en cualquier red, sin Firewall)
+    try {
+      const session = await startP2PBackupShare(payload, {
+        onStatus: (text) => {
+          if (statusEl) statusEl.textContent = text;
+        },
+        onSent: () => {
+          haptic("success");
+          toast("Respaldo enviado al otro dispositivo", "success", 3200);
+        },
+      });
+      activeP2PShare = session;
+      const svg = renderQrSvg(session.qrText);
+      if (codeBox) codeBox.innerHTML = svg;
+      if (urlInput instanceof HTMLInputElement) urlInput.value = session.code;
+      if (statusEl) statusEl.textContent = `Esperando al otro dispositivo… Código: ${session.code}`;
+      if (panel) panel.hidden = false;
+      toast(`Código P2P listo: ${session.code} (sin Firewall)`, "success", 3000);
+      return;
+    } catch {
+      // Si no hay internet o falla el servidor de señalización, cae al modo Wi-Fi local (LAN)
+    }
+
+    // 2. Respaldo LAN local
     const data = await createBackupShare(payload);
     const svg = (data.url ? renderQrSvg(data.url) : "") || data.qrSvg || "";
     if (codeBox) codeBox.innerHTML = svg;
     if (urlInput instanceof HTMLInputElement) urlInput.value = data.url || "";
+    if (statusEl) statusEl.textContent = "Modo red local (misma Wi-Fi). Válido por 10 minutos.";
     if (panel) panel.hidden = false;
-    toast("Código QR listo (válido por 10 minutos)", "success", 2600);
+    toast("Código QR listo en red local (válido por 10 minutos)", "success", 2600);
   } catch (error) {
     toast(error?.message || "No se pudo generar el código QR.", "error", 3800);
   } finally {
@@ -2743,6 +2798,7 @@ export function initOverlays() {
   dom.settingsDialog?.addEventListener("close", () => {
     closeCookiesDropdown();
     stopBackupQrScanner();
+    stopActiveP2PShare();
     const panel = el("qrSharePanel");
     if (panel) panel.hidden = true;
     const receivePanel = el("qrReceivePanel");

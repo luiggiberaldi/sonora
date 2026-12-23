@@ -6149,3 +6149,49 @@ dialog::backdrop {
     gap: 12px;
   }
 }
+
+
+/* Transferencia P2P de respaldo: input ancho completo + botones cómodos en móvil */
+.qr-receive-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.qr-receive-input {
+  width: 100%;
+  min-width: 0;
+  height: 44px;
+  padding: 0 14px;
+  border-radius: 12px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.05);
+  color: var(--text-1, #f5f5f7);
+  font: inherit;
+  font-size: 0.94rem;
+  letter-spacing: 0.03em;
+}
+
+.qr-receive-input:focus {
+  outline: none;
+  border-color: rgba(var(--accent-rgb, 255, 91, 91), 0.6);
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.qr-receive-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.qr-receive-actions .btn {
+  flex: 1 1 130px;
+  justify-content: center;
+}
+
+.qr-share-status {
+  margin: 8px 0 0;
+  font-size: 0.84rem;
+  color: var(--accent, #ff5b5b);
+  font-weight: 600;
+}

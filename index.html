@@ -597,27 +597,30 @@
             <div class="qr-share-panel" id="qrSharePanel" hidden>
               <div class="qr-share-code" id="qrShareCode" aria-label="Código QR de respaldo"></div>
               <div class="qr-share-meta">
-                <p class="settings-help"><strong>En tu otro dispositivo (misma Wi-Fi)</strong>, abre Sonora → Ajustes → Datos → <strong>Recibir por QR / enlace</strong> y escanea este código o pega el enlace. Caduca en 10 minutos.</p>
+                <p class="settings-help"><strong>En tu otro dispositivo (funciona en cualquier red, sin Firewall)</strong>, abre Sonora → Ajustes → Datos → <strong>Recibir por QR / código</strong> y escanea este QR o escribe el código. Mantén esta ventana abierta mientras se transfiere (caduca en 10 minutos).</p>
                 <div class="qr-share-url-row">
-                  <input id="qrShareUrl" type="text" readonly aria-label="Enlace de respaldo local">
+                  <input id="qrShareUrl" type="text" readonly aria-label="Código o enlace de respaldo">
                   <button class="btn btn-ghost btn-sm" type="button" id="copyQrUrlBtn">Copiar</button>
                 </div>
+                <p class="qr-share-status" id="qrShareStatus" aria-live="polite"></p>
               </div>
             </div>
             <div class="qr-receive-panel" id="qrReceivePanel" hidden>
               <div class="qr-receive-head">
-                <p class="settings-help"><strong>Recibir algoritmo y biblioteca desde otro equipo (misma Wi-Fi).</strong> Escanea el QR mostrado en el otro dispositivo o pega su enlace.</p>
+                <p class="settings-help"><strong>Recibir algoritmo y biblioteca desde otro equipo.</strong> Escanea el QR mostrado en el otro dispositivo o escribe su código de 6 letras (no requiere la misma Wi-Fi ni abrir Firewall).</p>
               </div>
               <div class="qr-mode-pills" role="radiogroup" aria-label="Modo de importación del algoritmo">
                 <button class="qr-mode-pill is-active" type="button" data-qr-import-mode="merge" aria-pressed="true">Combinar con mi algoritmo</button>
                 <button class="qr-mode-pill" type="button" data-qr-import-mode="replace" aria-pressed="false">Reemplazar mi algoritmo</button>
               </div>
-              <div class="qr-share-url-row qr-receive-row">
-                <input id="qrReceiveInput" type="url" placeholder="http://192.168.1.x:8787/?import=..." autocomplete="off" spellcheck="false" aria-label="Enlace de respaldo recibido">
-                <button class="btn btn-primary btn-sm" type="button" id="qrReceiveGoBtn">Importar</button>
-                <button class="btn btn-ghost btn-sm" type="button" id="qrReceiveScanBtn">
-                  <span data-icon="qr"></span> Escanear QR
-                </button>
+              <div class="qr-receive-stack">
+                <input id="qrReceiveInput" class="qr-receive-input" type="text" placeholder="Código de 6 letras (ej. K7M4P9) o enlace" autocomplete="off" autocapitalize="characters" spellcheck="false" aria-label="Código o enlace de respaldo recibido">
+                <div class="qr-receive-actions">
+                  <button class="btn btn-primary btn-sm" type="button" id="qrReceiveGoBtn">Importar</button>
+                  <button class="btn btn-ghost btn-sm" type="button" id="qrReceiveScanBtn">
+                    <span data-icon="qr"></span> Escanear QR
+                  </button>
+                </div>
               </div>
               <div class="qr-receive-scanner" id="qrReceiveScannerWrap" hidden>
                 <video id="qrReceiveScannerVideo" autoplay playsinline muted></video>
