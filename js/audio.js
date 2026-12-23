@@ -9,6 +9,7 @@ import {
   state,
   saveSettings,
   addHistory,
+  recordCoPlay,
   recordTasteSignal,
   isOfflineSaved,
   isAppOffline,
@@ -18,7 +19,7 @@ import {
 } from "./store.js";
 import { emit } from "./bus.js";
 import { fetchAudioInfo, fetchYouTubeDiscover, getBackendBase, getLastAudioMeta, prefetchLocalTrack, searchLocal, streamUrlFor } from "./api.js";
-import { getRadioRecommendations, warmUpRelated } from "./recommender.js";
+import { getRadioRecommendations, rerankQueueTail, warmUpRelated } from "./recommender.js";
 import { getOfflineObjectUrl } from "./offline.js";
 import { SOURCE_LABEL, toast } from "./ui.js";
 
@@ -181,7 +182,16 @@ let standbyMeta = { index: -1, uid: "", ready: false, loading: false };
 let crossfadeState = { active: false, timer: null, fadingDeck: null };
 let currentLoudnessDb = null;
 
-let listenSession = { uid: "", track: null, playedSec: 0, lastAudioTime: 0, reported: false };
+let listenSession = {
+  uid: "",
+  track: null,
+  playedSec: 0,
+  lastAudioTime: 0,
+  replays: 0,
+  earlyReported: false,
+  reported: false,
+};
+let lastCompletedTrack = null;
 
 function perceptualGain(vol) {
   const v = clamp(Number(vol) || 0, 0, 1);
@@ -245,25 +255,86 @@ function cancelCrossfade() {
   setDeckGainImmediate(activeDeck, 1);
 }
 
+function maybeRerankMixTail() {
+  const p = state.player;
+  if (!p.mixSeed || p.shuffle) return;
+  const startIdx = standbyMeta.ready ? p.index + 2 : p.index + 1;
+  if (startIdx >= p.queue.length - 1) return;
+  const tail = p.queue.slice(startIdx);
+  const reranked = rerankQueueTail(tail, { seed: currentTrack() });
+  if (!reranked.length) return;
+  p.queue.splice(startIdx, tail.length, ...reranked);
+  emit("queuechange", { reason: "rerank" });
+}
+
 function flushListenSession({ completed = false, fromError = false } = {}) {
   const s = listenSession;
   if (!s.track || s.reported || fromError) return;
+  const p = state.player;
+  const dur = p.duration || s.track.duration || 0;
+  const ratio = dur >= 15 ? clamp(s.playedSec / dur, 0, 1.5) : null;
+  const isExploration = Boolean(s.track._exploration);
+
   if (completed && s.playedSec >= 5) {
     s.reported = true;
-    recordTasteSignal(s.track, { type: "play" });
+    const finalComp = ratio !== null ? Math.max(0.92, ratio) : 0.95;
+    recordTasteSignal(s.track, {
+      type: "complete",
+      completion: finalComp,
+      replays: s.replays,
+      isExploration,
+    });
+    if (lastCompletedTrack && lastCompletedTrack.uid !== s.track.uid) {
+      recordCoPlay(lastCompletedTrack, s.track, 1.0);
+    }
+    lastCompletedTrack = { ...s.track };
     warmUpRelated(s.track);
-  } else if (!completed && s.playedSec >= 1.5 && s.playedSec < 15) {
+  } else if (!completed && s.playedSec >= 1.2 && s.playedSec < 5) {
     s.reported = true;
-    recordTasteSignal(s.track, { type: "skip" });
+    recordTasteSignal(s.track, {
+      type: "fast_skip",
+      completion: ratio !== null ? ratio : 0.04,
+      isExploration,
+    });
+    maybeRerankMixTail();
+  } else if (!completed && s.playedSec >= 5 && s.playedSec < 18) {
+    s.reported = true;
+    recordTasteSignal(s.track, {
+      type: "skip",
+      completion: ratio !== null ? ratio : 0.14,
+      isExploration,
+    });
+    maybeRerankMixTail();
+  } else if (!completed && s.playedSec >= 18) {
+    s.reported = true;
+    const finalType = ratio !== null && ratio >= 0.85 ? "complete" : "play";
+    recordTasteSignal(s.track, {
+      type: finalType,
+      completion: ratio !== null ? ratio : 0.55,
+      replays: s.replays,
+      isExploration,
+    });
+    if ((ratio === null && s.playedSec >= 45) || (ratio !== null && ratio >= 0.45)) {
+      if (lastCompletedTrack && lastCompletedTrack.uid !== s.track.uid) {
+        recordCoPlay(lastCompletedTrack, s.track, 0.85);
+      }
+      lastCompletedTrack = { ...s.track };
+    }
   }
 }
 
 function resetListenSession(track) {
+  const isSameReplay = Boolean(track?.uid && listenSession.uid === track.uid && listenSession.playedSec >= 20);
+  if (isSameReplay) {
+    recordTasteSignal(track, { type: "replay", completion: 1.25, replays: 1, isExploration: Boolean(track._exploration) });
+  }
   listenSession = {
     uid: track?.uid || "",
     track: track ? { ...track } : null,
     playedSec: 0,
     lastAudioTime: 0,
+    replays: 0,
+    earlyReported: false,
     reported: false,
   };
 }
@@ -1820,14 +1891,23 @@ function bindDeckEvents(deck) {
       const delta = nowTime - listenSession.lastAudioTime;
       if (delta > 0 && delta < 2.5) {
         listenSession.playedSec += delta;
+      } else if (delta < -12 && listenSession.playedSec >= 20) {
+        // El usuario retrocedió >=12 s para volver a escuchar un pasaje (señal VIP de replay)
+        listenSession.replays += 1;
       }
       listenSession.lastAudioTime = nowTime;
-      if (!listenSession.reported) {
+      if (!listenSession.earlyReported) {
         const dur = p.duration || listenSession.track.duration || 0;
         const reachedHalf = dur >= 20 && listenSession.playedSec / dur >= 0.45;
         if (listenSession.playedSec >= 30 || reachedHalf) {
-          listenSession.reported = true;
-          recordTasteSignal(listenSession.track, { type: "play" });
+          listenSession.earlyReported = true;
+          const ratio = dur >= 15 ? clamp(listenSession.playedSec / dur, 0.3, 1.0) : 0.6;
+          recordTasteSignal(listenSession.track, {
+            type: "play",
+            completion: ratio,
+            replays: listenSession.replays,
+            isExploration: Boolean(listenSession.track._exploration),
+          });
           warmUpRelated(listenSession.track);
         }
       }

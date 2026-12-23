@@ -1,11 +1,17 @@
-// Sonora — motor de recomendaciones local (perfil de gustos + YouTube Mix).
-// Incluye contexto horario, detector de formato en título, bloqueo "No me interesa",
-// mezcla balanceada 70/20/10 y pre-calentamiento silencioso de caché.
+// Sonora — motor de recomendaciones v2 (estilo TikTok / YouTube / Instagram, 100% local).
+// Incluye:
+// - Retención continua (% escuchado, replays, fast_skip < 5s)
+// - Memoria de sesión en tiempo real (enfriamiento instantáneo + re-ranking de cola)
+// - Grafo de co-escucha entre artistas (coPlays)
+// - Fatiga por impresiones ignoradas en «Para ti»
+// - Intención de búsqueda (searchIntents) y limpieza inteligente de sellos/feat.
+// - Decaimiento exponencial continuo y exploración adaptativa (bandit por rama)
 
 import { isLocalSource } from "./config.js";
 import {
   cleanArtistName,
   currentTimeSlot,
+  extractArtistsFromTrack,
   extractTitleTags,
   favoriteTracks,
   normalizeArtistKey,
@@ -15,7 +21,8 @@ import {
 import { fetchLocalRelated, fetchYouTubeDiscover, searchLocal } from "./api.js";
 
 const DAY_MS = 24 * 3600 * 1000;
-const FOR_YOU_TTL_MS = 20 * 60 * 1000;
+const SESSION_HALF_LIFE_MS = 22 * 60 * 1000;
+const FOR_YOU_TTL_MS = 12 * 60 * 1000;
 const WARMUP_INTERVAL_MS = 4 * 60 * 1000;
 
 const SLOT_LABEL = {
@@ -27,30 +34,38 @@ const SLOT_LABEL = {
 let lastWarmupAt = 0;
 let lastWarmupUid = "";
 
-function recencyWeight(timestamp) {
-  if (!timestamp) return 0.7;
+/**
+ * Decaimiento exponencial continuo: 1.0 hoy, 0.5 tras `halfLifeDays`, suelo `floor`.
+ */
+function expRecency(timestamp, halfLifeDays = 21, floor = 0.25) {
+  if (!timestamp) return 0.55;
   const ageDays = Math.max(0, (Date.now() - timestamp) / DAY_MS);
-  if (ageDays <= 3) return 1.6;
-  if (ageDays <= 10) return 1.25;
-  if (ageDays <= 30) return 0.9;
-  return 0.6;
+  const decay = Math.exp((-Math.LN2 * ageDays) / Math.max(0.5, halfLifeDays));
+  return floor + (1 - floor) * decay;
+}
+
+function sessionRecency(timestamp) {
+  if (!timestamp) return 0;
+  const ageMs = Math.max(0, Date.now() - timestamp);
+  if (ageMs > 60 * 60 * 1000) return 0;
+  return Math.exp((-Math.LN2 * ageMs) / SESSION_HALF_LIFE_MS);
 }
 
 function buildFavoriteArtistSet() {
   const set = new Set();
   for (const track of state.favorites.values()) {
-    const key = normalizeArtistKey(track.artist);
-    if (key) set.add(key);
+    const { primaryKey } = extractArtistsFromTrack(track);
+    if (primaryKey) set.add(primaryKey);
   }
   for (const pl of state.playlists) {
     for (const track of pl.tracks || []) {
-      const key = normalizeArtistKey(track.artist);
-      if (key) set.add(key);
+      const { primaryKey } = extractArtistsFromTrack(track);
+      if (primaryKey) set.add(primaryKey);
     }
   }
   for (const track of state.offline.values()) {
-    const key = normalizeArtistKey(track.artist);
-    if (key) set.add(key);
+    const { primaryKey } = extractArtistsFromTrack(track);
+    if (primaryKey) set.add(primaryKey);
   }
   return set;
 }
@@ -59,101 +74,219 @@ function recentHistoryUids(limit = 18) {
   return new Set(state.history.slice(0, limit).map((entry) => entry.track.uid));
 }
 
+function activeSessionAnchors(seed = null) {
+  const anchors = [];
+  const seen = new Set();
+  const push = (artistKey, weight) => {
+    if (!artistKey || seen.has(artistKey) || artistKey === "youtube") return;
+    seen.add(artistKey);
+    anchors.push({ key: artistKey, weight });
+  };
+  if (seed) {
+    const { primaryKey } = extractArtistsFromTrack(seed);
+    push(primaryKey, 1.0);
+  }
+  const recent = state.session?.recent || [];
+  for (let i = 0; i < Math.min(4, recent.length); i += 1) {
+    const r = recent[i];
+    if (r.retention >= 0.45 && r.artistKey) {
+      push(r.artistKey, Math.max(0.35, 0.9 - i * 0.2) * sessionRecency(r.at));
+    }
+  }
+  return anchors;
+}
+
 export function hasTasteData() {
   if (state.history.length > 0 || state.favorites.size > 0 || state.offline.size > 0) return true;
   if (Object.keys(state.taste.tracks || {}).length > 0) return true;
+  if (Object.keys(state.taste.artists || {}).length > 0) return true;
   return state.playlists.some((p) => (p.tracks || []).length > 0);
 }
 
 /**
- * Puntúa una pista candidata usando afinidad de artista/género, franja horaria,
- * etiquetas de título (live/remix/acoustic/etc.), saltos, bloqueos y frescura.
+ * Puntúa una pista candidata usando:
+ * 1) Afinidad histórica de artista + colaboradores (con retención y decaimiento exponencial)
+ * 2) Memoria de sesión en tiempo real (boost de vibe actual + enfriamiento al saltar)
+ * 3) Grafo de co-escucha (coPlays) respecto a los últimos artistas de la sesión
+ * 4) Intención de búsqueda reciente (searchIntents)
+ * 5) Franja horaria y formato de título (live/acoustic/remix/etc.)
+ * 6) Historial de retención/replays de la pista y fatiga por impresiones ignoradas
+ * 7) Exploración adaptativa (UCB ligero para artistas nuevos)
  */
 export function scoreCandidate(
   track,
-  { excludeUids = new Set(), recentUids = new Set(), favArtists = null, slot = currentTimeSlot() } = {}
+  {
+    excludeUids = new Set(),
+    recentUids = new Set(),
+    favArtists = null,
+    slot = currentTimeSlot(),
+    sessionAnchors = null,
+    mode = "general",
+  } = {}
 ) {
   if (!track?.uid || excludeUids.has(track.uid)) return -1e6;
   const taste = state.taste;
+  const session = state.session;
+  const now = Date.now();
   if (taste.dismissed?.[track.uid]) return -1e6;
 
-  const artistKey = normalizeArtistKey(track.artist);
+  const { primaryKey: artistKey, secondary } = extractArtistsFromTrack(track);
   const favSet = favArtists || buildFavoriteArtistSet();
+  const anchors = sessionAnchors || activeSessionAnchors();
 
   let score = 0;
 
-  // 1. Afinidad con el artista (escala logarítmica para soportar historiales largos)
+  // 1. Afinidad histórica con el artista principal (escala logarítmica + retención + afinidad continua)
   const artistStat = artistKey ? taste.artists?.[artistKey] : null;
   if (artistStat) {
-    const w = recencyWeight(artistStat.lastAt);
-    score += (Math.log1p(artistStat.plays) * 6.5 - Math.log1p(artistStat.skips) * 4.5) * w;
+    const w = expRecency(artistStat.lastAt, 24, 0.35);
+    const compFactor = 0.6 + Math.min(1.2, artistStat.completionAvg ?? 0.75) * 0.65;
+    const baseAff = (Math.log1p(artistStat.plays) * 6.2 - Math.log1p(artistStat.skips) * 4.8) * compFactor;
+    const contAff = Math.max(-5, Math.min(8, (artistStat.affinity || 0) * 0.22));
+    score += (baseAff + contAff) * w;
   }
   if (artistKey && favSet.has(artistKey)) {
-    score += 4.5;
+    score += 4.2;
   }
 
-  // 2. Contexto por franja horaria (mañana / tarde / noche)
+  // 1b. Afinidad con colaboradores (feat./ft.) al 45% de peso
+  if (secondary.length) {
+    let secBonus = 0;
+    for (const sec of secondary) {
+      const st = taste.artists?.[sec.key];
+      if (!st) continue;
+      const w = expRecency(st.lastAt, 28, 0.35);
+      secBonus += (Math.log1p(st.plays) * 2.8 - Math.log1p(st.skips) * 2.0) * w;
+    }
+    score += Math.max(-4, Math.min(6, secBonus));
+  }
+
+  // 2. Memoria de sesión en tiempo real (últimos 45 min) — clave estilo TikTok/YouTube
+  if (artistKey && session) {
+    if ((session.cooledArtists?.[artistKey] || 0) > now) {
+      score -= 16;
+    }
+    if ((session.explorationMisses?.[artistKey] || 0) > now) {
+      score -= 14;
+    }
+    const sArtist = session.artists?.[artistKey];
+    if (sArtist) {
+      const sw = sessionRecency(sArtist.lastAt);
+      const sessionMultiplier = mode === "radio" ? 3.2 : 2.2;
+      score += sArtist.score * sessionMultiplier * sw;
+    }
+  }
+
+  // 3. Grafo de co-escucha (coPlays): premia artistas que el usuario suele escuchar después de la sesión actual
+  if (artistKey && anchors.length && taste.coPlays) {
+    let coScore = 0;
+    for (const anchor of anchors) {
+      if (anchor.key === artistKey) continue;
+      const w = taste.coPlays[anchor.key]?.[artistKey] || 0;
+      if (w > 0) {
+        coScore += Math.log1p(w) * 3.6 * anchor.weight;
+      }
+    }
+    score += Math.min(11, coScore);
+  }
+
+  // 4. Intención de búsqueda explícita reciente (searchIntents)
+  if (taste.searchIntents && artistKey) {
+    const si = taste.searchIntents[artistKey];
+    if (si && si.count > 0) {
+      const sw = expRecency(si.lastAt, 10, 0.15);
+      score += Math.min(7.5, Math.log1p(si.count) * 3.8 * sw);
+    }
+  }
+
+  // 5. Contexto por franja horaria (mañana / tarde / noche)
   const slotCount = artistKey ? taste.timeSlots?.[slot]?.[artistKey] || 0 : 0;
   if (slotCount > 0) {
-    score += Math.min(9.5, Math.log1p(slotCount) * 3.0);
+    score += Math.min(8.5, Math.log1p(slotCount) * 2.7);
   }
 
-  // 3. Preferencia por formato/vibe del título (live, acoustic, remix, cover, etc.)
+  // 6. Preferencia por formato/vibe del título (live, acoustic, remix, cover, etc.) + enfriamiento en sesión
   const titleTags = extractTitleTags(track.title);
-  if (titleTags.length && taste.tags) {
+  if (titleTags.length) {
     for (const tag of titleTags) {
-      const stat = taste.tags[tag];
+      if ((session?.cooledTags?.[tag] || 0) > now) {
+        score -= 9;
+      }
+      const sTag = session?.tags?.[tag];
+      if (sTag) {
+        score += sTag.score * 1.4 * sessionRecency(sTag.lastAt);
+      }
+      const stat = taste.tags?.[tag];
       if (!stat) continue;
       if (stat.plays > stat.skips) {
-        score += Math.min(3.5, Math.log1p(stat.plays - stat.skips) * 1.2);
+        score += Math.min(3.5, Math.log1p(stat.plays - stat.skips) * 1.15);
       } else if (stat.skips > stat.plays) {
         score -= Math.min(6.0, Math.log1p(stat.skips - stat.plays) * 2.2);
       }
     }
   }
 
-  // 4. Afinidad con el género (metadatos)
+  // 7. Afinidad con el género (si el metadato existe)
   if (track.genre && taste.genres?.[track.genre]) {
     const g = taste.genres[track.genre];
-    score += Math.log1p(g.plays) * 3.0 * recencyWeight(g.lastAt);
+    score += Math.log1p(g.plays) * 2.8 * expRecency(g.lastAt, 30, 0.3);
   }
 
-  // 5. Historial directo de esta pista
+  // 8. Historial directo de esta pista (retención real + replays + cooldown reciente)
   const trackStat = taste.tracks?.[track.uid];
   if (trackStat) {
     if (trackStat.skips > trackStat.plays) {
-      score -= 12 + (trackStat.skips - trackStat.plays) * 4;
+      score -= 12 + (trackStat.skips - trackStat.plays) * 4.5;
     } else if (trackStat.plays > 0) {
-      score += recentUids.has(track.uid) ? -5.0 : 1.0;
+      const comp = trackStat.completionAvg ?? 0.75;
+      const replayBonus = Math.min(5.0, Math.log1p(trackStat.replays || 0) * 2.4);
+      const retentionDelta = (comp - 0.5) * 4.5 + replayBonus;
+      score += recentUids.has(track.uid) ? -6.0 : retentionDelta;
     }
   } else if (recentUids.has(track.uid)) {
-    score -= 4.5;
+    score -= 5.0;
   }
 
-  // Bono ligero a pistas no oídas recientemente
-  if (!state.favorites.has(track.uid) && !recentUids.has(track.uid)) {
-    score += 1.6;
+  // 9. Fatiga por impresiones ignoradas (estilo YouTube Home / Instagram)
+  const imp = taste.impressions?.[track.uid];
+  if (imp && !imp.clicked && imp.count >= 3) {
+    const ageDays = Math.max(0, (now - imp.lastAt) / DAY_MS);
+    if (ageDays <= 7) {
+      score -= Math.min(10, (imp.count - 2) * 2.6 * expRecency(imp.lastAt, 5, 0.2));
+    }
   }
 
-  // Pequeña variación aleatoria para mantener viva la mezcla
-  score += Math.random() * 1.4;
+  // 10. Exploración adaptativa (UCB ligero): artistas aún no explorados reciben bono controlado de curiosidad
+  const isNovelArtist = Boolean(artistKey && !artistStat);
+  if (isNovelArtist && !recentUids.has(track.uid)) {
+    score += 2.2;
+  } else if (!state.favorites.has(track.uid) && !recentUids.has(track.uid)) {
+    score += 1.2;
+  }
+
+  // Pequeña variación estocástica para evitar orden rígido
+  score += Math.random() * 1.1;
   return score;
 }
 
 /**
  * Ordena y diversifica candidatos evitando que un mismo artista acapare la lista.
  */
-export function rankAndDiversify(candidates, { excludeUids = new Set(), limit = 16, maxPerArtist = 2 } = {}) {
+export function rankAndDiversify(
+  candidates,
+  { excludeUids = new Set(), limit = 16, maxPerArtist = 2, seed = null, mode = "general" } = {}
+) {
   const favArtists = buildFavoriteArtistSet();
   const recentUids = recentHistoryUids(18);
   const slot = currentTimeSlot();
+  const sessionAnchors = activeSessionAnchors(seed);
   const seen = new Set(excludeUids);
   const scored = [];
 
   for (const track of candidates) {
     if (!track?.uid || seen.has(track.uid)) continue;
     seen.add(track.uid);
-    const score = scoreCandidate(track, { excludeUids, recentUids, favArtists, slot });
+    const score = scoreCandidate(track, { excludeUids, recentUids, favArtists, slot, sessionAnchors, mode });
     if (score <= -999) continue;
     scored.push({ track, score });
   }
@@ -165,7 +298,8 @@ export function rankAndDiversify(candidates, { excludeUids = new Set(), limit = 
   const artistCounts = new Map();
 
   for (const item of scored) {
-    const key = normalizeArtistKey(item.track.artist) || item.track.uid;
+    const { primaryKey } = extractArtistsFromTrack(item.track);
+    const key = primaryKey || item.track.uid;
     const count = artistCounts.get(key) || 0;
     if (count < maxPerArtist) {
       picked.push(item.track);
@@ -184,17 +318,31 @@ export function rankAndDiversify(candidates, { excludeUids = new Set(), limit = 
 }
 
 /**
- * Mezcla balanceada 70/20/10:
- * - ~70% afinidad directa a tus últimas semillas
- * - ~20% redescubrimiento (favoritos/escuchados antiguos no recientes)
- * - ~10% exploración (artistas nuevos del Mix que nunca has reproducido)
+ * Re-ordena en tiempo real las pistas pendientes de la cola de Radio cuando el usuario
+ * hace skip rápido o da like (mantiene la frescura instantánea estilo TikTok/YouTube).
+ */
+export function rerankQueueTail(queueTail, { seed = null, maxPerArtist = 2 } = {}) {
+  if (!Array.isArray(queueTail) || queueTail.length <= 2) return queueTail || [];
+  return rankAndDiversify(queueTail, {
+    limit: queueTail.length,
+    maxPerArtist,
+    seed,
+    mode: "radio",
+  });
+}
+
+/**
+ * Mezcla balanceada 68/20/12:
+ * - ~68% afinidad directa + sesión actual + co-escucha
+ * - ~20% redescubrimiento (favoritos/escuchados queridos con buena retención, no recientes)
+ * - ~12% exploración adaptativa (artistas nuevos marcados con `_exploration: true`)
  */
 function buildBalancedMix(relatedCandidates, { excludeUids = new Set(), limit = 12 } = {}) {
   const dismissed = state.taste.dismissed || {};
   const recentShort = recentHistoryUids(10);
   const knownArtists = new Set(Object.keys(state.taste.artists || {}));
 
-  // Redescubrimiento: favoritos o pistas queridas que no oíste en los últimos 10 temas
+  // Redescubrimiento: favoritos o pistas queridas con buena retención que no oíste en los últimos 10 temas
   const rediscoveryPool = [];
   const redSeen = new Set(excludeUids);
   for (const fav of favoriteTracks()) {
@@ -204,6 +352,7 @@ function buildBalancedMix(relatedCandidates, { excludeUids = new Set(), limit = 
   }
   for (const [uid, entry] of Object.entries(state.taste.tracks || {})) {
     if (!entry?.track || entry.plays < 2 || entry.skips > entry.plays) continue;
+    if ((entry.completionAvg ?? 0.75) < 0.55) continue;
     if (redSeen.has(uid) || recentShort.has(uid) || dismissed[uid]) continue;
     redSeen.add(uid);
     rediscoveryPool.push(entry.track);
@@ -212,18 +361,21 @@ function buildBalancedMix(relatedCandidates, { excludeUids = new Set(), limit = 
   // Ranking principal de candidatos relacionados (pedimos extra para el pool de reemplazo)
   const rankedRelated = rankAndDiversify(relatedCandidates, {
     excludeUids,
-    limit: Math.max(limit * 2, 24),
+    limit: Math.max(limit * 2, 26),
     maxPerArtist: 2,
+    mode: "foryou",
   });
 
-  // Exploración: artistas nuevos presentes en los resultados del Mix
-  const novelTracks = rankedRelated.filter((t) => {
-    const k = normalizeArtistKey(t.artist);
-    return k && !knownArtists.has(k);
-  });
+  // Exploración adaptativa: artistas nuevos presentes en los resultados del Mix
+  const novelTracks = rankedRelated
+    .filter((t) => {
+      const { primaryKey } = extractArtistsFromTrack(t);
+      return primaryKey && !knownArtists.has(primaryKey);
+    })
+    .map((t) => ({ ...t, _exploration: true }));
 
   const targetRediscovery = rediscoveryPool.length ? Math.max(1, Math.round(limit * 0.2)) : 0;
-  const targetNovel = novelTracks.length ? Math.max(1, Math.round(limit * 0.12)) : 0;
+  const targetNovel = novelTracks.length ? Math.max(1, Math.round(limit * 0.14)) : 0;
   const targetCore = Math.max(1, limit - targetRediscovery - targetNovel);
 
   const finalList = [];
@@ -260,7 +412,7 @@ function buildBalancedMix(relatedCandidates, { excludeUids = new Set(), limit = 
 function pickWeighted(items, usedArtists, usedUids) {
   const eligible = items.filter((item) => {
     if (!item?.track?.uid || usedUids.has(item.track.uid)) return false;
-    const ak = normalizeArtistKey(item.track.artist);
+    const { primaryKey: ak } = extractArtistsFromTrack(item.track);
     if (ak && usedArtists.has(ak)) return false;
     return item.score > 0;
   });
@@ -276,66 +428,96 @@ function pickWeighted(items, usedArtists, usedUids) {
 
 /**
  * Selecciona hasta `maxSeeds` pistas semilla con rotación ponderada:
- * 1 reciente, 1 de la franja horaria actual y 1 del Top histórico/favoritos.
+ * 1 de la sesión activa o reciente (con alta retención),
+ * 1 de la franja horaria actual,
+ * y 1 del Top histórico / favoritos / búsquedas recientes.
  */
 function pickSeeds({ maxSeeds = 3, preferLocal = true } = {}) {
   const pool = new Map();
   const slot = currentTimeSlot();
   const slotMap = state.taste.timeSlots?.[slot] || {};
   const dismissed = state.taste.dismissed || {};
+  const cooled = state.session?.cooledArtists || {};
   const now = Date.now();
 
-  // 1. Pistas con escuchas reales del perfil taste (escala logarítmica)
+  // 0. Sesión activa (máxima prioridad si el usuario acaba de completar una canción)
+  for (const r of state.session?.recent || []) {
+    if (!r.track?.uid || dismissed[r.uid] || r.retention < 0.6) continue;
+    if ((cooled[r.artistKey] || 0) > now) continue;
+    const sw = sessionRecency(r.at);
+    if (sw <= 0.1) continue;
+    pool.set(r.uid, {
+      track: r.track,
+      score: 18 * r.retention * sw,
+      lastAt: r.at,
+      slotCount: slotMap[r.artistKey] || 0,
+      fromSession: true,
+    });
+  }
+
+  // 1. Pistas con escuchas reales del perfil taste (retención + replays + decaimiento exponencial)
   for (const [uid, entry] of Object.entries(state.taste.tracks || {})) {
     if (!entry?.track || dismissed[uid]) continue;
     if (entry.skips > entry.plays) continue;
-    const artistKey = normalizeArtistKey(entry.track.artist);
+    const { primaryKey: artistKey } = extractArtistsFromTrack(entry.track);
+    if (artistKey && (cooled[artistKey] || 0) > now) continue;
     const slotCount = artistKey ? slotMap[artistKey] || 0 : 0;
     const slotBonus = slotCount > 0 ? Math.min(7.5, Math.log1p(slotCount) * 2.4) : 0;
-    const score = (Math.log1p(entry.plays) * 6.5 + 1.5) * recencyWeight(entry.lastAt) + slotBonus;
+    const compFactor = 0.65 + Math.min(1.2, entry.completionAvg ?? 0.75) * 0.6;
+    const replayBonus = Math.min(4.0, Math.log1p(entry.replays || 0) * 1.8);
+    const score =
+      (Math.log1p(entry.plays) * 6.5 * compFactor + replayBonus + 1.5) * expRecency(entry.lastAt, 21, 0.3) + slotBonus;
+    const prev = pool.get(uid);
     pool.set(uid, {
       track: entry.track,
-      score,
-      lastAt: entry.lastAt || 0,
-      slotCount,
+      score: (prev?.score || 0) + score,
+      lastAt: Math.max(prev?.lastAt || 0, entry.lastAt || 0),
+      slotCount: Math.max(prev?.slotCount || 0, slotCount),
+      fromSession: Boolean(prev?.fromSession),
     });
   }
 
   // 2. Favoritos (peso moderado para no eclipsar las escuchas reales)
   for (const track of favoriteTracks().slice(0, 30)) {
     if (dismissed[track.uid]) continue;
+    const { primaryKey: artistKey } = extractArtistsFromTrack(track);
+    if (artistKey && (cooled[artistKey] || 0) > now) continue;
     const prev = pool.get(track.uid);
-    const artistKey = normalizeArtistKey(track.artist);
     const slotCount = artistKey ? slotMap[artistKey] || 0 : 0;
     const slotBonus = slotCount > 0 ? Math.min(6.0, Math.log1p(slotCount) * 2.0) : 0;
-    const favScore = 6.0 * recencyWeight(track.likedAt || now - 20 * DAY_MS) + slotBonus;
+    const favScore = 6.0 * expRecency(track.likedAt || now - 20 * DAY_MS, 30, 0.35) + slotBonus;
     pool.set(track.uid, {
       track,
       score: (prev?.score || 0) + favScore,
       lastAt: Math.max(prev?.lastAt || 0, track.likedAt || 0),
       slotCount: Math.max(prev?.slotCount || 0, slotCount),
+      fromSession: Boolean(prev?.fromSession),
     });
   }
 
   // 2b. Descargas offline (señal fuerte de afinidad)
   for (const track of offlineTracks().slice(0, 20)) {
     if (dismissed[track.uid]) continue;
+    const { primaryKey: artistKey } = extractArtistsFromTrack(track);
+    if (artistKey && (cooled[artistKey] || 0) > now) continue;
     const prev = pool.get(track.uid);
-    const artistKey = normalizeArtistKey(track.artist);
     const slotCount = artistKey ? slotMap[artistKey] || 0 : 0;
     const slotBonus = slotCount > 0 ? Math.min(5.0, Math.log1p(slotCount) * 1.8) : 0;
-    const dlScore = 5.5 * recencyWeight(track.savedAt || now) + slotBonus;
+    const dlScore = 5.5 * expRecency(track.savedAt || now, 30, 0.35) + slotBonus;
     pool.set(track.uid, {
       track,
       score: (prev?.score || 0) + dlScore,
       lastAt: Math.max(prev?.lastAt || 0, track.savedAt || 0),
       slotCount: Math.max(prev?.slotCount || 0, slotCount),
+      fromSession: Boolean(prev?.fromSession),
     });
   }
 
-  // 3. Historial reciente (por si aún no se acumularon 30 s en taste)
+  // 3. Historial reciente
   state.history.slice(0, 15).forEach((entry, idx) => {
     if (dismissed[entry.track.uid]) return;
+    const { primaryKey: artistKey } = extractArtistsFromTrack(entry.track);
+    if (artistKey && (cooled[artistKey] || 0) > now) return;
     const prev = pool.get(entry.track.uid);
     const histScore = Math.max(1.5, 6 - idx * 0.35);
     pool.set(entry.track.uid, {
@@ -343,6 +525,7 @@ function pickSeeds({ maxSeeds = 3, preferLocal = true } = {}) {
       score: (prev?.score || 0) + histScore,
       lastAt: Math.max(prev?.lastAt || 0, entry.at || now),
       slotCount: prev?.slotCount || 0,
+      fromSession: Boolean(prev?.fromSession),
     });
   });
 
@@ -362,13 +545,16 @@ function pickSeeds({ maxSeeds = 3, preferLocal = true } = {}) {
     if (!item?.track?.uid) return false;
     seeds.push(item.track);
     usedUids.add(item.track.uid);
-    const ak = normalizeArtistKey(item.track.artist);
+    const { primaryKey: ak } = extractArtistsFromTrack(item.track);
     if (ak) usedArtists.add(ak);
     return true;
   };
 
-  // Semilla 1: reciente (últimos 14 días)
-  const recentCandidates = ranked.filter((it) => it.lastAt && now - it.lastAt <= 14 * DAY_MS).slice(0, 18);
+  // Semilla 1: sesión activa o reciente (últimos 14 días)
+  const sessionCandidates = ranked.filter((it) => it.fromSession);
+  const recentCandidates = sessionCandidates.length
+    ? sessionCandidates
+    : ranked.filter((it) => it.lastAt && now - it.lastAt <= 14 * DAY_MS).slice(0, 18);
   if (recentCandidates.length && seeds.length < maxSeeds) {
     addSeed(pickWeighted(recentCandidates, usedArtists, usedUids));
   }
@@ -382,7 +568,7 @@ function pickSeeds({ maxSeeds = 3, preferLocal = true } = {}) {
     addSeed(pickWeighted(slotCandidates, usedArtists, usedUids));
   }
 
-  // Semilla 3+ : muestreo ponderado del Top 30 histórico
+  // Semilla 3+: muestreo ponderado del Top 30 histórico
   const topPool = ranked.slice(0, 30);
   while (seeds.length < maxSeeds) {
     const picked = pickWeighted(topPool, usedArtists, usedUids) || pickWeighted(ranked, usedArtists, usedUids);
@@ -396,7 +582,7 @@ function pickSeeds({ maxSeeds = 3, preferLocal = true } = {}) {
 function topPreferredGenre() {
   const entries = Object.entries(state.taste.genres || {});
   if (entries.length) {
-    entries.sort((a, b) => b[1].plays * recencyWeight(b[1].lastAt) - a[1].plays * recencyWeight(a[1].lastAt));
+    entries.sort((a, b) => b[1].plays * expRecency(b[1].lastAt, 30, 0.3) - a[1].plays * expRecency(a[1].lastAt, 30, 0.3));
     return entries[0][0];
   }
   const withGenre = [...favoriteTracks(), ...state.history.map((h) => h.track)].find((t) => t.genre);
@@ -406,11 +592,11 @@ function topPreferredGenre() {
 function topPreferredArtist() {
   const entries = Object.entries(state.taste.artists || {}).filter(([, v]) => v.plays >= v.skips);
   if (entries.length) {
-    entries.sort((a, b) => b[1].plays * recencyWeight(b[1].lastAt) - a[1].plays * recencyWeight(a[1].lastAt));
+    entries.sort((a, b) => b[1].plays * expRecency(b[1].lastAt, 24, 0.3) - a[1].plays * expRecency(a[1].lastAt, 24, 0.3));
     return entries[0][1].name;
   }
   const first = favoriteTracks()[0] || state.history[0]?.track;
-  return first ? cleanArtistName(first.artist) : "";
+  return first ? extractArtistsFromTrack(first).primaryName : "";
 }
 
 /**
@@ -432,11 +618,15 @@ export function warmUpRelated(track) {
 
 /**
  * Construye la sección «Para ti» en Descubrir.
- * Usa caché en memoria de 20 min salvo `force: true`.
+ * Usa caché en memoria de 12 min salvo `force: true` o cambio notable de sesión.
  */
 export async function buildForYou({ limit = 12, force = false, signal } = {}) {
   const now = Date.now();
-  if (!force && state.forYou.tracks.length && now - (state.forYou.updatedAt || 0) < FOR_YOU_TTL_MS) {
+  const sessionShifted =
+    (state.session?.recent?.length || 0) > 0 &&
+    (state.session.recent[0].at || 0) > (state.forYou.updatedAt || 0) + 90_000;
+
+  if (!force && !sessionShifted && state.forYou.tracks.length && now - (state.forYou.updatedAt || 0) < FOR_YOU_TTL_MS) {
     return {
       tracks: state.forYou.tracks,
       pool: state.forYou.pool || [],
@@ -456,7 +646,7 @@ export async function buildForYou({ limit = 12, force = false, signal } = {}) {
 
   const seedJobs = seeds.map(async (seed) => {
     if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
-    const artistLabel = cleanArtistName(seed.artist);
+    const artistLabel = extractArtistsFromTrack(seed).primaryName || cleanArtistName(seed.artist);
 
     if (isLocalSource(seed.source)) {
       try {
@@ -563,7 +753,7 @@ export async function buildMoodMix(mood, { limit = 16, signal } = {}) {
   // 2. Búsquedas en YouTube: 1 personalizada con un artista top tuyo + 1 del ambiente
   const topArtists = Object.entries(state.taste.artists || {})
     .filter(([, a]) => a && a.plays > a.skips)
-    .sort((a, b) => Math.log1p(b[1].plays) * recencyWeight(b[1].lastAt) - Math.log1p(a[1].plays) * recencyWeight(a[1].lastAt))
+    .sort((a, b) => Math.log1p(b[1].plays) * expRecency(b[1].lastAt, 24, 0.3) - Math.log1p(a[1].plays) * expRecency(a[1].lastAt, 24, 0.3))
     .slice(0, 15)
     .map(([, a]) => a.name);
 
@@ -601,34 +791,73 @@ export async function buildMoodMix(mood, { limit = 16, signal } = {}) {
 }
 
 /**
- * Recomendaciones para la Radio infinita al terminar la cola.
- * Prioriza YouTube Mix (/api/related) -> búsqueda por artista limpio -> tendencias de YouTube.
+ * Recomendaciones multi-semilla para la Radio infinita:
+ * Combina la pista actual con (a) un hallazgo reciente de exploración exitoso o
+ * (b) la pista con mayor retención de la sesión actual, priorizando co-escucha y vibe vivo.
  */
 export async function getRadioRecommendations(seed, existingUids = new Set(), { limit = 18 } = {}) {
   const candidates = [];
+  const seedsToFetch = [];
+  if (seed?.id && isLocalSource(seed.source)) {
+    seedsToFetch.push(seed);
+  }
 
-  if (isLocalSource(seed?.source) && seed.id) {
-    try {
-      const related = await fetchLocalRelated(seed.source, seed.id, { limit: 22 });
-      candidates.push(...related);
-    } catch {
-      // Fallback a búsqueda por artista limpio
+  // Segunda semilla adaptativa: si el usuario acaba de disfrutar un artista nuevo (>80%), expande esa rama;
+  // si no, toma la pista mejor retenida de la sesión actual de un artista distinto.
+  const primaryKey = seed ? extractArtistsFromTrack(seed).primaryKey : "";
+  const expHit = (state.session?.explorationHits || []).find(
+    (h) => h.track?.id && h.track.uid !== seed?.uid && h.artistKey !== primaryKey
+  );
+  if (expHit && isLocalSource(expHit.track.source)) {
+    seedsToFetch.push(expHit.track);
+  } else {
+    const sessionBest = (state.session?.recent || []).find(
+      (r) =>
+        r.track?.id &&
+        isLocalSource(r.track.source) &&
+        r.track.uid !== seed?.uid &&
+        r.artistKey !== primaryKey &&
+        r.retention >= 0.75
+    );
+    if (sessionBest) seedsToFetch.push(sessionBest.track);
+  }
+
+  if (seedsToFetch.length) {
+    const jobs = seedsToFetch.map((s, idx) =>
+      fetchLocalRelated(s.source, s.id, { limit: idx === 0 ? 22 : 12 }).catch(() => [])
+    );
+    const settled = await Promise.all(jobs);
+    for (const list of settled) {
+      if (Array.isArray(list)) candidates.push(...list);
     }
 
-    if (candidates.length < 5 && seed.artist) {
+    if (candidates.length < 5 && seed?.artist) {
       try {
-        const clean = cleanArtistName(seed.artist);
+        const clean = extractArtistsFromTrack(seed).primaryName || cleanArtistName(seed.artist);
         if (clean) {
           const byArtist = await searchLocal(seed.source, clean, { limit: 18 });
           candidates.push(...byArtist);
         }
       } catch {
-        // Fallback a Audius
+        // Fallback a tendencias
       }
     }
   }
 
-  const rankedLocal = rankAndDiversify(candidates, { excludeUids: existingUids, limit, maxPerArtist: 3 });
+  // Marcar candidatos de artistas desconocidos como exploración adaptativa
+  const knownArtists = new Set(Object.keys(state.taste.artists || {}));
+  const taggedCandidates = candidates.map((t) => {
+    const { primaryKey: ak } = extractArtistsFromTrack(t);
+    return ak && !knownArtists.has(ak) ? { ...t, _exploration: true } : t;
+  });
+
+  const rankedLocal = rankAndDiversify(taggedCandidates, {
+    excludeUids: existingUids,
+    limit,
+    maxPerArtist: 2,
+    seed,
+    mode: "radio",
+  });
   if (rankedLocal.length) return rankedLocal;
 
   const genre = seed?.genre || topPreferredGenre();
@@ -644,7 +873,7 @@ export async function getRadioRecommendations(seed, existingUids = new Set(), { 
     tried.add(key);
     try {
       const list = await fetchYouTubeDiscover({ ...opts, limit: 25 });
-      const ranked = rankAndDiversify(list, { excludeUids: existingUids, limit, maxPerArtist: 3 });
+      const ranked = rankAndDiversify(list, { excludeUids: existingUids, limit, maxPerArtist: 3, seed, mode: "radio" });
       if (ranked.length) return ranked;
     } catch {
       // Siguiente intento

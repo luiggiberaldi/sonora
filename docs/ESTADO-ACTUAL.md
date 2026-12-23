@@ -1,6 +1,6 @@
 # Memoria Viva — Cómo funciona Sonora hoy
 
-**Última actualización:** 2026-12-23 · **Versión actual:** `v1.0.31` · **Manual por pantallas:** [INICIO.md](sistema/INICIO.md) · **Publicaciones:** [RELEASES-Y-ACTUALIZACIONES.md](RELEASES-Y-ACTUALIZACIONES.md)
+**Última actualización:** 2026-12-23 · **Versión actual:** `v1.0.32` · **Manual por pantallas:** [INICIO.md](sistema/INICIO.md) · **Publicaciones:** [RELEASES-Y-ACTUALIZACIONES.md](RELEASES-Y-ACTUALIZACIONES.md)
 
 ## En resumen
 
@@ -23,14 +23,14 @@
 - **5 pantallas principales:** **Principal** (`discover`), **Buscar** (`search`), **Biblioteca** (`library`), **Favoritos** (`favorites`) y **Mis listas** (`playlists`).
 - **Buscador nivel YouTube Music:** autocompletado instantáneo en vivo (`/api/suggest` + recientes + biblioteca local), motor directo YouTube Music InnerTube con filtros (*Todo, Canciones, Videos, Álbumes, Playlists*), corrección ortográfica (*"¿Quizás quisiste decir…?"*), vista de álbumes/playlists completos (`/api/collection`), carga progresiva (`continuation`), re-ranking local con `recommender.js` y respaldo automático a `yt-dlp` (PC) / `NewPipe` (Android).
 - **Ambientes en Principal:** 8 chips de estado de ánimo (*Relajación, Actívate, Concentración, Entrenamiento, Fiesta, Romance, Triste, Sueño*) más mixes y canciones recomendadas según tu historial.
-- **Motor de recomendaciones local:** `js/recommender.js` aprende de lo que escuchas, repites o saltas para armar mixes y sugerencias sin enviar tus datos a ninguna cuenta externa.
+- **Motor de recomendaciones local v2:** `js/recommender.js` aprende en tiempo real con retención continua (% escuchado, repeticiones y saltos rápidos `<5 s`), memoria de sesión de 45 min con re-ranking instantáneo de Radio, grafo de co-escucha (`coPlays`), fatiga por impresiones ignoradas, intención de búsqueda (`searchIntents`) y limpieza automática de sellos discográficos y colaboraciones (`feat.`), todo 100% en tu dispositivo.
 - **Apariencia:** 4 colores de acento (*Coral* predeterminado con logo a juego, *Lima*, *Cian* y *Orquídea*).
 
 ## 3. Biblioteca, Respaldos e Importación desde YouTube Music
 
 - **Todo en tu dispositivo:** favoritos, playlists, historial (hasta 60 pistas recientes), perfil de gustos y ajustes viven localmente (`localStorage` con prefijo `sonora:v1:`).
 - **Transferencia cifrada E2E sin Firewall ni misma Wi-Fi (`js/transfer.js`):** en **Ajustes → Datos**, compartir por QR genera un código corto de 6 letras + QR que envía tu biblioteca y algoritmo cifrados con AES-GCM-256 mediante el proxy local `/api/transfer/relay/{topic}` hacia `ntfy.sh` (evitando el bloqueo `Origin` de navegador, con respaldo automático a red local `/api/backup` o archivo `.json`).
-- **Importador de Google Takeout:** `tools/import_takeout.py` convierte tu exportación de YouTube y YouTube Music en un archivo `sonora-algoritmo-musica.json` listo para importar en Sonora (favoritos, historial, playlists y gustos).
+- **Importador de Google Takeout v2:** `tools/import_takeout.py` soporta exportaciones en inglés y español de YouTube/YouTube Music, filtra podcasts aparte y genera `sonora-algoritmo-musica.json` completo (favoritos, historial, playlists, retención estimada, grafo `coPlays` e intenciones de búsqueda).
 
 ## 4. Backend local y App de escritorio Windows ([BACKEND-LOCAL.md](sistema/modulos/BACKEND-LOCAL.md))
 

@@ -1080,6 +1080,30 @@
 
   <div id="toasts" class="toasts" aria-live="polite" aria-atomic="false"></div>
 
+  <!-- Elección de modo al importar respaldo con algoritmo -->
+  <dialog id="importModeDialog" class="modal modal--sm" aria-labelledby="importModeTitle">
+    <div class="modal-card">
+      <header class="modal-head">
+        <div>
+          <p class="eyebrow">Importar respaldo</p>
+          <h2 id="importModeTitle">¿Unificar o sobrescribir el algoritmo?</h2>
+        </div>
+        <button class="icon-btn" type="button" data-close-dialog="importModeDialog" aria-label="Cerrar">
+          <span data-icon="close"></span>
+        </button>
+      </header>
+      <div class="settings-body">
+        <p class="settings-help" id="importModeText">
+          Ya tienes gustos guardados en este dispositivo. Elige si quieres <strong>unificar</strong> ambos algoritmos o <strong>sobrescribir</strong> el anterior con este respaldo (tus favoritos y listas se conservan).
+        </p>
+        <div class="settings-actions">
+          <button class="btn btn-ghost btn-sm" type="button" id="importModeMergeBtn">Unificar algoritmos</button>
+          <button class="btn btn-primary btn-sm" type="button" id="importModeReplaceBtn">Sobrescribir algoritmo</button>
+        </div>
+      </div>
+    </div>
+  </dialog>
+
   <!-- Confirmación de descarga al importar respaldo -->
   <dialog id="importDownloadDialog" class="modal modal--sm" aria-labelledby="importDownloadTitle">
     <div class="modal-card">

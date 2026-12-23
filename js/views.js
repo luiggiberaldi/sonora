@@ -21,6 +21,8 @@ import {
   normalizeArtistKey,
   offlineTracks,
   readViewCache,
+  recordImpressions,
+  recordSearchIntent,
   removeFromPlaylist,
   removeRecentSearch,
   toggleFavorite,
@@ -366,6 +368,7 @@ async function loadForYou({ force = false } = {}) {
     fy.loading = false;
     fy.error = null;
     if (result.tracks.length) {
+      recordImpressions(result.tracks);
       writeViewCache("foryou", { tracks: fy.tracks, pool: fy.pool, basedOn: fy.basedOn });
     }
     renderForYou();
@@ -987,7 +990,10 @@ async function runSearch() {
       s.topResult = data.topResult || null;
       s.didYouMean = data.didYouMean || "";
       s.continuation = data.continuation || "";
-      if (s.youtube.length || s.collections.length) addRecentSearch(query);
+      if (s.youtube.length || s.collections.length) {
+        addRecentSearch(query);
+        recordSearchIntent(query);
+      }
     }
   } catch (error) {
     if (controller.signal.aborted || error?.name === "AbortError") return;

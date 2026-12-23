@@ -367,5 +367,41 @@ check(
     replacedOnlyNew
 );
 
+// 25: Algoritmo v2 (limpieza de sellos/feat, sesión viva, coPlays, fatiga impresiones e intención de búsqueda)
+const recMod = await import(pathToFileURL(path.join(ROOT, "js/recommender.js")).href);
+store.resetTasteOnly();
+const labelTrack = {
+  ...mk("algv2000001", "Nickelback - How You Remind Me (feat. Coldplay) [Official Video]"),
+  artist: "Roadrunner Records",
+};
+const parsedArt = store.extractArtistsFromTrack(labelTrack);
+const tA = { ...mk("algv2000002", "Creep"), artist: "Radiohead" };
+const tB = { ...mk("algv2000003", "Birds of a Feather"), artist: "Billie Eilish" };
+const tSkip = { ...mk("algv2000004", "Tema Saltado"), artist: "Artista Molesto" };
+const tFatigued = { ...mk("algv2000005", "Tema Ignorado"), artist: "Artista Neutro" };
+
+store.recordTasteSignal(tA, { type: "complete", completion: 0.98, replays: 1 });
+store.recordCoPlay(tA, tB, 2.5);
+store.recordSearchIntent("Billie Eilish", tB);
+store.recordTasteSignal(tSkip, { type: "fast_skip", completion: 0.03 });
+store.recordTasteSignal(tSkip, { type: "fast_skip", completion: 0.04 });
+// Simular 4 impresiones ignoradas para tFatigued
+store.state.taste.impressions[tFatigued.uid] = { count: 4, lastAt: Date.now(), clicked: false };
+
+const sB = recMod.scoreCandidate(tB, { mode: "radio" });
+const sSkip = recMod.scoreCandidate(tSkip, { mode: "radio" });
+const sFatigued = recMod.scoreCandidate(tFatigued, { mode: "foryou" });
+const sFresh = recMod.scoreCandidate({ ...mk("algv2000006", "Tema Nuevo"), artist: "Artista Neutro" }, { mode: "foryou" });
+
+check(
+  "25 Algoritmo v2: sellos/feat, co-escucha, sesión viva, enfriamiento y fatiga de impresiones",
+  parsedArt.primaryKey === "nickelback" &&
+    parsedArt.secondary.some((s) => s.key === "coldplay") &&
+    Boolean(store.state.session.cooledArtists["artista molesto"]) &&
+    sB > sSkip + 15 &&
+    sFresh > sFatigued + 3,
+  JSON.stringify({ parsedArt, sB, sSkip, sFatigued, sFresh })
+);
+
 console.log(`\nResultado: ${passed}/${passed + failed} pruebas en verde.`);
 if (failed > 0) process.exit(1);

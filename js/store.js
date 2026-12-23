@@ -115,15 +115,27 @@ function loadHistory() {
     .map((h) => ({ track: h.track, at: Number(h.at) || Date.now() }));
 }
 
+const LABEL_CHANNEL_RE =
+  /\b(records|recordings|music\s*(?:group|entertainment|spain|mexico|latino|latin|brasil|uk|india)|vevo|topic|warner\s*music|sony\s*music|universal\s*music|roadrunner|atlantic\s*records|interscope|republic\s*records|fueled\s*by\s*ramen|epitaph|sub\s*pop|nuclear\s*blast|spinnin|monstercat|trap\s*nation|proximity|ultra\s*music|del\s*records|rimas\s*music|colors|npr\s*music|bbc\s*radio|triple\s*j|kexp)\b/i;
+
+function stripAccents(str) {
+  return String(str || "")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "");
+}
+
 export function normalizeArtistKey(artist) {
-  return String(artist || "")
+  const cleaned = stripAccents(artist)
     .replace(/\s*[-–—]\s*topic$/i, "")
     .replace(/\s*[-–—]?\s*(?:official|oficial)\s*(?:music|audio|video|channel|canal)?$/i, "")
     .replace(/^(?:official|oficial)\s*/i, "")
-    .replace(/\s*(?:vevo|music)$/i, "")
+    .replace(/\s*(?:vevo|music|musica)$/i, "")
+    .replace(/^(?:the|el|la|los|las)\s+/i, "")
+    .replace(/[^a-z0-9\s&+]/gi, " ")
     .replace(/\s+/g, " ")
     .trim()
     .toLowerCase();
+  return cleaned;
 }
 
 export function cleanArtistName(artist) {
@@ -135,6 +147,69 @@ export function cleanArtistName(artist) {
     .replace(/\s+/g, " ")
     .trim();
   return cleaned || String(artist || "").trim();
+}
+
+/**
+ * Extrae el artista principal real y los artistas colaboradores (feat./ft./&)
+ * corrigiendo canales de sellos discográficos (ej. "Roadrunner Records" con título "Nickelback - ...").
+ */
+export function extractArtistsFromTrack(track) {
+  const rawArtist = String(track?.artist || "").trim();
+  const title = String(track?.title || "").trim();
+  const secondary = [];
+
+  let primary = cleanArtistName(rawArtist);
+  const looksLikeLabel =
+    !primary ||
+    primary.toLowerCase() === "youtube" ||
+    primary.toLowerCase() === "artista desconocido" ||
+    LABEL_CHANNEL_RE.test(rawArtist);
+
+  // Si el canal es un sello o genérico y el título tiene "Artista - Canción", extraer artista real
+  const dashMatch = title.match(/^([^–—\-|]{2,48})\s+[-–—]\s+(.+)$/);
+  if (looksLikeLabel && dashMatch) {
+    const candidate = cleanArtistName(dashMatch[1]);
+    if (candidate && candidate.length >= 2 && candidate.length <= 45) {
+      primary = candidate;
+    }
+  }
+
+  // Extraer colaboradores del título: (feat. X), ft. X, con X
+  const featRx = /(?:\b(?:feat\.?|ft\.?|featuring|with)\s+)([^()\[\]|–—\-]+)/gi;
+  let m;
+  while ((m = featRx.exec(title)) !== null) {
+    const chunk = m[1].replace(/\b(official|video|audio|hd|4k|lyric|lyrics|remix|live)\b.*$/i, "").trim();
+    for (const part of chunk.split(/\s*(?:,|&|\bx\b|\by\b|\band\b)\s*/i)) {
+      const clean = cleanArtistName(part);
+      if (clean && clean.length >= 2 && clean.length <= 40) secondary.push(clean);
+    }
+  }
+
+  // Extraer múltiples artistas separados por coma o "&" en el campo artist o prefijo del título
+  const primaryParts = primary.split(/\s*(?:,|&|\bx\b|\bfeat\.?\b|\bft\.?\b)\s*/i).map(cleanArtistName).filter(Boolean);
+  if (primaryParts.length > 1) {
+    primary = primaryParts[0];
+    for (let i = 1; i < primaryParts.length; i += 1) {
+      if (primaryParts[i].length >= 2) secondary.push(primaryParts[i]);
+    }
+  }
+
+  const primaryKey = normalizeArtistKey(primary);
+  const seen = new Set(primaryKey ? [primaryKey] : []);
+  const secondaryList = [];
+  for (const name of secondary) {
+    const key = normalizeArtistKey(name);
+    if (key && !seen.has(key) && key !== "youtube" && key !== "artista desconocido") {
+      seen.add(key);
+      secondaryList.push({ key, name });
+    }
+  }
+
+  return {
+    primaryKey,
+    primaryName: primary,
+    secondary: secondaryList,
+  };
 }
 
 export function currentTimeSlot(date = new Date()) {
@@ -166,6 +241,22 @@ function emptyTaste() {
     tags: {},
     timeSlots: { morning: {}, afternoon: {}, night: {} },
     dismissed: {},
+    coPlays: {},
+    impressions: {},
+    searchIntents: {},
+  };
+}
+
+function emptySession() {
+  return {
+    startedAt: Date.now(),
+    artists: {},
+    tags: {},
+    cooledArtists: {},
+    cooledTags: {},
+    recent: [],
+    explorationHits: [],
+    explorationMisses: {},
   };
 }
 
@@ -181,6 +272,8 @@ function loadTaste() {
         plays: Math.max(0, Number(entry.plays) || 0),
         skips: Math.max(0, Number(entry.skips) || 0),
         lastAt: Number(entry.lastAt) || 0,
+        completionAvg: clamp(Number(entry.completionAvg ?? 0.75) || 0, 0, 1.5),
+        replays: Math.max(0, Number(entry.replays) || 0),
         track: isTrackLike(entry.track) ? entry.track : null,
       };
     }
@@ -194,6 +287,8 @@ function loadTaste() {
         plays: Math.max(0, Number(entry.plays) || 0),
         skips: Math.max(0, Number(entry.skips) || 0),
         lastAt: Number(entry.lastAt) || 0,
+        completionAvg: clamp(Number(entry.completionAvg ?? 0.75) || 0, 0, 1.5),
+        affinity: Number.isFinite(Number(entry.affinity)) ? Number(entry.affinity) : 0,
       };
     }
   }
@@ -236,7 +331,41 @@ function loadTaste() {
       if (ts > 0) dismissed[uid] = ts;
     }
   }
-  return { tracks, artists, genres, tags, timeSlots, dismissed };
+  const coPlays = {};
+  if (raw.coPlays && typeof raw.coPlays === "object") {
+    for (const [a, neighbors] of Object.entries(raw.coPlays)) {
+      if (!neighbors || typeof neighbors !== "object") continue;
+      const cleanN = {};
+      for (const [b, w] of Object.entries(neighbors)) {
+        const val = Math.max(0, Number(w) || 0);
+        if (val > 0 && b !== a) cleanN[b] = Math.round(val * 100) / 100;
+      }
+      if (Object.keys(cleanN).length) coPlays[a] = cleanN;
+    }
+  }
+  const impressions = {};
+  if (raw.impressions && typeof raw.impressions === "object") {
+    for (const [uid, entry] of Object.entries(raw.impressions)) {
+      if (!entry || typeof entry !== "object") continue;
+      const count = Math.max(0, Number(entry.count) || 0);
+      const lastAt = Number(entry.lastAt) || 0;
+      if (count > 0 && lastAt > 0) {
+        impressions[uid] = { count, lastAt, clicked: Boolean(entry.clicked) };
+      }
+    }
+  }
+  const searchIntents = {};
+  if (raw.searchIntents && typeof raw.searchIntents === "object") {
+    for (const [key, entry] of Object.entries(raw.searchIntents)) {
+      if (!entry || typeof entry !== "object") continue;
+      const count = Math.max(0, Number(entry.count) || 0);
+      const lastAt = Number(entry.lastAt) || 0;
+      if (count > 0) {
+        searchIntents[key] = { term: String(entry.term || key), count, lastAt };
+      }
+    }
+  }
+  return { tracks, artists, genres, tags, timeSlots, dismissed, coPlays, impressions, searchIntents };
 }
 
 function pruneRecord(record, maxEntries) {
@@ -279,6 +408,7 @@ export const state = {
   playlists: loadPlaylists(),
   history: loadHistory(),
   taste: loadTaste(),
+  session: emptySession(),
   offline: loadOffline(),
   offlineBusy: new Set(),
   recentSearches: loadRecentSearches(),
@@ -364,6 +494,7 @@ export function toggleFavorite(track) {
   } else {
     state.favorites.set(track.uid, { ...track, likedAt: Date.now() });
     liked = true;
+    recordTasteSignal(track, { type: "like" });
   }
   writeJSON(KEYS.favorites, [...state.favorites.values()]);
   emit("favoriteschange", { liked, track });
@@ -410,6 +541,12 @@ export function addToPlaylist(id, track) {
   if (playlist.tracks.some((t) => t.uid === track.uid)) return "exists";
   playlist.tracks.push({ ...track });
   savePlaylists();
+  recordTasteSignal(track, { type: "playlist" });
+  // Co-ocurrencia ligera con la última pista de la misma playlist
+  if (playlist.tracks.length >= 2) {
+    const prevTrack = playlist.tracks[playlist.tracks.length - 2];
+    recordCoPlay(prevTrack, track, 0.75);
+  }
   emit("playlistschange", { reason: "add", playlist, track });
   return "added";
 }
@@ -444,37 +581,219 @@ export function clearHistory() {
 
 /* ----------------------------- Perfil de gustos ----------------------------- */
 
-export function recordTasteSignal(track, { type = "play" } = {}) {
+const SESSION_COOLDOWN_MS = 45 * 60 * 1000;
+const SESSION_WINDOW_MS = 45 * 60 * 1000;
+
+function pruneCoPlays(coPlays, maxArtists = 120, maxNeighbors = 12) {
+  const keys = Object.keys(coPlays);
+  if (keys.length > maxArtists) {
+    keys.sort((a, b) => {
+      const sumA = Object.values(coPlays[a] || {}).reduce((acc, v) => acc + v, 0);
+      const sumB = Object.values(coPlays[b] || {}).reduce((acc, v) => acc + v, 0);
+      return sumB - sumA;
+    });
+    const keep = new Set(keys.slice(0, maxArtists));
+    for (const k of keys) {
+      if (!keep.has(k)) delete coPlays[k];
+    }
+  }
+  for (const k of Object.keys(coPlays)) {
+    const entries = Object.entries(coPlays[k] || {});
+    if (entries.length > maxNeighbors) {
+      entries.sort((a, b) => b[1] - a[1]);
+      coPlays[k] = Object.fromEntries(entries.slice(0, maxNeighbors));
+    }
+  }
+  return coPlays;
+}
+
+function updateLiveSession(track, { delta, isSkip, isFastSkip, completion, isExploration, artists, titleTags }) {
+  const now = Date.now();
+  const s = state.session;
+  const primaryKey = artists.primaryKey;
+
+  // Limpiar enfriamientos expirados y ventana > 45 min
+  for (const [k, until] of Object.entries(s.cooledArtists)) {
+    if (until <= now) delete s.cooledArtists[k];
+  }
+  for (const [k, until] of Object.entries(s.cooledTags)) {
+    if (until <= now) delete s.cooledTags[k];
+  }
+  for (const [k, until] of Object.entries(s.explorationMisses)) {
+    if (until <= now) delete s.explorationMisses[k];
+  }
+  s.recent = s.recent.filter((r) => now - r.at <= SESSION_WINDOW_MS).slice(0, 15);
+  s.explorationHits = s.explorationHits.filter((r) => now - r.at <= SESSION_WINDOW_MS).slice(0, 6);
+
+  if (primaryKey && primaryKey !== "youtube" && primaryKey !== "artista desconocido") {
+    const prev = s.artists[primaryKey] || { score: 0, skipsInRow: 0, lastAt: 0 };
+    const nextSkips = isSkip ? prev.skipsInRow + 1 : 0;
+    s.artists[primaryKey] = {
+      score: clamp(prev.score + delta, -6, 8),
+      skipsInRow: nextSkips,
+      lastAt: now,
+    };
+    // Si salta 2 canciones seguidas del mismo artista (o 1 skip instantáneo en exploración), enfriar en sesión
+    if (nextSkips >= 2 || (isFastSkip && isExploration)) {
+      s.cooledArtists[primaryKey] = now + SESSION_COOLDOWN_MS;
+    } else if (!isSkip && delta > 0.5) {
+      delete s.cooledArtists[primaryKey];
+    }
+
+    if (isExploration) {
+      if (!isSkip && (completion === null || completion >= 0.8)) {
+        s.explorationHits = [
+          { track: { ...track }, artistKey: primaryKey, at: now },
+          ...s.explorationHits.filter((h) => h.artistKey !== primaryKey),
+        ].slice(0, 6);
+        delete s.explorationMisses[primaryKey];
+      } else if (isFastSkip || isSkip) {
+        s.explorationMisses[primaryKey] = now + SESSION_COOLDOWN_MS;
+      }
+    }
+  }
+
+  for (const tag of titleTags) {
+    const prev = s.tags[tag] || { score: 0, skipsInRow: 0, lastAt: 0 };
+    const nextSkips = isSkip ? prev.skipsInRow + 1 : 0;
+    s.tags[tag] = {
+      score: clamp(prev.score + delta * 0.8, -5, 5),
+      skipsInRow: nextSkips,
+      lastAt: now,
+    };
+    if (nextSkips >= 2) {
+      s.cooledTags[tag] = now + SESSION_COOLDOWN_MS;
+    } else if (!isSkip && delta > 0.5) {
+      delete s.cooledTags[tag];
+    }
+  }
+
+  s.recent = [
+    {
+      uid: track.uid,
+      artistKey: primaryKey,
+      retention: completion !== null ? completion : isSkip ? 0.1 : 0.75,
+      at: now,
+      track: { ...track },
+    },
+    ...s.recent.filter((r) => r.uid !== track.uid),
+  ].slice(0, 15);
+}
+
+/**
+ * Registra una señal granular de comportamiento estilo TikTok/YouTube/Instagram:
+ * - fast_skip (<5s): señal negativa fuerte (-1.0)
+ * - skip (5-18s): señal negativa moderada (-0.5)
+ * - play (escucha parcial >=30s): señal positiva ponderada por retención
+ * - complete (>=85% o terminada): señal positiva fuerte (+1.0)
+ * - replay: señal VIP (+1.5)
+ * - like / playlist / offline: señales de alta intención (+1.2)
+ */
+export function recordTasteSignal(
+  track,
+  { type = "play", completion = null, replays = 0, isExploration = false } = {}
+) {
   if (!isTrackLike(track)) return;
   const now = Date.now();
   const taste = state.taste;
-  const isSkip = type === "skip";
+  const isFastSkip = type === "fast_skip";
+  const isSkip = isFastSkip || type === "skip";
+  const isCompletionUpdate = type === "complete";
+  const isHighIntent = type === "like" || type === "playlist" || type === "offline" || type === "replay";
 
-  const prevTrack = taste.tracks[track.uid] || { plays: 0, skips: 0, lastAt: 0, track: null };
+  // Peso continuo de la señal (-1.0 a +1.5)
+  let delta = 0.6;
+  let effectiveCompletion = typeof completion === "number" ? clamp(completion, 0, 1.5) : null;
+  if (isFastSkip) {
+    delta = -1.0;
+    if (effectiveCompletion === null) effectiveCompletion = 0.05;
+  } else if (type === "skip") {
+    delta = -0.5;
+    if (effectiveCompletion === null) effectiveCompletion = 0.15;
+  } else if (isCompletionUpdate) {
+    delta = 1.0 + Math.min(0.6, replays * 0.35);
+    if (effectiveCompletion === null) effectiveCompletion = 0.95;
+  } else if (type === "replay") {
+    delta = 1.5;
+    if (effectiveCompletion === null) effectiveCompletion = 1.25;
+  } else if (type === "like" || type === "offline") {
+    delta = 1.25;
+  } else if (type === "playlist") {
+    delta = 1.1;
+  } else if (effectiveCompletion !== null) {
+    delta = clamp(effectiveCompletion * 1.1, 0.25, 1.2);
+  }
+
+  // 1. Pista
+  const prevTrack = taste.tracks[track.uid] || {
+    plays: 0,
+    skips: 0,
+    lastAt: 0,
+    completionAvg: 0.7,
+    replays: 0,
+    track: null,
+  };
+  const nextComp =
+    effectiveCompletion !== null
+      ? Math.round((prevTrack.completionAvg * 0.65 + effectiveCompletion * 0.35) * 100) / 100
+      : prevTrack.completionAvg;
+
   taste.tracks[track.uid] = {
-    plays: prevTrack.plays + (isSkip ? 0 : 1),
-    skips: prevTrack.skips + (isSkip ? 1 : 0),
+    plays: prevTrack.plays + (isSkip || isHighIntent ? 0 : isCompletionUpdate && prevTrack.plays > 0 && now - prevTrack.lastAt < 600_000 ? 0 : 1),
+    skips: prevTrack.skips + (isFastSkip ? 1.5 : isSkip ? 1 : 0),
     lastAt: now,
+    completionAvg: nextComp,
+    replays: prevTrack.replays + (type === "replay" ? 1 : Math.max(0, Number(replays) || 0)),
     track: { ...track },
   };
   taste.tracks = pruneRecord(taste.tracks, 500);
 
-  const artistKey = normalizeArtistKey(track.artist);
-  if (artistKey && artistKey !== "youtube" && artistKey !== "artista desconocido") {
-    const prevArtist = taste.artists[artistKey] || { name: cleanArtistName(track.artist), plays: 0, skips: 0, lastAt: 0 };
-    taste.artists[artistKey] = {
-      name: prevArtist.name || cleanArtistName(track.artist),
-      plays: prevArtist.plays + (isSkip ? 0 : 1),
-      skips: prevArtist.skips + (isSkip ? 1 : 0),
-      lastAt: now,
+  // Al reproducir/interactuar con una pista, resetear su fatiga de impresiones
+  if (!isSkip && taste.impressions?.[track.uid]) {
+    taste.impressions[track.uid] = { count: 0, lastAt: now, clicked: true };
+  }
+
+  // 2. Artista principal + colaboradores (feat.)
+  const artists = extractArtistsFromTrack(track);
+  const applyArtistSignal = (key, name, weightFactor) => {
+    if (!key || key === "youtube" || key === "artista desconocido") return;
+    const prevArtist = taste.artists[key] || {
+      name,
+      plays: 0,
+      skips: 0,
+      lastAt: 0,
+      completionAvg: 0.75,
+      affinity: 0,
     };
+    const nextArtistComp =
+      effectiveCompletion !== null
+        ? Math.round((prevArtist.completionAvg * 0.75 + effectiveCompletion * 0.25) * 100) / 100
+        : prevArtist.completionAvg;
+    const addPlay = isSkip || isHighIntent ? 0 : isCompletionUpdate && weightFactor === 1 && now - prevArtist.lastAt < 600_000 ? 0 : weightFactor;
+    const addSkip = isFastSkip ? 1.4 * weightFactor : isSkip ? 1.0 * weightFactor : 0;
+
+    taste.artists[key] = {
+      name: prevArtist.name || name,
+      plays: Math.round((prevArtist.plays + addPlay) * 100) / 100,
+      skips: Math.round((prevArtist.skips + addSkip) * 100) / 100,
+      lastAt: now,
+      completionAvg: nextArtistComp,
+      affinity: Math.round(clamp((prevArtist.affinity || 0) + delta * weightFactor, -20, 120) * 100) / 100,
+    };
+  };
+
+  if (artists.primaryKey) {
+    applyArtistSignal(artists.primaryKey, artists.primaryName, 1.0);
+    for (const sec of artists.secondary) {
+      applyArtistSignal(sec.key, sec.name, 0.45);
+    }
     taste.artists = pruneRecord(taste.artists, 250);
 
-    if (!isSkip) {
+    if (!isSkip && !isHighIntent) {
       const slot = currentTimeSlot();
       taste.timeSlots = taste.timeSlots || { morning: {}, afternoon: {}, night: {} };
       taste.timeSlots[slot] = taste.timeSlots[slot] || {};
-      taste.timeSlots[slot][artistKey] = (taste.timeSlots[slot][artistKey] || 0) + 1;
+      taste.timeSlots[slot][artists.primaryKey] = (taste.timeSlots[slot][artists.primaryKey] || 0) + 1;
       const slotEntries = Object.entries(taste.timeSlots[slot]);
       if (slotEntries.length > 80) {
         slotEntries.sort((a, b) => b[1] - a[1]);
@@ -483,6 +802,7 @@ export function recordTasteSignal(track, { type = "play" } = {}) {
     }
   }
 
+  // 3. Etiquetas de formato en el título
   const titleTags = extractTitleTags(track.title);
   if (titleTags.length) {
     taste.tags = taste.tags || {};
@@ -490,12 +810,13 @@ export function recordTasteSignal(track, { type = "play" } = {}) {
       const prevTag = taste.tags[tag] || { plays: 0, skips: 0, lastAt: 0 };
       taste.tags[tag] = {
         plays: prevTag.plays + (isSkip ? 0 : 1),
-        skips: prevTag.skips + (isSkip ? 1 : 0),
+        skips: prevTag.skips + (isFastSkip ? 1.5 : isSkip ? 1 : 0),
         lastAt: now,
       };
     }
   }
 
+  // 4. Género si existe
   const genre = String(track.genre || "").trim();
   if (!isSkip && genre) {
     const prevGenre = taste.genres[genre] || { plays: 0, lastAt: 0 };
@@ -506,9 +827,121 @@ export function recordTasteSignal(track, { type = "play" } = {}) {
     taste.genres = pruneRecord(taste.genres, 40);
   }
 
+  // 5. Memoria de sesión en tiempo real (últimos 45 min)
+  updateLiveSession(track, {
+    delta,
+    isSkip,
+    isFastSkip,
+    completion: effectiveCompletion,
+    isExploration,
+    artists,
+    titleTags,
+  });
+
   writeJSON(KEYS.taste, taste);
   removeKey(KEYS.tasteResetPending);
-  emit("tastechange", { type, track });
+  emit("tastechange", { type, track, isSkip, isFastSkip });
+}
+
+/**
+ * Registra una transición o co-ocurrencia entre dos pistas (grafo de co-escucha).
+ */
+export function recordCoPlay(prevTrack, nextTrack, weight = 1.0) {
+  if (!isTrackLike(prevTrack) || !isTrackLike(nextTrack)) return;
+  const a = extractArtistsFromTrack(prevTrack).primaryKey;
+  const b = extractArtistsFromTrack(nextTrack).primaryKey;
+  if (!a || !b || a === b || a === "youtube" || b === "youtube") return;
+
+  const taste = state.taste;
+  taste.coPlays = taste.coPlays || {};
+  const w = clamp(Number(weight) || 1, 0.2, 3);
+
+  taste.coPlays[a] = taste.coPlays[a] || {};
+  taste.coPlays[a][b] = Math.round(((taste.coPlays[a][b] || 0) + w) * 100) / 100;
+
+  taste.coPlays[b] = taste.coPlays[b] || {};
+  taste.coPlays[b][a] = Math.round(((taste.coPlays[b][a] || 0) + w * 0.6) * 100) / 100;
+
+  taste.coPlays = pruneCoPlays(taste.coPlays, 120, 12);
+  writeJSON(KEYS.taste, taste);
+}
+
+/**
+ * Registra impresiones visibles en «Para ti» para detectar fatiga por pistas ignoradas.
+ */
+export function recordImpressions(tracks) {
+  if (!Array.isArray(tracks) || !tracks.length) return;
+  const now = Date.now();
+  const taste = state.taste;
+  taste.impressions = taste.impressions || {};
+  let changed = false;
+
+  for (const track of tracks) {
+    if (!track?.uid) continue;
+    const prev = taste.impressions[track.uid];
+    // Evitar inflar impresiones por re-renders dentro de los mismos 8 minutos
+    if (prev && now - prev.lastAt < 8 * 60 * 1000) continue;
+    taste.impressions[track.uid] = {
+      count: (prev?.count || 0) + 1,
+      lastAt: now,
+      clicked: false,
+    };
+    changed = true;
+  }
+
+  if (changed) {
+    taste.impressions = pruneRecord(taste.impressions, 250);
+    writeJSON(KEYS.taste, taste);
+  }
+}
+
+export function recordImpressionClick(uid) {
+  if (!uid || !state.taste.impressions?.[uid]) return;
+  state.taste.impressions[uid] = { count: 0, lastAt: Date.now(), clicked: true };
+  writeJSON(KEYS.taste, state.taste);
+}
+
+/**
+ * Registra intención explícita de búsqueda (cuando el usuario busca y/o reproduce un resultado).
+ */
+export function recordSearchIntent(query, track = null) {
+  const now = Date.now();
+  const taste = state.taste;
+  taste.searchIntents = taste.searchIntents || {};
+
+  const cleanTerm = String(query || "").trim().slice(0, 60);
+  const keysToBoost = [];
+
+  if (cleanTerm.length >= 2) {
+    const k = normalizeArtistKey(cleanTerm);
+    if (k && k.length >= 2) keysToBoost.push({ key: k, term: cleanTerm, weight: 1 });
+  }
+  if (track) {
+    const { primaryKey, primaryName } = extractArtistsFromTrack(track);
+    if (primaryKey && primaryKey !== "youtube") {
+      keysToBoost.push({ key: primaryKey, term: primaryName, weight: 1.5 });
+      // También dar impulso en la sesión actual
+      const prevS = state.session.artists[primaryKey] || { score: 0, skipsInRow: 0, lastAt: 0 };
+      state.session.artists[primaryKey] = {
+        score: clamp(prevS.score + 1.2, -6, 8),
+        skipsInRow: 0,
+        lastAt: now,
+      };
+      delete state.session.cooledArtists[primaryKey];
+    }
+  }
+
+  if (!keysToBoost.length) return;
+  for (const item of keysToBoost) {
+    const prev = taste.searchIntents[item.key] || { term: item.term, count: 0, lastAt: 0 };
+    taste.searchIntents[item.key] = {
+      term: prev.term || item.term,
+      count: Math.round((prev.count + item.weight) * 100) / 100,
+      lastAt: now,
+    };
+  }
+  taste.searchIntents = pruneRecord(taste.searchIntents, 80);
+  writeJSON(KEYS.taste, taste);
 }
 
 export function hasStrongTaste() {
@@ -544,14 +977,23 @@ export function dismissRecommendation(track) {
     taste.dismissed = Object.fromEntries(dismissedEntries.slice(0, 200));
   }
 
-  const artistKey = normalizeArtistKey(track.artist);
+  const { primaryKey: artistKey, primaryName } = extractArtistsFromTrack(track);
   if (artistKey && artistKey !== "youtube") {
-    const prevArtist = taste.artists[artistKey] || { name: cleanArtistName(track.artist), plays: 0, skips: 0, lastAt: 0 };
+    const prevArtist = taste.artists[artistKey] || {
+      name: primaryName,
+      plays: 0,
+      skips: 0,
+      lastAt: 0,
+      completionAvg: 0.75,
+      affinity: 0,
+    };
     taste.artists[artistKey] = {
       ...prevArtist,
-      skips: prevArtist.skips + 1,
+      skips: prevArtist.skips + 1.5,
+      affinity: Math.round(clamp((prevArtist.affinity || 0) - 2.0, -20, 120) * 100) / 100,
       lastAt: now,
     };
+    state.session.cooledArtists[artistKey] = now + SESSION_COOLDOWN_MS;
   }
 
   const titleTags = extractTitleTags(track.title);
@@ -891,10 +1333,11 @@ export function importBackupPayload(raw, { replaceTaste = false } = {}) {
     if (!writeJSON(KEYS.playlists, state.playlists)) return rollback();
   }
 
-  // 4. Historial (combinar y deduplicar por más reciente)
+  // 4. Historial (combinar por defecto; si se sobrescribe el algoritmo, usar el historial del respaldo)
   if (Array.isArray(raw.history)) {
+    const sourceEntries = replaceTaste ? [...raw.history] : [...raw.history, ...state.history];
     const map = new Map();
-    for (const entry of [...raw.history, ...state.history]) {
+    for (const entry of sourceEntries) {
       if (!entry || !isTrackLike(entry.track)) continue;
       const at = Number(entry.at) || Date.now();
       const prev = map.get(entry.track.uid);
@@ -904,29 +1347,38 @@ export function importBackupPayload(raw, { replaceTaste = false } = {}) {
     }
     state.history = [...map.values()].sort((a, b) => b.at - a.at).slice(0, HISTORY_LIMIT);
     if (!writeJSON(KEYS.history, state.history)) return rollback();
+  } else if (replaceTaste) {
+    state.history = [];
+    if (!writeJSON(KEYS.history, state.history)) return rollback();
   }
 
   // 5. Perfil del algoritmo (taste): combinar por defecto o reemplazar si el usuario lo eligió
   if (raw.taste && typeof raw.taste === "object") {
     if (replaceTaste) {
-      state.taste = {
-        tracks: {},
-        artists: {},
-        genres: {},
-        tags: {},
-        timeSlots: { morning: {}, afternoon: {}, night: {} },
-        dismissed: {},
-      };
+      state.taste = emptyTaste();
+      state.session = emptySession();
     }
     const t = state.taste;
     if (raw.taste.tracks && typeof raw.taste.tracks === "object") {
       for (const [uid, entry] of Object.entries(raw.taste.tracks)) {
         if (!entry || typeof entry !== "object") continue;
-        const prev = t.tracks[uid] || { plays: 0, skips: 0, lastAt: 0, track: null };
+        const prev = t.tracks[uid] || {
+          plays: 0,
+          skips: 0,
+          lastAt: 0,
+          completionAvg: 0.75,
+          replays: 0,
+          track: null,
+        };
         t.tracks[uid] = {
           plays: Math.max(prev.plays, Number(entry.plays) || 0),
           skips: Math.max(prev.skips, Number(entry.skips) || 0),
           lastAt: Math.max(prev.lastAt, Number(entry.lastAt) || 0),
+          completionAvg:
+            entry.completionAvg !== undefined
+              ? clamp(Number(entry.completionAvg) || 0.75, 0, 1.5)
+              : prev.completionAvg,
+          replays: Math.max(prev.replays || 0, Number(entry.replays) || 0),
           track: isTrackLike(entry.track) ? entry.track : prev.track,
         };
       }
@@ -935,12 +1387,27 @@ export function importBackupPayload(raw, { replaceTaste = false } = {}) {
     if (raw.taste.artists && typeof raw.taste.artists === "object") {
       for (const [key, entry] of Object.entries(raw.taste.artists)) {
         if (!entry || typeof entry !== "object") continue;
-        const prev = t.artists[key] || { name: String(entry.name || key), plays: 0, skips: 0, lastAt: 0 };
+        const prev = t.artists[key] || {
+          name: String(entry.name || key),
+          plays: 0,
+          skips: 0,
+          lastAt: 0,
+          completionAvg: 0.75,
+          affinity: 0,
+        };
         t.artists[key] = {
           name: prev.name || String(entry.name || key),
           plays: Math.max(prev.plays, Number(entry.plays) || 0),
           skips: Math.max(prev.skips, Number(entry.skips) || 0),
           lastAt: Math.max(prev.lastAt, Number(entry.lastAt) || 0),
+          completionAvg:
+            entry.completionAvg !== undefined
+              ? clamp(Number(entry.completionAvg) || 0.75, 0, 1.5)
+              : prev.completionAvg,
+          affinity:
+            entry.affinity !== undefined
+              ? Math.max(prev.affinity || 0, Number(entry.affinity) || 0)
+              : prev.affinity || 0,
         };
       }
       t.artists = pruneRecord(t.artists, 250);
@@ -986,6 +1453,45 @@ export function importBackupPayload(raw, { replaceTaste = false } = {}) {
         const ts = Number(at) || 0;
         if (ts > 0) t.dismissed[uid] = Math.max(t.dismissed[uid] || 0, ts);
       }
+    }
+    if (raw.taste.coPlays && typeof raw.taste.coPlays === "object") {
+      t.coPlays = t.coPlays || {};
+      for (const [a, neighbors] of Object.entries(raw.taste.coPlays)) {
+        if (!neighbors || typeof neighbors !== "object") continue;
+        t.coPlays[a] = t.coPlays[a] || {};
+        for (const [b, w] of Object.entries(neighbors)) {
+          const val = Math.max(0, Number(w) || 0);
+          if (val > 0 && b !== a) {
+            t.coPlays[a][b] = Math.max(t.coPlays[a][b] || 0, val);
+          }
+        }
+      }
+      t.coPlays = pruneCoPlays(t.coPlays, 120, 12);
+    }
+    if (raw.taste.impressions && typeof raw.taste.impressions === "object") {
+      t.impressions = t.impressions || {};
+      for (const [uid, entry] of Object.entries(raw.taste.impressions)) {
+        if (!entry || typeof entry !== "object") continue;
+        const count = Math.max(0, Number(entry.count) || 0);
+        const lastAt = Number(entry.lastAt) || 0;
+        if (count > 0 && lastAt > 0) {
+          t.impressions[uid] = { count, lastAt, clicked: Boolean(entry.clicked) };
+        }
+      }
+      t.impressions = pruneRecord(t.impressions, 250);
+    }
+    if (raw.taste.searchIntents && typeof raw.taste.searchIntents === "object") {
+      t.searchIntents = t.searchIntents || {};
+      for (const [key, entry] of Object.entries(raw.taste.searchIntents)) {
+        if (!entry || typeof entry !== "object") continue;
+        const prev = t.searchIntents[key] || { term: String(entry.term || key), count: 0, lastAt: 0 };
+        t.searchIntents[key] = {
+          term: prev.term || String(entry.term || key),
+          count: Math.max(prev.count, Number(entry.count) || 0),
+          lastAt: Math.max(prev.lastAt, Number(entry.lastAt) || 0),
+        };
+      }
+      t.searchIntents = pruneRecord(t.searchIntents, 80);
     }
     if (!writeJSON(KEYS.taste, t)) return rollback();
     removeKey(KEYS.tasteResetPending);
@@ -1059,6 +1565,7 @@ export function resetTasteOnly() {
   removeKey(KEYS.cacheForYou);
   markTasteResetPending(true);
   state.taste = emptyTaste();
+  state.session = emptySession();
   state.forYou = { tracks: [], pool: [], loading: false, error: null, basedOn: "", updatedAt: 0 };
   emit("tastechange", { reason: "reset" });
 }

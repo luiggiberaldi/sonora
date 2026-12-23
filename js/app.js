@@ -17,6 +17,9 @@ import {
   isTasteResetPending,
   markTasteResetPending,
   offlineTracks,
+  recordImpressionClick,
+  recordSearchIntent,
+  recordTasteSignal,
   restoreTasteSnapshot,
   setNetworkOnline,
   toggleFavorite,
@@ -143,6 +146,13 @@ function handlePlayClick(el) {
     return;
   }
 
+  // Señales de intención explícita (búsqueda o clic en recomendación)
+  if (context === "search") {
+    recordSearchIntent(state.search.searchedQuery || state.search.query, track);
+  } else if (context === "foryou" || context === "quickpicks") {
+    recordImpressionClick(track.uid);
+  }
+
   // Estilo YouTube Music: al elegir una canción desde Buscar o Descubrir,
   // inicia un Mix instantáneo basado en esa canción.
   if (MIX_CONTEXTS.has(context)) {
@@ -190,6 +200,7 @@ async function handleOfflineToggle(el) {
   toast(`Descargando «${track.title}» para escuchar sin conexión…`, "info", 2600);
   const res = await downloadTrackOffline(track);
   if (res.ok) {
+    recordTasteSignal(track, { type: "offline" });
     const size = res.sizeBytes ? ` (${formatBytes(res.sizeBytes)})` : "";
     toast(`Guardada sin conexión${size}`, "success", 2800);
   } else if (res.reason === "cancelled") {

@@ -9,6 +9,7 @@ import {
   addToPlaylist,
   createPlaylist,
   exportBackupPayload,
+  hasStoredTasteProfile,
   importBackupPayload,
   isAppOffline,
   isFavorite,
@@ -2141,12 +2142,57 @@ export async function applyImportedBackup(raw, { replaceTaste = false } = {}) {
   return true;
 }
 
+function askImportTasteMode(incomingArtistsCount) {
+  const dialog = el("importModeDialog");
+  const textEl = el("importModeText");
+  const mergeBtn = el("importModeMergeBtn");
+  const replaceBtn = el("importModeReplaceBtn");
+  if (!(dialog instanceof HTMLDialogElement) || !mergeBtn || !replaceBtn) {
+    return Promise.resolve("merge");
+  }
+  if (textEl) {
+    const countNote = incomingArtistsCount > 0 ? ` (${incomingArtistsCount} artistas)` : "";
+    textEl.innerHTML =
+      `Ya tienes un algoritmo guardado en este dispositivo. Elige si quieres <strong>unificar</strong> ambos algoritmos o <strong>sobrescribir</strong> el anterior con este respaldo${countNote} (tus favoritos y listas se conservan).`;
+  }
+
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (choice) => {
+      if (settled) return;
+      settled = true;
+      mergeBtn.removeEventListener("click", onMerge);
+      replaceBtn.removeEventListener("click", onReplace);
+      dialog.removeEventListener("close", onClose);
+      closeDialog(dialog);
+      resolve(choice);
+    };
+    const onMerge = () => finish("merge");
+    const onReplace = () => finish("replace");
+    const onClose = () => finish("cancel");
+
+    mergeBtn.addEventListener("click", onMerge, { once: true });
+    replaceBtn.addEventListener("click", onReplace, { once: true });
+    dialog.addEventListener("close", onClose, { once: true });
+    openDialog(dialog);
+    focusLater(mergeBtn);
+  });
+}
+
 async function handleImportBackupFile(file) {
   if (!file) return;
   try {
     const text = await file.text();
     const parsed = JSON.parse(text);
-    await applyImportedBackup(parsed);
+    let replaceTaste = false;
+    const incomingArtists = Object.keys(parsed?.taste?.artists || {}).length;
+    const incomingTracks = Object.keys(parsed?.taste?.tracks || {}).length;
+    if ((incomingArtists > 0 || incomingTracks > 0) && hasStoredTasteProfile()) {
+      const choice = await askImportTasteMode(incomingArtists);
+      if (choice === "cancel") return;
+      replaceTaste = choice === "replace";
+    }
+    await applyImportedBackup(parsed, { replaceTaste });
   } catch {
     toast("No se pudo leer el archivo JSON de respaldo.", "error", 3600);
   }

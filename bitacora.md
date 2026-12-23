@@ -535,3 +535,25 @@
 - Extractor y servidor Android (`android/app/src/main/java/app/sonora/android/SonoraExtractor.kt` y `LocalSonoraServer.kt`): respetado `prefer=opus` (priorizando **Opus 48 kHz** igual que en PC con respaldo inmediato a `M4A/AAC`), extraídos y expuestos `codec` real (`OPUS`/`AAC`), frecuencia (`asr`) y sonoridad (`loudnessDb`) en `/api/audio-info` y cabeceras `X-Sonora-*` (habilitando también normalización limpia por canción en Android).
 **Casos y errores:** ninguno nuevo.
 **Verificación:** `node --check js/audio.js`, paridad de hashes en `android/app/src/main/assets/www/` (`js/audio.js` y `sw.js`), `npm test` y `npm run docs:check`. *No verificado:* compilación Gradle de Android en este equipo ni escucha física en teléfono/`.exe`.
+
+
+## 2026-12-23 — Algoritmo v2 (Fases 1 y 2) e importador completo de Google Takeout
+
+**Contexto:** acercar el motor de recomendaciones de Sonora al comportamiento en tiempo real de TikTok, YouTube e Instagram, y construir un perfil musical completo a partir del Takeout de YouTube y YouTube Music del dueño.
+**Cambios:**
+- `js/store.js`: limpieza inteligente de sellos discográficos y colaboradores (`extractArtistsFromTrack`), retención continua (`completionAvg`, `replays`, `affinity`), memoria de sesión en vivo de 45 min (`state.session`), grafo de co-escucha (`coPlays`), fatiga de impresiones (`impressions`) e intenciones de búsqueda (`searchIntents`), 100% compatible con respaldos anteriores.
+- `js/recommender.js`: decaimiento exponencial continuo, puntuación multifactor con sesión viva + `coPlays` + `searchIntents` + fatiga de impresiones, exploración adaptativa por rama, Radio multi-semilla y `rerankQueueTail()` para re-ordenar la cola en vivo.
+- `js/audio.js`, `js/views.js`, `js/app.js`: captura de `fast_skip` (`<5 s`), `skip`, `complete`, `replays` (retrocesos ≥12 s), transiciones `coPlays`, impresiones en «Para ti», clics de búsqueda y descargas offline; sincronizados a `android/app/src/main/assets/www/js/`.
+- `tools/import_takeout.py`: soporte para Takeout en inglés y español, filtro automático de podcasts, cálculo de `completionAvg`, `coPlays` y `searchIntents`. Generados `sonora-algoritmo-musica.json` y `sonora-algoritmo-videos.json` en `c:\Users\luigg\Desktop\Takeout\`.
+**Casos y errores:** [CASO-007](docs/casos/CASO-007-algoritmo-v2-tiktok-youtube.md).
+**Verificación:** `npm test` (21/21 en verde) y `npm run docs:check` ejecutados al cierre. `.exe` y `.apk` no reconstruidos todavía.
+
+## 2026-12-23 — Diálogo «Unificar o sobrescribir algoritmo» al importar respaldo JSON
+
+**Contexto:** al importar un archivo `.json` desde **Ajustes → Datos → Importar respaldo**, Sonora combinaba ambos algoritmos sin preguntar, haciendo que pistas recientes del perfil anterior siguieran apareciendo primero.
+**Cambios:**
+- `index.html` y `js/overlays.js`: agregado diálogo `importModeDialog` con dos botones claros (*Unificar algoritmos* y *Sobrescribir algoritmo*) que aparece automáticamente cuando ya existe un algoritmo guardado.
+- `js/store.js`: al elegir *Sobrescribir*, también reinicia `state.session` y reemplaza `state.history` con el historial del respaldo para que no se filtren semillas viejas.
+- Sincronizado a `android/app/src/main/assets/www/`.
+**Casos y errores:** relacionado con [CASO-007](docs/casos/CASO-007-algoritmo-v2-tiktok-youtube.md).
+**Verificación:** `npm test` (21/21 en verde). `.exe` y `.apk` pendientes de recompilar para llevar el cambio a las apps empaquetadas.
