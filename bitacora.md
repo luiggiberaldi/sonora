@@ -508,3 +508,11 @@
 - `android/app/src/test/java/app/sonora/android/SpeedBenchTest.kt`: añadidos `testHlsFallbackProducesValidAdtsAac` (verifica `audio/aac` y firma ADTS `FF F1` en `je988Jri_pU` y `gJtC-LlXaNE`) y `stressTest15RandomTracksPlayback` (busca y reproduce 15 canciones reales variadas descargando >128 KB / ~8 segundos de audio cada una).
 - Versión sincronizada a `1.0.25` en `package.json`, `js/config.js`, `server/app.py`, `android/app/build.gradle.kts`, `sw.js`, `instalador-windows.iss` y `docs/ESTADO-ACTUAL.md`.
 **Verificación:** `SpeedBenchTest` 4/4 en verde (`15/15` canciones aleatorias OK sin fallos, respaldo HLS verificado en `je988Jri_pU` y `gJtC-LlXaNE` con `magic=fff1`), `npm test` 19/19 en verde y `npm run docs:check` sin errores.
+
+## 2026-12-22 — Corrección visual, scroll fluido y reordenamiento táctil en «Reproduciendo ahora» (móvil)
+
+**Contexto:** en móvil, la pantalla «Reproduciendo ahora» se recortaba por el borde izquierdo con títulos largos, costaba hacer scroll en «A continuación» por un doble scroll anidado y porque deslizar en la carátula cerraba el reproductor aunque estuviera desplazado, y faltaba una experiencia táctil fluida para cambiar el orden de canciones sin interferir con el scroll.
+**Cambios:**
+- `css/player.css`: blindado el ancho de `.now-playing`, `.np-shell`, `.np-body`, `.np-left`, `.np-right`, `.np-actions` y `.np-upnext-meta` (`width: 100%; max-width: 100%; min-width: 0; overflow-x: hidden; flex-wrap: wrap`) para cero recortes laterales; unificado el scroll en móvil a un único contenedor (`.np-body`) eliminando el doble scroll anidado de `.np-upnext-list` y ocultando la barra gris gruesa en móvil.
+- `css/components.css` y `js/overlays.js`: ampliado el agarre táctil dedicado (`=`) a `34px × 40px` (`touch-action: none` solo en el agarre para dejar el scroll 100% libre en el resto de la fila), añadido arrastre flotante en tiempo real con vibración háptica, indicador coral brillante, auto-scroll inteligente al acercarse a los bordes, corrección de índices en colas paginadas y micro-animación al soltar; corregido el swipe hacia abajo en la carátula para que solo cierre cuando `.np-body.scrollTop <= 2`.
+**Verificación:** `npm test` (19/19 en verde) y `npm run docs:check` (0 errores). Pendiente prueba visual y táctil directa en el teléfono al compilar el próximo APK.

@@ -2402,15 +2402,16 @@ dialog::backdrop {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 26px;
-  height: 36px;
+  width: 32px;
+  height: 40px;
   padding: 0;
-  border-radius: 8px;
+  border-radius: 10px;
   color: var(--text-3);
   cursor: grab;
   touch-action: none;
   user-select: none;
   -webkit-user-select: none;
+  transition: color 0.15s ease, background 0.15s ease, transform 0.15s ease;
 }
 
 .queue-handle:hover {
@@ -2421,11 +2422,13 @@ dialog::backdrop {
 .queue-handle:active {
   cursor: grabbing;
   color: var(--accent);
+  background: rgba(var(--accent-rgb), 0.14);
+  transform: scale(1.06);
 }
 
 .queue-handle .ic {
-  width: 16px;
-  height: 16px;
+  width: 18px;
+  height: 18px;
 }
 
 .row-actions--queue {
@@ -2443,29 +2446,53 @@ dialog::backdrop {
 }
 
 .track-row--queue.is-dragging {
-  opacity: 0.55;
-  background: rgba(var(--accent-rgb), 0.12);
-  outline: 1px solid rgba(var(--accent-rgb), 0.45);
+  position: relative;
+  z-index: 25;
+  opacity: 0.96;
+  background: rgba(24, 27, 36, 0.96);
+  outline: 1.5px solid rgba(var(--accent-rgb), 0.72);
+  box-shadow: 0 14px 32px rgba(0, 0, 0, 0.55), 0 0 0 1px rgba(var(--accent-rgb), 0.25);
+  border-radius: 14px;
+  transition: box-shadow 0.15s ease;
+  will-change: transform;
+  pointer-events: none;
 }
 
 .track-row--queue.is-drop-before::before,
 .track-row--queue.is-drop-after::after {
   content: "";
   position: absolute;
-  left: 8px;
-  right: 8px;
-  height: 2px;
-  border-radius: 2px;
+  left: 10px;
+  right: 10px;
+  height: 3px;
+  border-radius: 999px;
   background: var(--accent);
+  box-shadow: 0 0 10px rgba(var(--accent-rgb), 0.75);
   pointer-events: none;
+  z-index: 10;
 }
 
 .track-row--queue.is-drop-before::before {
-  top: -1px;
+  top: -2px;
 }
 
 .track-row--queue.is-drop-after::after {
-  bottom: -1px;
+  bottom: -2px;
+}
+
+@keyframes queueDropSettle {
+  0% {
+    background: rgba(var(--accent-rgb), 0.2);
+    transform: scale(1.01);
+  }
+  100% {
+    background: transparent;
+    transform: scale(1);
+  }
+}
+
+.track-row--queue.is-just-moved {
+  animation: queueDropSettle 0.42s var(--ease) both;
 }
 
 .drawer-body .row-genre,
@@ -4941,8 +4968,8 @@ dialog::backdrop {
 
 .track-row--queue,
 .drawer-body .track-row--queue {
-  grid-template-columns: 22px 42px minmax(0, 1fr) auto auto;
-  gap: 7px;
+  grid-template-columns: 32px 42px minmax(0, 1fr) auto auto;
+  gap: 8px;
   padding: 7px 6px;
 }
 
@@ -5011,9 +5038,9 @@ dialog::backdrop {
 
   .track-row--queue,
   .drawer-body .track-row--queue {
-    grid-template-columns: 22px 40px minmax(0, 1fr) auto;
-    gap: 6px;
-    padding: 7px 4px;
+    grid-template-columns: 34px 40px minmax(0, 1fr) auto;
+    gap: 8px;
+    padding: 8px 4px;
   }
 
   .track-row--queue .queue-move-btn {

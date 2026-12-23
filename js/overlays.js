@@ -1136,15 +1136,93 @@ function openQueueDialog() {
 function bindQueueReorder() {
   let drag = null;
 
+  const findScrollContainer = (el) => {
+    let cur = el?.parentElement;
+    while (cur && cur !== document.body) {
+      const style = getComputedStyle(cur);
+      if ((style.overflowY === "auto" || style.overflowY === "scroll") && cur.scrollHeight > cur.clientHeight + 4) {
+        return cur;
+      }
+      cur = cur.parentElement;
+    }
+    return null;
+  };
+
   const clearIndicators = (list) => {
     list?.querySelectorAll(".is-drop-before, .is-drop-after").forEach((el) => {
       el.classList.remove("is-drop-before", "is-drop-after");
     });
   };
 
+  const updateDropTarget = () => {
+    if (!drag) return;
+    const rows = [...drag.list.querySelectorAll(".track-row--queue")];
+    if (rows.length < 2) return;
+    clearIndicators(drag.list);
+
+    const y = drag.lastClientY;
+    let chosenRow = rows[rows.length - 1];
+    let markerClass = "is-drop-after";
+
+    for (let i = 0; i < rows.length; i += 1) {
+      const rect = rows[i].getBoundingClientRect();
+      const mid = rect.top + rect.height / 2;
+      if (y < mid) {
+        chosenRow = rows[i];
+        markerClass = "is-drop-before";
+        break;
+      }
+    }
+
+    const chosenQueueIdx = Number(chosenRow.dataset.queueIndex);
+    if (!Number.isInteger(chosenQueueIdx)) return;
+
+    let insertIndex = chosenQueueIdx;
+    if (markerClass === "is-drop-after") {
+      insertIndex = chosenQueueIdx;
+    } else if (drag.fromIndex < chosenQueueIdx) {
+      insertIndex = chosenQueueIdx - 1;
+    }
+
+    drag.targetIndex = insertIndex;
+    if (chosenRow !== drag.row) {
+      chosenRow.classList.add(markerClass);
+    }
+
+    const scrollDelta = drag.scroller ? drag.scroller.scrollTop - drag.startScrollTop : 0;
+    const dy = (drag.lastClientY - drag.startClientY) + scrollDelta;
+    drag.row.style.transform = `translate3d(0, ${dy}px, 0) scale(1.018)`;
+  };
+
+  const stepAutoScroll = () => {
+    if (!drag) return;
+    const scroller = drag.scroller;
+    if (scroller) {
+      const rect = scroller.getBoundingClientRect();
+      const edge = 72;
+      const y = drag.lastClientY;
+      let speed = 0;
+      if (y < rect.top + edge) {
+        speed = -Math.ceil(((rect.top + edge - y) / edge) * 14);
+      } else if (y > rect.bottom - edge) {
+        speed = Math.ceil(((y - (rect.bottom - edge)) / edge) * 14);
+      }
+      if (speed !== 0) {
+        const before = scroller.scrollTop;
+        scroller.scrollTop += speed;
+        if (scroller.scrollTop !== before) {
+          updateDropTarget();
+        }
+      }
+    }
+    drag.rafId = requestAnimationFrame(stepAutoScroll);
+  };
+
   const cleanup = () => {
     if (!drag) return;
+    if (drag.rafId) cancelAnimationFrame(drag.rafId);
     drag.row.classList.remove("is-dragging");
+    drag.row.style.transform = "";
     clearIndicators(drag.list);
     try {
       drag.handle.releasePointerCapture(drag.pointerId);
@@ -1172,61 +1250,56 @@ function bindQueueReorder() {
     } catch {
       /* noop */
     }
+    try {
+      if (event.pointerType !== "mouse") navigator.vibrate?.(12);
+    } catch {
+      /* noop */
+    }
+
+    const scroller = findScrollContainer(list);
     row.classList.add("is-dragging");
     drag = {
       pointerId: event.pointerId,
       handle,
       row,
       list,
+      scroller,
       fromIndex,
       targetIndex: fromIndex,
+      startClientY: event.clientY,
+      lastClientY: event.clientY,
+      startScrollTop: scroller ? scroller.scrollTop : 0,
+      rafId: 0,
     };
+    drag.rafId = requestAnimationFrame(stepAutoScroll);
   });
 
   document.addEventListener("pointermove", (event) => {
     if (!drag || event.pointerId !== drag.pointerId) return;
     event.preventDefault();
-
-    const rows = [...drag.list.querySelectorAll(".track-row--queue")];
-    if (rows.length < 2) return;
-    clearIndicators(drag.list);
-
-    const y = event.clientY;
-    let targetIndex = rows.length - 1;
-    let markerRow = rows[rows.length - 1];
-    let markerClass = "is-drop-after";
-
-    for (let i = 0; i < rows.length; i += 1) {
-      const rect = rows[i].getBoundingClientRect();
-      const mid = rect.top + rect.height / 2;
-      if (y < mid) {
-        targetIndex = i;
-        markerRow = rows[i];
-        markerClass = "is-drop-before";
-        break;
-      }
-    }
-
-    // Ajuste del índice destino al insertar después del origen
-    let insertIndex = targetIndex;
-    if (markerClass === "is-drop-after") {
-      insertIndex = rows.length - 1;
-    } else if (drag.fromIndex < targetIndex) {
-      insertIndex = targetIndex - 1;
-    }
-
-    drag.targetIndex = insertIndex;
-    if (markerRow !== drag.row) {
-      markerRow.classList.add(markerClass);
-    }
+    drag.lastClientY = event.clientY;
+    updateDropTarget();
   });
 
   document.addEventListener("pointerup", (event) => {
     if (!drag || event.pointerId !== drag.pointerId) return;
-    const { fromIndex, targetIndex } = drag;
+    const { fromIndex, targetIndex, list } = drag;
     cleanup();
     if (fromIndex !== targetIndex) {
       moveQueueItem(fromIndex, targetIndex);
+      try {
+        if (event.pointerType !== "mouse") navigator.vibrate?.(8);
+      } catch {
+        /* noop */
+      }
+      requestAnimationFrame(() => {
+        const moved = list.querySelector(`.track-row--queue[data-queue-index="${targetIndex}"]`);
+        if (moved) {
+          moved.classList.remove("is-just-moved");
+          void moved.offsetWidth;
+          moved.classList.add("is-just-moved");
+        }
+      });
     }
   });
 
@@ -1311,16 +1384,19 @@ function syncRadioTunerUI(mode = getRadioTune()) {
 }
 
 function bindTouchGestures() {
-  // 1. Swipe izquierda/derecha en carátula Now Playing + swipe abajo para cerrar
+  // 1. Swipe izquierda/derecha en carátula Now Playing + swipe abajo para cerrar (solo si está arriba del todo)
   const npArt = dom.npArt?.closest(".np-art-frame") || dom.npArt;
   if (npArt) {
     let sx = 0;
     let sy = 0;
+    let startScrollTop = 0;
     let tracking = false;
     npArt.addEventListener("pointerdown", (e) => {
       if (e.pointerType === "mouse" && e.button !== 0) return;
+      const npBody = dom.nowPlaying?.querySelector(".np-body");
       sx = e.clientX;
       sy = e.clientY;
+      startScrollTop = npBody ? npBody.scrollTop : 0;
       tracking = true;
     });
     npArt.addEventListener("pointerup", (e) => {
@@ -1331,7 +1407,7 @@ function bindTouchGestures() {
       if (Math.abs(dx) > 55 && Math.abs(dx) > Math.abs(dy) * 1.3) {
         if (dx < 0) nextTrack({ auto: false });
         else prevTrack();
-      } else if (dy > 75 && dy > Math.abs(dx) * 1.3) {
+      } else if (startScrollTop <= 2 && dy > 90 && dy > Math.abs(dx) * 1.5) {
         closeDialog(dom.nowPlaying);
       }
     });
@@ -1340,24 +1416,26 @@ function bindTouchGestures() {
     });
   }
 
-  // 2. Swipe hacia abajo en la cabecera de Now Playing para cerrar
+  // 2. Swipe hacia abajo en la cabecera o píldora superior de Now Playing para cerrar
   const npHead = dom.nowPlaying?.querySelector(".np-head");
-  if (npHead) {
+  const npPill = dom.nowPlaying?.querySelector(".np-drag-pill");
+  [npHead, npPill].filter(Boolean).forEach((el) => {
     let sy = 0;
     let tracking = false;
-    npHead.addEventListener("pointerdown", (e) => {
+    el.addEventListener("pointerdown", (e) => {
+      if (e.target instanceof Element && e.target.closest("button")) return;
       sy = e.clientY;
       tracking = true;
     });
-    npHead.addEventListener("pointerup", (e) => {
+    el.addEventListener("pointerup", (e) => {
       if (!tracking) return;
       tracking = false;
-      if (e.clientY - sy > 60) closeDialog(dom.nowPlaying);
+      if (e.clientY - sy > 55) closeDialog(dom.nowPlaying);
     });
-    npHead.addEventListener("pointercancel", () => {
+    el.addEventListener("pointercancel", () => {
       tracking = false;
     });
-  }
+  });
 
   // 3. Swipe izquierda/derecha en el mini-reproductor móvil para saltar de pista
   const pbTrack = dom.playerBar?.querySelector(".pb-track");
