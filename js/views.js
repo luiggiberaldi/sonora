@@ -18,6 +18,7 @@ import {
   getPlaylist,
   getTrackPlays,
   isAppOffline,
+  normalizeArtistKey,
   offlineTracks,
   readViewCache,
   removeFromPlaylist,
@@ -35,8 +36,10 @@ import {
 } from "./offline.js";
 import {
   apiErrorMessage,
+  fetchCollection,
   fetchYouTubeDiscover,
-  searchLocal,
+  searchYouTubeRich,
+  suggestSearch,
 } from "./api.js";
 import {
   SOURCE_LABEL,
@@ -380,12 +383,222 @@ async function loadForYou({ force = false } = {}) {
 /* ----------------------------------- Buscar ----------------------------------- */
 
 let searchAbort = null;
+let suggestAbort = null;
+let collectionAbort = null;
 let searchDebounce = null;
+let suggestDebounce = null;
+let suggestState = { open: false, items: [], activeIndex: -1, query: "" };
 
 export function getVisibleSearchResults() {
   const s = state.search;
+  if (s.openCollection && Array.isArray(s.openCollection.tracks)) {
+    return s.openCollection.tracks;
+  }
   if (!s.ran || s.loading) return [];
-  return s.youtube || [];
+  const combined = [];
+  const seen = new Set();
+  for (const t of s.localMatches || []) {
+    if (t?.uid && !seen.has(t.uid)) {
+      seen.add(t.uid);
+      combined.push(t);
+    }
+  }
+  if (s.topResult && s.topResult._type === "track" && s.topResult.uid && !seen.has(s.topResult.uid)) {
+    seen.add(s.topResult.uid);
+    combined.push(s.topResult);
+  }
+  for (const t of s.youtube || []) {
+    if (t?.uid && !seen.has(t.uid)) {
+      seen.add(t.uid);
+      combined.push(t);
+    }
+  }
+  return combined;
+}
+
+function findLocalLibraryMatches(query, limit = 4) {
+  const needle = normalizeSearchText(query);
+  if (needle.length < 2) return [];
+  const tokens = needle.split(/\s+/).filter(Boolean);
+  if (!tokens.length) return [];
+
+  const pool = new Map();
+  for (const t of offlineTracks()) if (t?.uid) pool.set(t.uid, { track: t, bonus: 3 });
+  for (const t of favoriteTracks()) {
+    if (!t?.uid) continue;
+    const prev = pool.get(t.uid);
+    pool.set(t.uid, { track: t, bonus: (prev?.bonus || 0) + 4 });
+  }
+  for (const h of state.history || []) {
+    const t = h?.track;
+    if (t?.uid && !pool.has(t.uid)) pool.set(t.uid, { track: t, bonus: 1 });
+  }
+
+  const scored = [];
+  for (const { track, bonus } of pool.values()) {
+    const titleNorm = normalizeSearchText(track.title);
+    const artistNorm = normalizeSearchText(track.artist);
+    const albumNorm = normalizeSearchText(track.album);
+    const hay = `${titleNorm} ${artistNorm} ${albumNorm}`;
+    if (!tokens.every((tok) => hay.includes(tok))) continue;
+    let score = bonus;
+    if (titleNorm.startsWith(needle)) score += 10;
+    else if (titleNorm.includes(needle)) score += 6;
+    if (artistNorm.startsWith(needle)) score += 7;
+    else if (artistNorm.includes(needle)) score += 4;
+    scored.push({ track, score });
+  }
+  scored.sort((a, b) => b.score - a.score);
+  return scored.slice(0, limit).map((x) => x.track);
+}
+
+function personalizeSearchResults(tracks, query) {
+  if (!Array.isArray(tracks) || tracks.length <= 2) return tracks || [];
+  const needle = normalizeSearchText(query);
+  const tasteArtists = state.taste?.artists || {};
+  const tasteTracks = state.taste?.tracks || {};
+
+  // Mantenemos el primer resultado si coincide bien con la consulta para no alterar búsquedas exactas.
+  const scored = tracks.map((track, idx) => {
+    let boost = 0;
+    if (state.favorites.has(track.uid)) boost += 3.2;
+    if (state.offline.has(track.uid)) boost += 1.6;
+    const aKey = normalizeArtistKey(track.artist);
+    const aEntry = aKey ? tasteArtists[aKey] : null;
+    if (aEntry && Number(aEntry.score) > 0) {
+      boost += Math.min(3.5, Math.log1p(Number(aEntry.score)) * 1.1);
+    }
+    const tEntry = tasteTracks[track.uid];
+    if (tEntry && Number(tEntry.score) > 0) {
+      boost += Math.min(2.5, Math.log1p(Number(tEntry.score)) * 0.9);
+    }
+    if (track.kind === "song") boost += 0.4;
+    const titleNorm = normalizeSearchText(track.title);
+    if (idx === 0 && needle && titleNorm.includes(needle)) boost += 12;
+    // Posición base de YouTube pesa mucho para preservar relevancia
+    const rankScore = (tracks.length - idx) * 1.15 + boost;
+    return { track, rankScore, idx };
+  });
+
+  scored.sort((a, b) => b.rankScore - a.rankScore || a.idx - b.idx);
+  return scored.map((x) => x.track);
+}
+
+function highlightMatch(text, query) {
+  const safe = escapeHtml(text);
+  const q = String(query || "").trim();
+  if (!q) return safe;
+  const idx = text.toLowerCase().indexOf(q.toLowerCase());
+  if (idx < 0) return safe;
+  const before = escapeHtml(text.slice(0, idx));
+  const match = escapeHtml(text.slice(idx, idx + q.length));
+  const after = escapeHtml(text.slice(idx + q.length));
+  return `${before}<strong class="suggest-hl">${match}</strong>${after}`;
+}
+
+function closeSuggestDropdown() {
+  suggestState.open = false;
+  suggestState.activeIndex = -1;
+  if (dom.searchSuggestDropdown) {
+    dom.searchSuggestDropdown.hidden = true;
+    dom.searchSuggestDropdown.innerHTML = "";
+  }
+  dom.searchInput?.setAttribute("aria-expanded", "false");
+}
+
+function renderSuggestDropdown() {
+  const box = dom.searchSuggestDropdown;
+  if (!box) return;
+  if (!suggestState.open || !suggestState.items.length) {
+    closeSuggestDropdown();
+    return;
+  }
+  const q = suggestState.query;
+  const html = suggestState.items
+    .map((item, idx) => {
+      const active = idx === suggestState.activeIndex ? " is-active" : "";
+      if (item.type === "local") {
+        const t = item.track;
+        return `
+        <div class="suggest-row suggest-row--local${active}" role="option" aria-selected="${idx === suggestState.activeIndex}" data-suggest-idx="${idx}">
+          <button class="suggest-main" type="button" data-suggest-play-uid="${escapeHtml(t.uid)}">
+            <span class="suggest-thumb${t.artwork ? "" : " no-art"}">
+              ${t.artwork ? `<img src="${escapeHtml(t.artwork)}" alt="" loading="lazy" referrerpolicy="no-referrer">` : icon("music")}
+            </span>
+            <span class="suggest-local-text">
+              <span class="suggest-text">${highlightMatch(t.title, q)}</span>
+              <span class="suggest-sub">${escapeHtml(t.artist)} · En tu biblioteca</span>
+            </span>
+          </button>
+        </div>`;
+      }
+      const ic = item.type === "recent" ? icon("history") : icon("search");
+      return `
+      <div class="suggest-row${active}" role="option" aria-selected="${idx === suggestState.activeIndex}" data-suggest-idx="${idx}">
+        <button class="suggest-main" type="button" data-suggestion="${escapeHtml(item.text)}">
+          <span class="suggest-ic" aria-hidden="true">${ic}</span>
+          <span class="suggest-text">${highlightMatch(item.text, q)}</span>
+        </button>
+        <button class="suggest-fill" type="button" data-suggest-fill="${escapeHtml(item.text)}" aria-label="Completar ${escapeHtml(item.text)}" title="Completar">↖</button>
+      </div>`;
+    })
+    .join("");
+  box.innerHTML = html;
+  box.hidden = false;
+  dom.searchInput?.setAttribute("aria-expanded", "true");
+}
+
+async function loadSuggestions(rawQuery) {
+  const q = String(rawQuery || "").trim();
+  suggestAbort?.abort();
+  if (!q || document.activeElement !== dom.searchInput) {
+    closeSuggestDropdown();
+    return;
+  }
+
+  const qNorm = normalizeSearchText(q);
+  const buildCombined = (ytList) => {
+    const items = [];
+    const seen = new Set();
+    for (const term of state.recentSearches || []) {
+      if (normalizeSearchText(term).includes(qNorm) && !seen.has(term.toLowerCase())) {
+        seen.add(term.toLowerCase());
+        items.push({ type: "recent", text: term });
+        if (items.length >= 2) break;
+      }
+    }
+    for (const term of ytList || []) {
+      if (!seen.has(term.toLowerCase())) {
+        seen.add(term.toLowerCase());
+        items.push({ type: "yt", text: term });
+        if (items.length >= 8) break;
+      }
+    }
+    const localTracks = findLocalLibraryMatches(q, 2);
+    for (const track of localTracks) {
+      items.push({ type: "local", track, text: `${track.title} ${track.artist}` });
+    }
+    return items;
+  };
+
+  // Muestra coincidencias locales y recientes de inmediato sin esperar red
+  const immediate = buildCombined([]);
+  suggestState = { open: immediate.length > 0, items: immediate, activeIndex: -1, query: q };
+  if (immediate.length) renderSuggestDropdown();
+
+  if (isAppOffline()) return;
+
+  const controller = new AbortController();
+  suggestAbort = controller;
+  try {
+    const ytSuggestions = await suggestSearch(q, { signal: controller.signal });
+    if (controller.signal.aborted || document.activeElement !== dom.searchInput) return;
+    const merged = buildCombined(ytSuggestions);
+    suggestState = { open: merged.length > 0, items: merged, activeIndex: -1, query: q };
+    renderSuggestDropdown();
+  } catch {
+    // Silencioso: si falla suggest, mantenemos locales/recientes o cerramos
+  }
 }
 
 function searchIntroHtml() {
@@ -422,13 +635,46 @@ function searchIntroHtml() {
   </div>`;
 }
 
-function topResultCard(track) {
+function topResultCard(item) {
+  if (!item) return "";
+  if (item._type === "collection") {
+    const cid = escapeHtml(item.id);
+    const title = escapeHtml(item.title);
+    const kindLabel = item.kind === "album" ? "Álbum" : "Playlist";
+    const sub = escapeHtml(item.subtitle || [kindLabel, item.artist, item.year].filter(Boolean).join(" · "));
+    return `
+    <div class="ytm-search-block">
+      <h2 class="ytm-search-heading">Resultado principal</h2>
+      <article class="ytm-top-result ytm-top-result--collection">
+        <div class="ytm-top-result-main">
+          <button class="ytm-top-art art-box${item.artwork ? "" : " no-art"}" type="button" data-open-collection="${cid}" aria-label="Abrir ${title}">
+            ${item.artwork ? `<img src="${escapeHtml(item.artwork)}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer">` : ""}
+          </button>
+          <div class="ytm-top-text">
+            <span class="ytm-kind-pill">${kindLabel}</span>
+            <h3 class="ytm-top-title" title="${title}">${title}</h3>
+            <p class="ytm-top-sub">${sub}</p>
+          </div>
+        </div>
+        <div class="ytm-top-actions">
+          <button class="btn btn-primary btn-sm ytm-top-play-btn" type="button" data-open-collection="${cid}">
+            ${icon("play")} <span>Ver ${item.kind === "album" ? "álbum" : "playlist"}</span>
+          </button>
+        </div>
+      </article>
+    </div>`;
+  }
+
+  const track = item;
   const uid = escapeHtml(track.uid);
   const title = escapeHtml(track.title);
   const artist = escapeHtml(track.artist);
-  const metaParts = [artist];
+  const metaParts = [];
+  if (track.kind === "song") metaParts.push("Canción");
+  else if (track.kind === "video") metaParts.push("Video");
+  metaParts.push(artist);
   if (track.duration > 0) metaParts.push(fmtTime(track.duration));
-  if (track.playCount > 0) metaParts.push(`${fmtCount(track.playCount)} vistas`);
+  if (track.playCount > 0) metaParts.push(`${fmtCount(track.playCount)} repr.`);
   return `
   <div class="ytm-search-block">
     <h2 class="ytm-search-heading">Resultado principal</h2>
@@ -456,13 +702,104 @@ function topResultCard(track) {
   </div>`;
 }
 
+function collectionCardsHtml(collections, { grid = false, heading = "Álbumes y playlists" } = {}) {
+  if (!Array.isArray(collections) || !collections.length) return "";
+  const cards = collections
+    .map((c) => {
+      const cid = escapeHtml(c.id);
+      const title = escapeHtml(c.title);
+      const kindLabel = c.kind === "album" ? "Álbum" : "Playlist";
+      const sub = escapeHtml(c.subtitle || [kindLabel, c.artist, c.year].filter(Boolean).join(" · "));
+      return `
+      <button class="collection-card" type="button" data-open-collection="${cid}">
+        <span class="collection-art art-box${c.artwork ? "" : " no-art"}">
+          ${c.artwork ? `<img src="${escapeHtml(c.artwork)}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer">` : ""}
+          <span class="collection-kind-badge">${kindLabel}</span>
+        </span>
+        <span class="collection-title" title="${title}">${title}</span>
+        <span class="collection-sub" title="${sub}">${sub}</span>
+      </button>`;
+    })
+    .join("");
+  return `
+  <div class="ytm-search-block">
+    <h2 class="ytm-search-heading">${escapeHtml(heading)}</h2>
+    <div class="${grid ? "collection-grid" : "collection-carousel"}">${cards}</div>
+  </div>`;
+}
+
+function renderOpenCollectionHtml() {
+  const s = state.search;
+  if (s.collectionLoading) {
+    return `
+    <div class="collection-detail">
+      <button class="btn btn-ghost btn-sm collection-back-btn" type="button" data-action="close-collection">← Volver a resultados</button>
+      <p class="searching-label" style="margin:12px 0"><span class="spinner spinner--sm" aria-hidden="true"></span> Cargando colección…</p>
+      ${skeletonRows(6)}
+    </div>`;
+  }
+  if (s.collectionError) {
+    return `
+    <div class="collection-detail">
+      <button class="btn btn-ghost btn-sm collection-back-btn" type="button" data-action="close-collection">← Volver a resultados</button>
+      ${errorState(s.collectionError)}
+    </div>`;
+  }
+  const col = s.openCollection;
+  if (!col) return "";
+  const kindLabel = col.kind === "album" ? "Álbum" : "Playlist";
+  const subParts = [kindLabel, col.artist, col.year, col.tracks?.length ? `${col.tracks.length} canciones` : ""].filter(Boolean);
+  return `
+  <div class="collection-detail">
+    <button class="btn btn-ghost btn-sm collection-back-btn" type="button" data-action="close-collection">← Volver a resultados</button>
+    <header class="collection-hero">
+      <div class="collection-hero-art art-box${col.artwork ? "" : " no-art"}">
+        ${col.artwork ? `<img src="${escapeHtml(col.artwork)}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer">` : ""}
+      </div>
+      <div class="collection-hero-info">
+        <span class="ytm-kind-pill">${kindLabel}</span>
+        <h2 class="collection-hero-title">${escapeHtml(col.title)}</h2>
+        <p class="collection-hero-sub">${escapeHtml(subParts.join(" · "))}</p>
+        <div class="collection-hero-actions">
+          <button class="btn btn-primary btn-sm" type="button" data-action="play-collection" ${col.tracks?.length ? "" : "disabled"}>
+            ${icon("play")} Reproducir todo
+          </button>
+          <button class="btn btn-ghost btn-sm" type="button" data-action="shuffle-collection" ${col.tracks?.length ? "" : "disabled"}>
+            ${icon("shuffle")} Aleatorio
+          </button>
+        </div>
+      </div>
+    </header>
+    ${col.tracks?.length ? trackList(col.tracks) : emptyState({ iconName: "music", title: "Sin canciones disponibles", text: "Esta colección no devolvió pistas reproducibles." })}
+  </div>`;
+}
+
 function resetSearchResults() {
   const s = state.search;
   s.loading = false;
+  s.loadingMore = false;
   s.ran = false;
   s.youtube = [];
+  s.collections = [];
+  s.topResult = null;
+  s.didYouMean = "";
+  s.continuation = "";
+  s.localMatches = [];
+  s.openCollection = null;
+  s.collectionLoading = false;
+  s.collectionError = null;
   s.youtubeError = null;
   s.searchedQuery = "";
+}
+
+function updateSearchFilterChips() {
+  if (!dom.searchFilters) return;
+  const s = state.search;
+  const showFilters = s.query.trim().length >= 2 && !s.openCollection && !s.collectionLoading && !isAppOffline();
+  dom.searchFilters.hidden = !showFilters;
+  for (const btn of dom.searchFilters.querySelectorAll("[data-search-filter]")) {
+    btn.setAttribute("aria-pressed", String(btn.dataset.searchFilter === s.filter));
+  }
 }
 
 function renderSearch() {
@@ -471,6 +808,17 @@ function renderSearch() {
   const query = s.query.trim();
   if (dom.searchInput && dom.searchInput.value !== s.query) dom.searchInput.value = s.query;
   if (dom.searchClear) dom.searchClear.hidden = !s.query;
+  updateSearchFilterChips();
+
+  if (s.openCollection || s.collectionLoading || s.collectionError) {
+    dom.searchIntro.hidden = true;
+    dom.searchIntro.innerHTML = "";
+    dom.searchMeta.innerHTML = "";
+    dom.searchNotice.innerHTML = "";
+    dom.searchResults.innerHTML = renderOpenCollectionHtml();
+    emit("views:rendered", { view: "search" });
+    return;
+  }
 
   if (query.length < 2) {
     dom.searchIntro.innerHTML = searchIntroHtml();
@@ -500,22 +848,67 @@ function renderSearch() {
     ? notice(s.youtubeError, "error", isBackendDown(s.youtubeError) ? backendBtn : "")
     : "";
 
-  const results = getVisibleSearchResults();
+  const tracks = s.youtube || [];
+  const collections = s.collections || [];
+  const localMatches = s.localMatches || [];
   const queried = s.searchedQuery || query;
+  const hasAnything = tracks.length || collections.length || localMatches.length || s.topResult;
 
-  if (results.length) {
+  if (hasAnything) {
     dom.searchMeta.innerHTML = "";
-    const topHtml = topResultCard(results[0]);
-    const rest = results.slice(1);
-    const pg = paginateItems(rest, "search", SEARCH_PAGE_SIZE);
-    const songsHtml = rest.length
-      ? `<div class="ytm-search-block">
-          <h2 class="ytm-search-heading">Canciones</h2>
-          ${trackList(pg.slice)}
-          ${paginationBarHtml("search", pg, "search")}
-        </div>`
-      : "";
-    dom.searchResults.innerHTML = `${topHtml}${songsHtml}`;
+    const parts = [];
+
+    if (s.didYouMean) {
+      parts.push(`
+      <div class="did-you-mean">
+        <span>¿Quizás quisiste decir</span>
+        <button class="did-you-mean-btn" type="button" data-suggestion="${escapeHtml(s.didYouMean)}">${escapeHtml(s.didYouMean)}</button><span>?</span>
+      </div>`);
+    }
+
+    if (localMatches.length && (s.filter === "all" || s.filter === "songs")) {
+      parts.push(`
+      <div class="ytm-search-block ytm-search-block--local">
+        <h2 class="ytm-search-heading">En tu biblioteca</h2>
+        ${trackList(localMatches)}
+      </div>`);
+    }
+
+    if (s.filter === "albums" || s.filter === "playlists") {
+      const heading = s.filter === "albums" ? "Álbumes" : "Playlists";
+      parts.push(collectionCardsHtml(collections, { grid: true, heading }));
+    } else {
+      const topItem = s.topResult || (tracks.length ? { _type: "track", ...tracks[0] } : null);
+      if (topItem && s.filter === "all") {
+        parts.push(topResultCard(topItem));
+      }
+      const topUid = topItem && topItem._type === "track" && s.filter === "all" ? topItem.uid : "";
+      const listTracks = topUid ? tracks.filter((t) => t.uid !== topUid) : tracks;
+
+      if (listTracks.length) {
+        const heading = s.filter === "videos" ? "Videos" : "Canciones";
+        parts.push(`
+        <div class="ytm-search-block">
+          <h2 class="ytm-search-heading">${heading}</h2>
+          ${trackList(listTracks)}
+        </div>`);
+      }
+
+      if (collections.length && s.filter === "all") {
+        parts.push(collectionCardsHtml(collections.slice(0, 10), { grid: false, heading: "Álbumes y playlists" }));
+      }
+    }
+
+    if (s.continuation) {
+      parts.push(`
+      <div class="search-load-more">
+        <button class="btn btn-ghost search-more-btn" type="button" data-action="search-load-more" ${s.loadingMore ? "disabled" : ""}>
+          ${s.loadingMore ? `<span class="spinner spinner--sm" aria-hidden="true"></span> Cargando más…` : "Cargar más resultados"}
+        </button>
+      </div>`);
+    }
+
+    dom.searchResults.innerHTML = parts.join("");
   } else {
     dom.searchMeta.innerHTML = "";
     if (s.youtubeError) {
@@ -526,12 +919,15 @@ function renderSearch() {
       const suggestions = SEARCH_SUGGESTIONS.slice(0, 4)
         .map((term) => `<button class="chip" type="button" data-suggestion="${escapeHtml(term)}">${escapeHtml(term)}</button>`)
         .join("");
-      dom.searchResults.innerHTML = emptyState({
+      const didHtml = s.didYouMean
+        ? `<div class="did-you-mean" style="justify-content:center;margin-bottom:12px"><span>¿Quizás quisiste decir</span> <button class="did-you-mean-btn" type="button" data-suggestion="${escapeHtml(s.didYouMean)}">${escapeHtml(s.didYouMean)}</button><span>?</span></div>`
+        : "";
+      dom.searchResults.innerHTML = `${didHtml}${emptyState({
         iconName: "search",
         title: `Sin resultados para «${queried}»`,
-        text: "Prueba con otra ortografía, el nombre del artista o con una búsqueda más sencilla.",
+        text: "Prueba con otra ortografía, otro filtro o el nombre del artista.",
         actionHtml: `<div class="chip-row chip-row--center">${suggestions}</div>`,
-      });
+      })}`;
     }
   }
   emit("views:rendered", { view: "search" });
@@ -546,31 +942,52 @@ async function runSearch() {
     return;
   }
   searchAbort?.abort();
+  collectionAbort?.abort();
   const controller = new AbortController();
   searchAbort = controller;
   const s = state.search;
   s.loading = true;
+  s.loadingMore = false;
   s.ran = true;
   s.youtubeError = null;
   s.youtube = [];
+  s.collections = [];
+  s.topResult = null;
+  s.didYouMean = "";
+  s.continuation = "";
+  s.openCollection = null;
+  s.collectionLoading = false;
+  s.collectionError = null;
   s.searchedQuery = query;
+  s.localMatches = findLocalLibraryMatches(query, 3);
   listPages.set("search", 1);
   renderSearch();
 
   try {
     if (isAppOffline()) {
-      const needle = query.toLowerCase();
+      const needle = normalizeSearchText(query);
       const localMatches = offlineTracks().filter((t) => {
-        const hay = `${t.title || ""} ${t.artist || ""} ${t.album || ""}`.toLowerCase();
+        const hay = normalizeSearchText(`${t.title || ""} ${t.artist || ""} ${t.album || ""}`);
         return hay.includes(needle);
       });
+      s.localMatches = [];
       s.youtube = localMatches;
       if (localMatches.length) addRecentSearch(query);
     } else {
-      const results = await searchLocal("youtube", query, { limit: 30, signal: controller.signal });
+      const data = await searchYouTubeRich(query, {
+        filter: s.filter || "all",
+        limit: 24,
+        signal: controller.signal,
+      });
       if (controller.signal.aborted) return;
-      s.youtube = results;
-      if (results.length) addRecentSearch(query);
+      s.youtube = s.filter === "all" || s.filter === "songs"
+        ? personalizeSearchResults(data.results, query)
+        : data.results;
+      s.collections = data.collections || [];
+      s.topResult = data.topResult || null;
+      s.didYouMean = data.didYouMean || "";
+      s.continuation = data.continuation || "";
+      if (s.youtube.length || s.collections.length) addRecentSearch(query);
     }
   } catch (error) {
     if (controller.signal.aborted || error?.name === "AbortError") return;
@@ -583,14 +1000,86 @@ async function runSearch() {
   }
 }
 
+async function loadMoreSearchResults() {
+  const s = state.search;
+  if (!s.continuation || s.loadingMore || s.loading) return;
+  const controller = new AbortController();
+  searchAbort = controller;
+  s.loadingMore = true;
+  renderSearch();
+  try {
+    const data = await searchYouTubeRich(s.searchedQuery || s.query, {
+      filter: s.filter || "all",
+      limit: 20,
+      continuation: s.continuation,
+      signal: controller.signal,
+    });
+    if (controller.signal.aborted) return;
+    const seenTracks = new Set((s.youtube || []).map((t) => t.uid));
+    for (const t of data.results || []) {
+      if (t?.uid && !seenTracks.has(t.uid)) {
+        seenTracks.add(t.uid);
+        s.youtube.push(t);
+      }
+    }
+    const seenCols = new Set((s.collections || []).map((c) => c.id));
+    for (const c of data.collections || []) {
+      if (c?.id && !seenCols.has(c.id)) {
+        seenCols.add(c.id);
+        s.collections.push(c);
+      }
+    }
+    s.continuation = data.continuation || "";
+  } catch (error) {
+    if (!controller.signal.aborted && error?.name !== "AbortError") {
+      toast(apiErrorMessage(error, "cargar más resultados"), "error");
+    }
+  } finally {
+    if (!controller.signal.aborted) {
+      s.loadingMore = false;
+      renderSearch();
+    }
+  }
+}
+
+async function openSearchCollection(collectionId) {
+  const cid = String(collectionId || "").trim();
+  if (!cid) return;
+  closeSuggestDropdown();
+  collectionAbort?.abort();
+  const controller = new AbortController();
+  collectionAbort = controller;
+  const s = state.search;
+  s.openCollection = null;
+  s.collectionLoading = true;
+  s.collectionError = null;
+  renderSearch();
+  window.scrollTo({ top: 0, behavior: "smooth" });
+  try {
+    const col = await fetchCollection(cid, { signal: controller.signal });
+    if (controller.signal.aborted) return;
+    s.openCollection = col;
+  } catch (error) {
+    if (controller.signal.aborted || error?.name === "AbortError") return;
+    s.collectionError = apiErrorMessage(error, "abrir esta colección");
+  } finally {
+    if (!controller.signal.aborted) {
+      s.collectionLoading = false;
+      renderSearch();
+    }
+  }
+}
+
 function applySuggestion(term) {
   const value = String(term || "");
+  closeSuggestDropdown();
   state.search.query = value;
   if (dom.searchInput) {
     dom.searchInput.value = value;
-    dom.searchInput.focus({ preventScroll: true });
+    dom.searchInput.blur();
   }
   searchDebounce?.cancel();
+  suggestDebounce?.cancel();
   resetSearchResults();
   runSearch();
 }
@@ -1334,27 +1823,31 @@ function onSearchValueChanged(rawValue) {
   state.search.query = value;
   if (dom.searchClear) dom.searchClear.hidden = !value;
   searchDebounce?.cancel();
+  suggestDebounce?.cancel();
   searchAbort?.abort();
   searchAbort = null;
   if (value.trim().length < 2) {
     resetSearchResults();
+    if (value.trim().length === 1) suggestDebounce?.();
+    else closeSuggestDropdown();
     renderSearch();
     return;
   }
-  // Mientras se espera al debounce se ocultan los resultados de la consulta anterior.
-  dom.searchIntro.hidden = true;
-  dom.searchIntro.innerHTML = "";
-  dom.searchNotice.innerHTML = "";
-  dom.searchResults.innerHTML = "";
-  dom.searchMeta.innerHTML = `<span class="searching-label">Escribiendo…</span>`;
+  suggestDebounce?.();
+  // Si el usuario no navega sugerencias, lanzamos búsqueda automática tras una pausa breve.
   searchDebounce?.();
 }
 
 function clearSearch({ focus = true } = {}) {
   searchDebounce?.cancel();
+  suggestDebounce?.cancel();
   searchAbort?.abort();
+  suggestAbort?.abort();
+  collectionAbort?.abort();
   searchAbort = null;
+  closeSuggestDropdown();
   state.search.query = "";
+  state.search.filter = "all";
   if (dom.searchInput) dom.searchInput.value = "";
   if (dom.searchClear) dom.searchClear.hidden = true;
   resetSearchResults();
@@ -1365,6 +1858,57 @@ function clearSearch({ focus = true } = {}) {
 function handleClick(event) {
   const target = event.target instanceof Element ? event.target : null;
   if (!target) return;
+
+  if (suggestState.open && dom.searchBoxWrap && !dom.searchBoxWrap.contains(target)) {
+    closeSuggestDropdown();
+  }
+
+  const fillBtn = target.closest("[data-suggest-fill]");
+  if (fillBtn) {
+    event.preventDefault();
+    const term = fillBtn.dataset.suggestFill || "";
+    if (term && dom.searchInput) {
+      state.search.query = term;
+      dom.searchInput.value = term;
+      if (dom.searchClear) dom.searchClear.hidden = false;
+      dom.searchInput.focus({ preventScroll: true });
+      loadSuggestions(term);
+    }
+    return;
+  }
+
+  const suggestPlayBtn = target.closest("[data-suggest-play-uid]");
+  if (suggestPlayBtn) {
+    event.preventDefault();
+    const uid = suggestPlayBtn.dataset.suggestPlayUid || "";
+    const found = suggestState.items.find((it) => it.type === "local" && it.track?.uid === uid);
+    closeSuggestDropdown();
+    if (found?.track) {
+      playList([found.track], 0);
+      dom.searchInput?.blur();
+    }
+    return;
+  }
+
+  const filterBtn = target.closest("[data-search-filter]");
+  if (filterBtn) {
+    const nextFilter = filterBtn.dataset.searchFilter || "all";
+    if (state.search.filter !== nextFilter) {
+      state.search.filter = nextFilter;
+      updateSearchFilterChips();
+      if (state.search.query.trim().length >= 2) {
+        runSearch();
+      }
+    }
+    return;
+  }
+
+  const openColBtn = target.closest("[data-open-collection]");
+  if (openColBtn) {
+    const cid = openColBtn.dataset.openCollection || "";
+    if (cid) openSearchCollection(cid);
+    return;
+  }
 
   const navEl = target.closest("[data-nav]");
   if (navEl) {
@@ -1558,6 +2102,28 @@ function handleClick(event) {
       clearAllOffline().then(() => toast("Descargas eliminadas", "info"));
       break;
     }
+    case "search-load-more": {
+      loadMoreSearchResults();
+      break;
+    }
+    case "close-collection": {
+      collectionAbort?.abort();
+      state.search.openCollection = null;
+      state.search.collectionLoading = false;
+      state.search.collectionError = null;
+      renderSearch();
+      break;
+    }
+    case "play-collection": {
+      const tracks = state.search.openCollection?.tracks || [];
+      if (tracks.length) playList(tracks, 0);
+      break;
+    }
+    case "shuffle-collection": {
+      const tracks = state.search.openCollection?.tracks || [];
+      if (tracks.length) playShuffled(tracks);
+      break;
+    }
     case "page-prev":
     case "page-next": {
       event.preventDefault();
@@ -1587,6 +2153,8 @@ function handleSubmit(event) {
   if (form.id === "searchForm") {
     event.preventDefault();
     searchDebounce?.cancel();
+    suggestDebounce?.cancel();
+    closeSuggestDropdown();
     state.search.query = dom.searchInput?.value || "";
     resetSearchResults();
     runSearch();
@@ -1661,9 +2229,12 @@ export function initViews() {
     listenAgainGrid: document.getElementById("listenAgainGrid"),
     mixesGrid: document.getElementById("mixesGrid"),
     playMixesBtn: document.getElementById("playMixesBtn"),
+    searchBoxWrap: document.getElementById("searchBoxWrap"),
     searchForm: document.getElementById("searchForm"),
     searchInput: document.getElementById("searchInput"),
     searchClear: document.getElementById("searchClear"),
+    searchSuggestDropdown: document.getElementById("searchSuggestDropdown"),
+    searchFilters: document.getElementById("searchFilters"),
     searchMeta: document.getElementById("searchMeta"),
     searchNotice: document.getElementById("searchNotice"),
     searchIntro: document.getElementById("searchIntro"),
@@ -1679,8 +2250,47 @@ export function initViews() {
   });
 
   searchDebounce = debounce(() => {
+    if (suggestState.open && suggestState.activeIndex >= 0) return;
     runSearch();
-  }, 320);
+  }, 460);
+
+  suggestDebounce = debounce(() => {
+    loadSuggestions(state.search.query);
+  }, 130);
+
+  dom.searchInput?.addEventListener("focus", () => {
+    const q = (dom.searchInput?.value || "").trim();
+    if (q.length >= 1) loadSuggestions(q);
+  });
+
+  dom.searchInput?.addEventListener("keydown", (event) => {
+    if (!suggestState.open || !suggestState.items.length) {
+      if (event.key === "Escape") dom.searchInput?.blur();
+      return;
+    }
+    if (event.key === "ArrowDown") {
+      event.preventDefault();
+      suggestState.activeIndex = (suggestState.activeIndex + 1) % suggestState.items.length;
+      renderSuggestDropdown();
+    } else if (event.key === "ArrowUp") {
+      event.preventDefault();
+      suggestState.activeIndex = (suggestState.activeIndex - 1 + suggestState.items.length) % suggestState.items.length;
+      renderSuggestDropdown();
+    } else if (event.key === "Escape") {
+      event.preventDefault();
+      closeSuggestDropdown();
+    } else if (event.key === "Enter" && suggestState.activeIndex >= 0) {
+      event.preventDefault();
+      const chosen = suggestState.items[suggestState.activeIndex];
+      closeSuggestDropdown();
+      if (chosen?.type === "local" && chosen.track) {
+        playList([chosen.track], 0);
+        dom.searchInput?.blur();
+      } else if (chosen?.text) {
+        applySuggestion(chosen.text);
+      }
+    }
+  });
 
   renderHomeMoods();
   renderSearch();

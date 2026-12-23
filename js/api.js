@@ -259,6 +259,165 @@ export async function searchLocal(source, query, { limit = 15, signal } = {}) {
   return awaitWithAbort(task, signal);
 }
 
+function normalizeCollection(raw) {
+  if (!raw || typeof raw !== "object") return null;
+  const id = String(raw.id || raw.browseId || "").trim();
+  if (!id) return null;
+  return {
+    id,
+    browseId: String(raw.browseId || id).trim(),
+    playlistId: String(raw.playlistId || "").trim(),
+    kind: raw.kind === "album" ? "album" : "playlist",
+    title: String(raw.title || "Colección").trim(),
+    artist: String(raw.artist || "").trim(),
+    year: String(raw.year || "").trim(),
+    subtitle: String(raw.subtitle || "").trim(),
+    artwork: String(raw.artwork || "").trim(),
+  };
+}
+
+export async function searchYouTubeRich(query, { filter = "all", limit = 20, continuation = "", signal } = {}) {
+  const cleanQuery = String(query || "").trim().replace(/\s+/g, " ");
+  const cleanFilter = ["all", "songs", "videos", "albums", "playlists"].includes(filter) ? filter : "all";
+  const cleanCont = String(continuation || "").trim();
+  const key = `rich|${cleanQuery.toLowerCase()}|${cleanFilter}|${limit}|${cleanCont.slice(0, 48)}`;
+
+  let task = searchInflight.get(key);
+  if (!task) {
+    const params = new URLSearchParams({
+      source: "youtube",
+      q: cleanQuery,
+      filter: cleanFilter,
+      limit: String(limit),
+    });
+    if (cleanCont) params.set("continuation", cleanCont);
+
+    task = (async () => {
+      const controller = new AbortController();
+      let timedOut = false;
+      const timer = setTimeout(() => {
+        timedOut = true;
+        controller.abort();
+      }, 22000);
+
+      let response;
+      try {
+        response = await fetch(`${getBackendBase()}/api/search?${params}`, {
+          signal: controller.signal,
+          headers: { Accept: "application/json" },
+        });
+      } catch {
+        if (timedOut) {
+          throw new ApiError("La búsqueda en YouTube tardó demasiado. Pulsa Reintentar.", "network");
+        }
+        const reason = "El backend local no responde.";
+        markBackendOffline(reason);
+        throw new ApiError(reason, "backend_down");
+      } finally {
+        clearTimeout(timer);
+      }
+
+      markBackendOnline();
+      let data = null;
+      try {
+        data = await response.json();
+      } catch {
+        data = null;
+      }
+      if (!response.ok) {
+        const detail = typeof data?.detail === "string" ? data.detail : "";
+        if (response.status === 400 || response.status === 422) throw new ApiError(detail || "Petición no válida.", "http");
+        if (response.status >= 500) throw new ApiError(detail || `El backend local respondió ${response.status}.`, "ytdlp");
+        throw new ApiError(detail || `El backend local respondió ${response.status}.`, "http");
+      }
+
+      const rawResults = Array.isArray(data?.results) ? data.results : [];
+      const results = rawResults.map(normalizeLocal).filter((track) => track.id && track.streamUrl);
+      const rawCols = Array.isArray(data?.collections) ? data.collections : [];
+      const collections = rawCols.map(normalizeCollection).filter(Boolean);
+
+      let topResult = null;
+      if (data?.topResult && typeof data.topResult === "object") {
+        if (data.topResult._type === "collection" || (!data.topResult.streamUrl && (data.topResult.browseId || data.topResult.kind === "album" || data.topResult.kind === "playlist"))) {
+          const col = normalizeCollection(data.topResult);
+          if (col) topResult = { _type: "collection", ...col };
+        } else {
+          const tr = normalizeLocal(data.topResult);
+          if (tr && tr.id && tr.streamUrl) topResult = { _type: "track", ...tr };
+        }
+      }
+
+      return {
+        results,
+        collections,
+        topResult,
+        didYouMean: typeof data?.didYouMean === "string" ? data.didYouMean.trim() : "",
+        continuation: typeof data?.continuation === "string" ? data.continuation.trim() : "",
+        engine: typeof data?.engine === "string" ? data.engine : "ytmusic",
+      };
+    })().finally(() => {
+      if (searchInflight.get(key) === task) searchInflight.delete(key);
+    });
+    searchInflight.set(key, task);
+  }
+
+  return awaitWithAbort(task, signal);
+}
+
+const suggestCacheClient = new Map();
+
+export async function suggestSearch(query, { signal } = {}) {
+  const clean = String(query || "").trim().replace(/\s+/g, " ");
+  if (!clean) return [];
+  const key = clean.toLowerCase();
+  const cached = suggestCacheClient.get(key);
+  if (cached && Date.now() - cached.at < 5 * 60 * 1000) return cached.items;
+
+  const params = new URLSearchParams({ q: clean });
+  const response = await fetch(`${getBackendBase()}/api/suggest?${params}`, {
+    signal,
+    headers: { Accept: "application/json" },
+  });
+  if (!response.ok) return [];
+  const data = await response.json().catch(() => null);
+  const items = Array.isArray(data?.suggestions)
+    ? data.suggestions.map((s) => String(s || "").trim()).filter(Boolean).slice(0, 8)
+    : [];
+  if (suggestCacheClient.size > 120) {
+    const firstKey = suggestCacheClient.keys().next().value;
+    if (firstKey !== undefined) suggestCacheClient.delete(firstKey);
+  }
+  suggestCacheClient.set(key, { at: Date.now(), items });
+  return items;
+}
+
+export async function fetchCollection(id, { signal } = {}) {
+  const cid = String(id || "").trim();
+  if (!cid) throw new ApiError("Falta el identificador de colección.", "http");
+  const params = new URLSearchParams({ id: cid });
+  const response = await fetch(`${getBackendBase()}/api/collection?${params}`, {
+    signal,
+    headers: { Accept: "application/json" },
+  });
+  const data = await response.json().catch(() => null);
+  if (!response.ok) {
+    throw new ApiError(data?.detail || "No se pudo abrir este álbum o playlist.", "http");
+  }
+  const tracks = (Array.isArray(data?.tracks) ? data.tracks : [])
+    .map(normalizeLocal)
+    .filter((track) => track.id && track.streamUrl);
+  return {
+    id: String(data?.id || cid),
+    kind: data?.kind === "album" ? "album" : "playlist",
+    title: String(data?.title || "Colección"),
+    artist: String(data?.artist || ""),
+    year: String(data?.year || ""),
+    subtitle: String(data?.subtitle || ""),
+    artwork: String(data?.artwork || ""),
+    tracks,
+  };
+}
+
 /* ------------------- Caché local de catálogo y backoff 429 ------------------ */
 
 const DISCOVER_CLIENT_TTL_MS = 4 * 60 * 60 * 1000; // 4 h para reducir llamadas repetidas en Wi-Fi compartido

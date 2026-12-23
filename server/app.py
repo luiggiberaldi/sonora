@@ -65,7 +65,7 @@ CACHE_DIR = DATA_DIR / "cache"
 AUDIO_CACHE_DIR = CACHE_DIR / "audio"
 YTDLP_CACHE_DIR = CACHE_DIR / "ytdlp"
 
-APP_VERSION = "1.0.27"
+APP_VERSION = "1.0.28"
 SOURCES = ("youtube",)
 YT_ID_RE = re.compile(r"^[A-Za-z0-9_-]{6,20}$")
 ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
@@ -176,8 +176,10 @@ def _clear_yt_backoff() -> None:
         _yt_rate_limit_streak = 0
         _yt_extract_failures = 0
 
-_search_cache: dict[tuple[str, str, int], tuple[float, list[dict[str, Any]]]] = {}
-_search_inflight: dict[tuple[str, str, int], asyncio.Task[list[dict[str, Any]]]] = {}
+_search_cache: dict[tuple[str, str, str, int, str], tuple[float, dict[str, Any]]] = {}
+_search_inflight: dict[tuple[str, str, str, int, str], asyncio.Task[dict[str, Any]]] = {}
+_suggest_cache: dict[str, tuple[float, list[str]]] = {}
+_collection_cache: dict[str, tuple[float, dict[str, Any]]] = {}
 _discover_cache: dict[tuple[str, str, str, int], tuple[float, list[dict[str, Any]]]] = {}
 _related_cache: dict[tuple[str, str, int], tuple[float, list[dict[str, Any]]]] = {}
 _backup_store: dict[str, tuple[float, dict[str, Any]]] = {}
@@ -533,6 +535,725 @@ def _is_music_entry(
         if not query or match.group(0).casefold() not in query.casefold():
             return False
     return True
+
+
+# --------------------------------------------------------------------------- #
+# Motor de búsqueda YouTube Music (InnerTube) + Autocompletado + Colecciones
+# --------------------------------------------------------------------------- #
+
+YTM_API_BASE = "https://music.youtube.com/youtubei/v1"
+YTM_CLIENT_CONTEXT = {
+    "client": {
+        "clientName": "WEB_REMIX",
+        "clientVersion": "1.20250310.01.00",
+        "hl": "es",
+        "gl": "US",
+    }
+}
+YTM_HEADERS = {
+    "User-Agent": (
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+        "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36"
+    ),
+    "Origin": "https://music.youtube.com",
+    "Referer": "https://music.youtube.com/",
+    "Accept-Language": "es-ES,es;q=0.9,en;q=0.8",
+}
+YTM_SEARCH_FILTERS: dict[str, Optional[str]] = {
+    "all": None,
+    "songs": "EgWKAQIIAWoMEAMQBBAJEAoQBRAV",
+    "videos": "EgWKAQIQAWoMEAMQBBAJEAoQBRAV",
+    "albums": "EgWKAQIYAWoMEAMQBBAJEAoQBRAV",
+    "playlists": "EgeKAQQoAEABagwQAxAEEAkQChAFEBU=",
+}
+SUGGEST_TTL = 600.0
+SUGGEST_CACHE_MAX = 300
+COLLECTION_TTL = 900.0
+COLLECTION_CACHE_MAX = 80
+_YTM_TIME_RE = re.compile(r"^\d{1,2}:\d{2}(?::\d{2})?$")
+_YTM_YEAR_RE = re.compile(r"^(?:19|20)\d{2}$")
+_YTM_THUMB_SIZE_RE = re.compile(r"=w\d+-h\d+[^&]*$")
+_YTM_PLAYS_RE = re.compile(r"([\d.,]+)\s*([kKmMbB])?")
+_YTM_KIND_LABELS = {
+    "canción", "cancion", "song",
+    "video", "vídeo", "video musical",
+    "álbum", "album", "sencillo", "single", "ep",
+    "playlist", "lista de reproducción", "lista", "playlist de la comunidad",
+    "artista", "artist", "episodio", "podcast", "perfil",
+}
+
+
+def _ytm_post(endpoint: str, body: dict[str, Any], *, timeout: float = 9.0) -> dict[str, Any]:
+    payload = dict(body)
+    payload["context"] = YTM_CLIENT_CONTEXT
+    with httpx.Client(timeout=timeout, follow_redirects=True) as client:
+        resp = client.post(
+            f"{YTM_API_BASE}/{endpoint}?prettyPrint=false",
+            json=payload,
+            headers=YTM_HEADERS,
+        )
+        resp.raise_for_status()
+        data = resp.json()
+        return data if isinstance(data, dict) else {}
+
+
+def _ytm_runs_text(obj: Any) -> str:
+    if not isinstance(obj, dict):
+        return ""
+    if isinstance(obj.get("simpleText"), str):
+        return obj["simpleText"].strip()
+    runs = obj.get("runs")
+    if isinstance(runs, list):
+        return "".join(str(r.get("text") or "") for r in runs if isinstance(r, dict)).strip()
+    return ""
+
+
+def _parse_ytm_duration(text: str) -> int:
+    s = (text or "").strip()
+    if not _YTM_TIME_RE.match(s):
+        return 0
+    parts = [int(p) for p in s.split(":")]
+    if len(parts) == 2:
+        return parts[0] * 60 + parts[1]
+    if len(parts) == 3:
+        return parts[0] * 3600 + parts[1] * 60 + parts[2]
+    return 0
+
+
+def _parse_ytm_plays(text: str) -> int:
+    s = (text or "").replace("\xa0", " ").strip()
+    if not s or not re.search(r"reproduccion|vista|play|view", s, re.IGNORECASE):
+        return 0
+    m = _YTM_PLAYS_RE.search(s)
+    if not m:
+        return 0
+    num_raw = m.group(1)
+    suffix = (m.group(2) or "").upper()
+    # Normaliza separadores locales ("1,5 M" -> 1.5, "1.234" -> 1234)
+    if "," in num_raw and "." in num_raw:
+        num_raw = num_raw.replace(".", "").replace(",", ".")
+    elif "," in num_raw:
+        if suffix or len(num_raw.split(",")[-1]) <= 2:
+            num_raw = num_raw.replace(",", ".")
+        else:
+            num_raw = num_raw.replace(",", "")
+    try:
+        val = float(num_raw)
+    except ValueError:
+        return 0
+    mult = {"K": 1_000, "M": 1_000_000, "B": 1_000_000_000}.get(suffix, 1)
+    return int(val * mult)
+
+
+def _best_ytm_thumbnail(thumbs: Any, video_id: str = "") -> str:
+    best_url = ""
+    best_w = -1
+    if isinstance(thumbs, list):
+        for t in thumbs:
+            if not isinstance(t, dict):
+                continue
+            url = str(t.get("url") or "").strip()
+            if not url:
+                continue
+            w = int(t.get("width") or 0)
+            if w >= best_w:
+                best_w = w
+                best_url = url
+    if best_url:
+        if best_url.startswith("//"):
+            best_url = "https:" + best_url
+        if "googleusercontent.com" in best_url and _YTM_THUMB_SIZE_RE.search(best_url):
+            best_url = _YTM_THUMB_SIZE_RE.sub("=w544-h544-l90-rj", best_url)
+        return best_url
+    if video_id:
+        return f"https://i.ytimg.com/vi/{video_id}/hqdefault.jpg"
+    return ""
+
+
+def _ytm_extract_video_id(item: dict[str, Any]) -> str:
+    pid = item.get("playlistItemData")
+    if isinstance(pid, dict) and pid.get("videoId"):
+        return str(pid["videoId"]).strip()
+    overlay = item.get("overlay", {}).get("musicItemThumbnailOverlayRenderer", {})
+    ep = (
+        overlay.get("content", {})
+        .get("musicPlayButtonRenderer", {})
+        .get("playNavigationEndpoint", {})
+        .get("watchEndpoint", {})
+    )
+    if isinstance(ep, dict) and ep.get("videoId"):
+        return str(ep["videoId"]).strip()
+    for col in item.get("flexColumns") or []:
+        runs = (
+            col.get("musicResponsiveListItemFlexColumnRenderer", {})
+            .get("text", {})
+            .get("runs", [])
+        )
+        for run in runs:
+            vid = run.get("navigationEndpoint", {}).get("watchEndpoint", {}).get("videoId")
+            if vid:
+                return str(vid).strip()
+    return ""
+
+
+def _ytm_extract_browse_and_playlist(item: dict[str, Any]) -> tuple[str, str]:
+    nav = item.get("navigationEndpoint") or {}
+    browse_id = str(nav.get("browseEndpoint", {}).get("browseId") or "").strip()
+    playlist_id = str(nav.get("watchPlaylistEndpoint", {}).get("playlistId") or "").strip()
+    if not playlist_id:
+        overlay = item.get("overlay", {}).get("musicItemThumbnailOverlayRenderer", {})
+        play_ep = (
+            overlay.get("content", {})
+            .get("musicPlayButtonRenderer", {})
+            .get("playNavigationEndpoint", {})
+        )
+        playlist_id = str(
+            play_ep.get("watchPlaylistEndpoint", {}).get("playlistId")
+            or play_ep.get("watchEndpoint", {}).get("playlistId")
+            or ""
+        ).strip()
+    if not browse_id:
+        for col in item.get("flexColumns") or []:
+            runs = (
+                col.get("musicResponsiveListItemFlexColumnRenderer", {})
+                .get("text", {})
+                .get("runs", [])
+            )
+            for run in runs:
+                bid = run.get("navigationEndpoint", {}).get("browseEndpoint", {}).get("browseId")
+                if bid and (bid.startswith("MPREb_") or bid.startswith("VL")):
+                    browse_id = str(bid).strip()
+                    break
+            if browse_id:
+                break
+    return browse_id, playlist_id
+
+
+def _ytm_split_meta_parts(runs: list[dict[str, Any]]) -> list[str]:
+    parts: list[str] = []
+    buf: list[str] = []
+    for r in runs:
+        if not isinstance(r, dict):
+            continue
+        txt = str(r.get("text") or "")
+        if txt.strip() in ("•", "·", "|"):
+            joined = "".join(buf).strip()
+            if joined:
+                parts.append(joined)
+            buf = []
+        else:
+            buf.append(txt)
+    joined = "".join(buf).strip()
+    if joined:
+        parts.append(joined)
+    return parts
+
+
+def _parse_ytm_list_item(
+    renderer: dict[str, Any],
+    *,
+    default_kind: str = "",
+    fallback_artist: str = "",
+    fallback_album: str = "",
+    fallback_artwork: str = "",
+) -> Optional[dict[str, Any]]:
+    cols = renderer.get("flexColumns") or []
+    if not cols:
+        return None
+    title_runs = cols[0].get("musicResponsiveListItemFlexColumnRenderer", {}).get("text", {}).get("runs", [])
+    title = "".join(str(r.get("text") or "") for r in title_runs if isinstance(r, dict)).strip()
+    if not title:
+        return None
+
+    meta_runs = (
+        cols[1].get("musicResponsiveListItemFlexColumnRenderer", {}).get("text", {}).get("runs", [])
+        if len(cols) > 1
+        else []
+    )
+    meta_parts = _ytm_split_meta_parts(meta_runs)
+    extra_text = (
+        _ytm_runs_text(cols[2].get("musicResponsiveListItemFlexColumnRenderer", {}).get("text"))
+        if len(cols) > 2
+        else ""
+    )
+
+    fixed_cols = renderer.get("fixedColumns") or []
+    fixed_duration = 0
+    for fc in fixed_cols:
+        ft = _ytm_runs_text(fc.get("musicResponsiveListItemFixedColumnRenderer", {}).get("text"))
+        d = _parse_ytm_duration(ft)
+        if d > 0:
+            fixed_duration = d
+            break
+
+    thumbs = (
+        renderer.get("thumbnail", {})
+        .get("musicThumbnailRenderer", {})
+        .get("thumbnail", {})
+        .get("thumbnails", [])
+    )
+
+    video_id = _ytm_extract_video_id(renderer)
+    browse_id, playlist_id = _ytm_extract_browse_and_playlist(renderer)
+
+    # Detectar si es álbum o playlist
+    first_low = meta_parts[0].lower() if meta_parts else ""
+    is_album = (
+        default_kind == "album"
+        or browse_id.startswith("MPREb_")
+        or first_low in ("álbum", "album", "sencillo", "single", "ep")
+    )
+    is_playlist = (
+        default_kind == "playlist"
+        or browse_id.startswith("VL")
+        or first_low in ("playlist", "lista de reproducción", "lista", "playlist de la comunidad")
+    )
+
+    if (is_album or is_playlist) and not video_id and (browse_id or playlist_id):
+        col_id = browse_id or (f"VL{playlist_id}" if not playlist_id.startswith("VL") else playlist_id)
+        year = ""
+        artist_bits: list[str] = []
+        for p in meta_parts:
+            pl = p.lower()
+            if pl in _YTM_KIND_LABELS:
+                continue
+            if _YTM_YEAR_RE.match(p):
+                year = p
+                continue
+            artist_bits.append(p)
+        return {
+            "_type": "collection",
+            "id": col_id,
+            "browseId": browse_id or col_id,
+            "playlistId": playlist_id,
+            "kind": "album" if is_album else "playlist",
+            "title": title,
+            "artist": artist_bits[0] if artist_bits else "",
+            "year": year,
+            "subtitle": " · ".join(meta_parts) if meta_parts else ("Álbum" if is_album else "Playlist"),
+            "artwork": _best_ytm_thumbnail(thumbs) or fallback_artwork,
+        }
+
+    if not video_id:
+        return None
+
+    # Es una pista reproducible (canción o video)
+    duration = fixed_duration
+    play_count = _parse_ytm_plays(extra_text)
+    kind = default_kind if default_kind in ("song", "video") else "song"
+    clean_parts: list[str] = []
+    for p in meta_parts:
+        pl = p.lower()
+        if pl in ("video", "vídeo", "video musical"):
+            kind = "video"
+            continue
+        if pl in ("canción", "cancion", "song"):
+            kind = "song"
+            continue
+        d = _parse_ytm_duration(p)
+        if d > 0:
+            duration = d
+            continue
+        plays = _parse_ytm_plays(p)
+        if plays > 0:
+            play_count = max(play_count, plays)
+            continue
+        if pl in _YTM_KIND_LABELS:
+            continue
+        clean_parts.append(p)
+
+    artist = clean_parts[0] if clean_parts else (fallback_artist or "Artista desconocido")
+    album = clean_parts[1] if len(clean_parts) >= 2 and not _YTM_YEAR_RE.match(clean_parts[1]) else fallback_album
+    artwork = _best_ytm_thumbnail(thumbs, video_id) or fallback_artwork
+
+    return {
+        "_type": "track",
+        "id": video_id,
+        "source": "youtube",
+        "kind": kind,
+        "title": title,
+        "artist": artist,
+        "album": album,
+        "duration": duration,
+        "artwork": artwork,
+        "pageUrl": f"https://www.youtube.com/watch?v={video_id}",
+        "playCount": play_count,
+        "genre": "",
+    }
+
+
+def _parse_ytm_card_shelf(renderer: dict[str, Any]) -> tuple[Optional[dict[str, Any]], list[dict[str, Any]]]:
+    title = _ytm_runs_text(renderer.get("title"))
+    if not title:
+        return None, []
+    sub_runs = renderer.get("subtitle", {}).get("runs", [])
+    meta_parts = _ytm_split_meta_parts(sub_runs)
+    thumbs = (
+        renderer.get("thumbnail", {})
+        .get("musicThumbnailRenderer", {})
+        .get("thumbnail", {})
+        .get("thumbnails", [])
+    )
+
+    # Extraer videoId o browseId del botón principal o del título
+    title_nav = {}
+    for r in renderer.get("title", {}).get("runs", []):
+        if isinstance(r, dict) and r.get("navigationEndpoint"):
+            title_nav = r["navigationEndpoint"]
+            break
+    on_tap = renderer.get("onTap") or {}
+    video_id = str(
+        title_nav.get("watchEndpoint", {}).get("videoId")
+        or on_tap.get("watchEndpoint", {}).get("videoId")
+        or ""
+    ).strip()
+    browse_id = str(
+        title_nav.get("browseEndpoint", {}).get("browseId")
+        or on_tap.get("browseEndpoint", {}).get("browseId")
+        or ""
+    ).strip()
+    playlist_id = str(
+        title_nav.get("watchPlaylistEndpoint", {}).get("playlistId")
+        or on_tap.get("watchPlaylistEndpoint", {}).get("playlistId")
+        or ""
+    ).strip()
+
+    if not video_id and not playlist_id:
+        for btn in renderer.get("buttons") or []:
+            b = btn.get("buttonRenderer") or {}
+            nav = b.get("navigationEndpoint") or {}
+            vid = nav.get("watchEndpoint", {}).get("videoId")
+            pid = nav.get("watchPlaylistEndpoint", {}).get("playlistId") or nav.get("watchEndpoint", {}).get("playlistId")
+            if vid:
+                video_id = str(vid).strip()
+                break
+            if pid and not playlist_id:
+                playlist_id = str(pid).strip()
+
+    top_item: Optional[dict[str, Any]] = None
+    first_low = meta_parts[0].lower() if meta_parts else ""
+
+    if video_id:
+        duration = 0
+        play_count = 0
+        kind = "video" if first_low in ("video", "vídeo") else "song"
+        clean_parts: list[str] = []
+        for p in meta_parts:
+            pl = p.lower()
+            if pl in _YTM_KIND_LABELS:
+                continue
+            d = _parse_ytm_duration(p)
+            if d > 0:
+                duration = d
+                continue
+            plays = _parse_ytm_plays(p)
+            if plays > 0:
+                play_count = max(play_count, plays)
+                continue
+            clean_parts.append(p)
+        top_item = {
+            "_type": "track",
+            "id": video_id,
+            "source": "youtube",
+            "kind": kind,
+            "title": title,
+            "artist": clean_parts[0] if clean_parts else "YouTube Music",
+            "album": clean_parts[1] if len(clean_parts) >= 2 else "",
+            "duration": duration,
+            "artwork": _best_ytm_thumbnail(thumbs, video_id),
+            "pageUrl": f"https://www.youtube.com/watch?v={video_id}",
+            "playCount": play_count,
+            "genre": "",
+        }
+    elif browse_id.startswith("MPREb_") or browse_id.startswith("VL") or playlist_id:
+        is_album = browse_id.startswith("MPREb_") or first_low in ("álbum", "album", "sencillo", "single", "ep")
+        col_id = browse_id or (f"VL{playlist_id}" if not playlist_id.startswith("VL") else playlist_id)
+        year = next((p for p in meta_parts if _YTM_YEAR_RE.match(p)), "")
+        artist_bits = [p for p in meta_parts if p.lower() not in _YTM_KIND_LABELS and not _YTM_YEAR_RE.match(p)]
+        top_item = {
+            "_type": "collection",
+            "id": col_id,
+            "browseId": browse_id or col_id,
+            "playlistId": playlist_id,
+            "kind": "album" if is_album else "playlist",
+            "title": title,
+            "artist": artist_bits[0] if artist_bits else "",
+            "year": year,
+            "subtitle": " · ".join(meta_parts),
+            "artwork": _best_ytm_thumbnail(thumbs),
+        }
+
+    # También recoger pistas secundarias que vienen dentro de musicCardShelfRenderer.contents
+    extra_items: list[dict[str, Any]] = []
+    for c in renderer.get("contents") or []:
+        li = c.get("musicResponsiveListItemRenderer")
+        if isinstance(li, dict):
+            parsed = _parse_ytm_list_item(li)
+            if parsed:
+                extra_items.append(parsed)
+
+    return top_item, extra_items
+
+
+def _ytm_search(
+    query: str,
+    filter_name: str = "all",
+    limit: int = 24,
+    continuation: str = "",
+) -> dict[str, Any]:
+    filt = filter_name if filter_name in YTM_SEARCH_FILTERS else "all"
+    body: dict[str, Any] = {}
+    if continuation:
+        body["continuation"] = continuation
+    else:
+        body["query"] = query
+        params = YTM_SEARCH_FILTERS.get(filt)
+        if params:
+            body["params"] = params
+
+    data = _ytm_post("search", body)
+    tracks: list[dict[str, Any]] = []
+    collections: list[dict[str, Any]] = []
+    seen_tracks: set[str] = set()
+    seen_cols: set[str] = set()
+    top_result: Optional[dict[str, Any]] = None
+    did_you_mean = ""
+    next_cont = ""
+
+    default_kind = {
+        "songs": "song",
+        "videos": "video",
+        "albums": "album",
+        "playlists": "playlist",
+    }.get(filt, "")
+
+    def _add_parsed(parsed: Optional[dict[str, Any]]) -> None:
+        if not parsed:
+            return
+        if parsed.get("_type") == "collection":
+            cid = parsed.get("id") or ""
+            if cid and cid not in seen_cols:
+                seen_cols.add(cid)
+                item = {k: v for k, v in parsed.items() if k != "_type"}
+                collections.append(item)
+        elif parsed.get("_type") == "track":
+            tid = parsed.get("id") or ""
+            if tid and tid not in seen_tracks:
+                seen_tracks.add(tid)
+                item = {k: v for k, v in parsed.items() if k != "_type"}
+                tracks.append(item)
+
+    if continuation:
+        cont_shelf = (
+            data.get("continuationContents", {})
+            .get("musicShelfContinuation", {})
+        )
+        for c in cont_shelf.get("contents") or []:
+            li = c.get("musicResponsiveListItemRenderer")
+            if isinstance(li, dict):
+                _add_parsed(_parse_ytm_list_item(li, default_kind=default_kind))
+        for cont_obj in cont_shelf.get("continuations") or []:
+            tok = cont_obj.get("nextContinuationData", {}).get("continuation")
+            if tok:
+                next_cont = str(tok)
+                break
+    else:
+        tabs = (
+            data.get("contents", {})
+            .get("tabbedSearchResultsRenderer", {})
+            .get("tabs", [])
+        )
+        shelves: list[dict[str, Any]] = []
+        if tabs:
+            shelves = (
+                tabs[0]
+                .get("tabRenderer", {})
+                .get("content", {})
+                .get("sectionListRenderer", {})
+                .get("contents", [])
+            )
+
+        for shelf in shelves:
+            if not isinstance(shelf, dict):
+                continue
+            if "itemSectionRenderer" in shelf:
+                for ic in shelf["itemSectionRenderer"].get("contents") or []:
+                    if not isinstance(ic, dict):
+                        continue
+                    if "showingResultsForRenderer" in ic and not did_you_mean:
+                        did_you_mean = _ytm_runs_text(ic["showingResultsForRenderer"].get("correctedQuery"))
+                    elif "didYouMeanRenderer" in ic and not did_you_mean:
+                        did_you_mean = _ytm_runs_text(ic["didYouMeanRenderer"].get("correctedQuery"))
+                    elif "musicResponsiveListItemRenderer" in ic:
+                        _add_parsed(_parse_ytm_list_item(ic["musicResponsiveListItemRenderer"], default_kind=default_kind))
+            elif "musicCardShelfRenderer" in shelf:
+                top_item, extras = _parse_ytm_card_shelf(shelf["musicCardShelfRenderer"])
+                if top_item and top_result is None:
+                    top_result = dict(top_item)
+                _add_parsed(top_item)
+                for ex in extras:
+                    _add_parsed(ex)
+            elif "musicShelfRenderer" in shelf:
+                ms = shelf["musicShelfRenderer"]
+                shelf_title = _ytm_runs_text(ms.get("title")).lower()
+                shelf_kind = default_kind
+                if not shelf_kind:
+                    if "cancion" in shelf_title or "song" in shelf_title:
+                        shelf_kind = "song"
+                    elif "video" in shelf_title or "vídeo" in shelf_title:
+                        shelf_kind = "video"
+                    elif "álbum" in shelf_title or "album" in shelf_title:
+                        shelf_kind = "album"
+                    elif "playlist" in shelf_title or "lista" in shelf_title:
+                        shelf_kind = "playlist"
+                for c in ms.get("contents") or []:
+                    li = c.get("musicResponsiveListItemRenderer")
+                    if isinstance(li, dict):
+                        _add_parsed(_parse_ytm_list_item(li, default_kind=shelf_kind))
+                if not next_cont:
+                    for cont_obj in ms.get("continuations") or []:
+                        tok = cont_obj.get("nextContinuationData", {}).get("continuation")
+                        if tok:
+                            next_cont = str(tok)
+                            break
+
+    if did_you_mean and did_you_mean.casefold() == query.casefold():
+        did_you_mean = ""
+
+    return {
+        "results": tracks[:limit],
+        "collections": collections[:limit],
+        "topResult": top_result,
+        "didYouMean": did_you_mean,
+        "continuation": next_cont,
+        "engine": "ytmusic",
+    }
+
+
+def _fetch_yt_suggestions(query: str) -> list[str]:
+    clean = " ".join((query or "").split())[:80]
+    if not clean:
+        return []
+    with httpx.Client(timeout=4.0, follow_redirects=True) as client:
+        resp = client.get(
+            "https://suggestqueries.google.com/complete/search",
+            params={"client": "firefox", "ds": "yt", "hl": "es", "q": clean},
+            headers={"User-Agent": YTM_HEADERS["User-Agent"]},
+        )
+        resp.raise_for_status()
+        data = resp.json()
+    raw_list = data[1] if isinstance(data, list) and len(data) > 1 and isinstance(data[1], list) else []
+    out: list[str] = []
+    seen: set[str] = set()
+    for item in raw_list:
+        text = str(item or "").strip()
+        if not text:
+            continue
+        low = text.casefold()
+        if low in seen:
+            continue
+        seen.add(low)
+        out.append(text)
+        if len(out) >= 8:
+            break
+    return out
+
+
+def _ytm_browse_collection(collection_id: str) -> dict[str, Any]:
+    cid = (collection_id or "").strip()
+    if not cid:
+        raise ValueError("ID de colección vacío.")
+    browse_id = cid if (cid.startswith("MPREb_") or cid.startswith("VL") or cid.startswith("UC")) else f"VL{cid}"
+    data = _ytm_post("browse", {"browseId": browse_id}, timeout=10.0)
+
+    tw = data.get("contents", {}).get("twoColumnBrowseResultsRenderer", {})
+    # Cabecera (título, artista, año, portada)
+    header_renderer: dict[str, Any] = {}
+    tabs = tw.get("tabs") or []
+    if tabs:
+        sec_items = tabs[0].get("tabRenderer", {}).get("content", {}).get("sectionListRenderer", {}).get("contents", [])
+        for it in sec_items:
+            if isinstance(it, dict) and "musicResponsiveHeaderRenderer" in it:
+                header_renderer = it["musicResponsiveHeaderRenderer"]
+                break
+    if not header_renderer:
+        hdr = data.get("header") or {}
+        header_renderer = (
+            hdr.get("musicDetailHeaderRenderer")
+            or hdr.get("musicImmersiveHeaderRenderer")
+            or {}
+        )
+
+    title = _ytm_runs_text(header_renderer.get("title")) or "Colección"
+    sub_parts = _ytm_split_meta_parts(header_renderer.get("subtitle", {}).get("runs", []))
+    strapline = _ytm_runs_text(header_renderer.get("straplineTextOne"))
+    second_sub = _ytm_runs_text(header_renderer.get("secondSubtitle"))
+    thumbs = (
+        header_renderer.get("thumbnail", {})
+        .get("musicThumbnailRenderer", {})
+        .get("thumbnail", {})
+        .get("thumbnails", [])
+    )
+    artwork = _best_ytm_thumbnail(thumbs)
+    year = next((p for p in sub_parts if _YTM_YEAR_RE.match(p)), "")
+    artist = strapline or next(
+        (p for p in sub_parts if p.lower() not in _YTM_KIND_LABELS and not _YTM_YEAR_RE.match(p)),
+        "",
+    )
+    kind = "album" if browse_id.startswith("MPREb_") else "playlist"
+
+    # Pistas
+    tracks: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    sec_contents = (
+        tw.get("secondaryContents", {})
+        .get("sectionListRenderer", {})
+        .get("contents", [])
+    )
+    if not sec_contents:
+        sec_contents = (
+            data.get("contents", {})
+            .get("singleColumnBrowseResultsRenderer", {})
+            .get("tabs", [{}])[0]
+            .get("tabRenderer", {})
+            .get("content", {})
+            .get("sectionListRenderer", {})
+            .get("contents", [])
+        )
+
+    for block in sec_contents:
+        if not isinstance(block, dict):
+            continue
+        shelf = block.get("musicShelfRenderer") or block.get("musicPlaylistShelfRenderer")
+        if not isinstance(shelf, dict):
+            continue
+        for c in shelf.get("contents") or []:
+            li = c.get("musicResponsiveListItemRenderer")
+            if not isinstance(li, dict):
+                continue
+            parsed = _parse_ytm_list_item(
+                li,
+                default_kind="song",
+                fallback_artist=artist,
+                fallback_album=title if kind == "album" else "",
+                fallback_artwork=artwork,
+            )
+            if parsed and parsed.get("_type") == "track" and parsed["id"] not in seen:
+                seen.add(parsed["id"])
+                tracks.append({k: v for k, v in parsed.items() if k != "_type"})
+                if len(tracks) >= 60:
+                    break
+
+    return {
+        "id": browse_id,
+        "kind": kind,
+        "title": title,
+        "artist": artist,
+        "year": year,
+        "subtitle": second_sub or " · ".join(sub_parts),
+        "artwork": artwork,
+        "tracks": tracks,
+    }
 
 
 def _run_search(_source: str, query: str, limit: int) -> list[dict[str, Any]]:
@@ -1626,31 +2347,82 @@ async def api_taste_reset() -> dict[str, Any]:
     return {"ok": True}
 
 
+@app.get("/api/suggest")
+async def api_suggest(q: str = Query("")) -> dict[str, Any]:
+    query = " ".join((q or "").split())[:80]
+    if len(query) < 1:
+        return {"query": "", "suggestions": []}
+    key = query.casefold()
+    now = time.time()
+    cached = _suggest_cache.get(key)
+    if cached and now - cached[0] < SUGGEST_TTL:
+        return {"query": query, "cached": True, "suggestions": cached[1]}
+    try:
+        items = await asyncio.to_thread(_fetch_yt_suggestions, query)
+    except Exception as exc:  # noqa: BLE001
+        log.debug("Autocompletado fallido para %r: %s", query, exc)
+        return {"query": query, "cached": False, "suggestions": []}
+    _suggest_cache[key] = (time.time(), items)
+    if len(_suggest_cache) > SUGGEST_CACHE_MAX:
+        oldest = sorted(_suggest_cache.items(), key=lambda item: item[1][0])[: len(_suggest_cache) - SUGGEST_CACHE_MAX]
+        for k, _ in oldest:
+            _suggest_cache.pop(k, None)
+    return {"query": query, "cached": False, "suggestions": items}
+
+
+@app.get("/api/collection")
+async def api_collection(id: str = Query("")) -> dict[str, Any]:
+    cid = (id or "").strip()[:120]
+    if not cid:
+        raise HTTPException(status_code=400, detail="Falta el identificador de álbum o playlist.")
+    now = time.time()
+    cached = _collection_cache.get(cid)
+    if cached and now - cached[0] < COLLECTION_TTL:
+        return {**cached[1], "cached": True}
+    try:
+        data = await asyncio.to_thread(_ytm_browse_collection, cid)
+    except Exception as exc:  # noqa: BLE001
+        log.warning("No se pudo abrir colección %r: %s", cid, exc)
+        raise HTTPException(status_code=502, detail="No se pudo cargar este álbum o playlist.") from exc
+    _collection_cache[cid] = (time.time(), data)
+    if len(_collection_cache) > COLLECTION_CACHE_MAX:
+        oldest = sorted(_collection_cache.items(), key=lambda item: item[1][0])[: len(_collection_cache) - COLLECTION_CACHE_MAX]
+        for k, _ in oldest:
+            _collection_cache.pop(k, None)
+    return {**data, "cached": False}
+
+
 @app.get("/api/search")
 async def api_search(
     source: str = Query("youtube"),
     q: str = Query(""),
-    limit: int = Query(15),
+    limit: int = Query(20),
+    filter: str = Query("all"),
+    continuation: str = Query(""),
 ) -> dict[str, Any]:
     src = (source or "youtube").strip().lower()
     if src not in SOURCES:
         raise HTTPException(status_code=400, detail="Fuente no válida. Sonora usa YouTube.")
     query = " ".join((q or "").split())[:120]
-    if len(query) < 1:
+    cont = (continuation or "").strip()[:400]
+    if len(query) < 1 and not cont:
         raise HTTPException(status_code=400, detail="Escribe algo para buscar.")
-    count = max(1, min(int(limit or 15), 30))
+    filt = (filter or "all").strip().lower()
+    if filt not in YTM_SEARCH_FILTERS:
+        filt = "all"
+    count = max(1, min(int(limit or 20), 30))
 
-    cache_key = (src, query.casefold(), count)
+    cache_key = (src, query.casefold(), filt, count, cont)
     now = time.time()
     cached = _search_cache.get(cache_key)
     if cached and now - cached[0] < SEARCH_TTL:
-        return {"source": src, "query": query, "cached": True, "results": cached[1]}
+        return {"source": src, "query": query, "filter": filt, "cached": True, **cached[1]}
 
     existing_task = _search_inflight.get(cache_key)
     if existing_task is not None and not existing_task.done():
         try:
-            results = await asyncio.shield(existing_task)
-            return {"source": src, "query": query, "cached": True, "results": results}
+            payload = await asyncio.shield(existing_task)
+            return {"source": src, "query": query, "filter": filt, "cached": True, **payload}
         except yt_dlp.utils.DownloadError as exc:
             detail = _clean_error(exc)
             log.warning("Búsqueda fallida (%s) %r: %s", src, query, detail)
@@ -1659,8 +2431,36 @@ async def api_search(
             log.exception("Error inesperado buscando %s %r", src, query)
             raise HTTPException(status_code=500, detail="Error interno del backend al buscar.") from exc
 
-    async def _run_and_cache_search() -> list[dict[str, Any]]:
-        res = await asyncio.to_thread(_run_search, src, query, count)
+    def _run_hybrid_search() -> dict[str, Any]:
+        # 1. Motor principal: YouTube Music InnerTube (rápido, oficial, con filtros y corrección)
+        try:
+            ytm_res = _ytm_search(query, filt, count, cont)
+            if ytm_res["results"] or ytm_res["collections"] or cont or filt in ("albums", "playlists"):
+                return ytm_res
+        except Exception as exc:  # noqa: BLE001
+            log.warning("InnerTube search falló para %r (%s), usando yt-dlp de respaldo: %s", query, filt, exc)
+            if cont or filt in ("albums", "playlists"):
+                return {
+                    "results": [],
+                    "collections": [],
+                    "topResult": None,
+                    "didYouMean": "",
+                    "continuation": "",
+                    "engine": "ytmusic",
+                }
+        # 2. Respaldo silencioso con yt-dlp para pistas
+        fallback_items = _run_search(src, query, count)
+        return {
+            "results": fallback_items,
+            "collections": [],
+            "topResult": None,
+            "didYouMean": "",
+            "continuation": "",
+            "engine": "yt-dlp",
+        }
+
+    async def _run_and_cache_search() -> dict[str, Any]:
+        res = await asyncio.to_thread(_run_hybrid_search)
         _search_cache[cache_key] = (time.time(), res)
         if len(_search_cache) > SEARCH_CACHE_MAX:
             oldest = sorted(_search_cache.items(), key=lambda item: item[1][0])[: len(_search_cache) - SEARCH_CACHE_MAX]
@@ -1671,7 +2471,7 @@ async def api_search(
     task = asyncio.create_task(_run_and_cache_search())
     _search_inflight[cache_key] = task
 
-    def _cleanup_search(done_task: asyncio.Task[list[dict[str, Any]]]) -> None:
+    def _cleanup_search(done_task: asyncio.Task[dict[str, Any]]) -> None:
         if _search_inflight.get(cache_key) is done_task:
             _search_inflight.pop(cache_key, None)
         with contextlib.suppress(BaseException):
@@ -1680,7 +2480,7 @@ async def api_search(
     task.add_done_callback(_cleanup_search)
 
     try:
-        results = await asyncio.shield(task)
+        payload = await asyncio.shield(task)
     except yt_dlp.utils.DownloadError as exc:
         detail = _clean_error(exc)
         log.warning("Búsqueda fallida (%s) %r: %s", src, query, detail)
@@ -1689,7 +2489,7 @@ async def api_search(
         log.exception("Error inesperado buscando %s %r", src, query)
         raise HTTPException(status_code=500, detail="Error interno del backend al buscar.") from exc
 
-    return {"source": src, "query": query, "cached": False, "results": results}
+    return {"source": src, "query": query, "filter": filt, "cached": False, **payload}
 
 
 @app.get("/api/discover")

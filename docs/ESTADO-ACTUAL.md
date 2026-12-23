@@ -1,6 +1,6 @@
 # Memoria Viva — Cómo funciona Sonora hoy
 
-**Última actualización:** 2026-12-22 · **Versión actual:** `v1.0.27` · **Manual por pantallas:** [INICIO.md](sistema/INICIO.md) · **Publicaciones:** [RELEASES-Y-ACTUALIZACIONES.md](RELEASES-Y-ACTUALIZACIONES.md)
+**Última actualización:** 2026-12-22 · **Versión actual:** `v1.0.28` · **Manual por pantallas:** [INICIO.md](sistema/INICIO.md) · **Publicaciones:** [RELEASES-Y-ACTUALIZACIONES.md](RELEASES-Y-ACTUALIZACIONES.md)
 
 ## En resumen
 
@@ -13,7 +13,7 @@
 ## 1. Reproducción, Audio y Letras ([REPRODUCTOR-Y-AUDIO.md](sistema/modulos/REPRODUCTOR-Y-AUDIO.md))
 
 - **Fuente principal:** YouTube, reproducido sin anuncios a través del backend local en PC (`yt-dlp`) o del extractor integrado en Android (`NewPipe`).
-- **Controles y calidad:** cola de reproducción, modo aleatorio, repetición, radio infinita (canciones relacionadas), ecualizador de **10 bandas** con 10 perfiles (Plano, Estudio, Rock, Pop, Electrónica, Hip-Hop, Jazz, Voz, Graves +, Nocturno) y lectura de calidad de audio (`/api/audio-info`).
+- **Controles y calidad:** cola de reproducción, modo aleatorio, repetición, radio infinita (canciones relacionadas), ecualizador de **10 bandas** con 10 perfiles (Plano, Estudio, Rock, Pop, Electrónica, Hip-Hop, Jazz, Voz, Graves +, Nocturno), normalización limpia por canción (`loudnessDb`) sin compresión que aplaste la dinámica, limitador de picos, prioridad **Opus 48 kHz** tanto en PC como en Android (con respaldo `M4A/AAC`) y lectura real de calidad de audio (`/api/audio-info`).
 - **Letras y sin conexión:** busca letras en [LRCLIB](https://lrclib.net) con respaldo automático en `lyrics.ovh` y caché local persistente (`sonora-lyrics-cache-v1`, 45 días, usable sin internet); permite guardar pistas para escuchar **100% sin internet** (`js/offline.js`) con portadas y letras locales, detección real de desconexión (incluyendo `.exe` y `.apk`), precarga automática de cola de descargas, búsqueda/mix offline y autocuración de duraciones `0:00`.
 - **Sala Sonora (Escuchar juntos) y Sonora Chat:** conecta hasta **4 dispositivos** a la vez por WebRTC P2P (sin Supabase) con código corto de 6 letras + QR (`js/sync.js`, `js/qr.js`, `js/chat.js`), nombre obligatorio la primera vez, **Modo DJ**, ajuste **anti-eco**, **expulsión** y **relevo de anfitrión**, más **Sonora Chat** estilo WhatsApp/Telegram (burbujas agrupadas, reacciones rápidas, indicador «escribiendo…», bandeja deslizante en móvil / popover y mini-ventana flotante con burbuja traslúcida en PC/móvil, stickers `.webp` con importador nativo multi-WhatsApp en Android, alertas suaves y notificaciones nativas `MessagingStyle` en Android).
 - **Sesión de YouTube en PC (`ERR-001` resuelto):** con `server/cookies.txt` activo en local (ignorado por git y renovable desde **Ajustes → Sesión de YouTube**), las pistas resuelven al primer intento en OPUS sin bloqueos anti-bot. Si las cookies caducan, basta subir un `cookies.txt` nuevo desde Ajustes.
@@ -21,6 +21,7 @@
 ## 2. Inicio, Ambientes y Recomendador ([INTERFAZ-Y-RECOMENDADOR.md](sistema/modulos/INTERFAZ-Y-RECOMENDADOR.md))
 
 - **5 pantallas principales:** **Principal** (`discover`), **Buscar** (`search`), **Biblioteca** (`library`), **Favoritos** (`favorites`) y **Mis listas** (`playlists`).
+- **Buscador nivel YouTube Music:** autocompletado instantáneo en vivo (`/api/suggest` + recientes + biblioteca local), motor directo YouTube Music InnerTube con filtros (*Todo, Canciones, Videos, Álbumes, Playlists*), corrección ortográfica (*"¿Quizás quisiste decir…?"*), vista de álbumes/playlists completos (`/api/collection`), carga progresiva (`continuation`), re-ranking local con `recommender.js` y respaldo automático a `yt-dlp` (PC) / `NewPipe` (Android).
 - **Ambientes en Principal:** 8 chips de estado de ánimo (*Relajación, Actívate, Concentración, Entrenamiento, Fiesta, Romance, Triste, Sueño*) más mixes y canciones recomendadas según tu historial.
 - **Motor de recomendaciones local:** `js/recommender.js` aprende de lo que escuchas, repites o saltas para armar mixes y sugerencias sin enviar tus datos a ninguna cuenta externa.
 - **Apariencia:** 4 colores de acento (*Coral* predeterminado con logo a juego, *Lima*, *Cian* y *Orquídea*).

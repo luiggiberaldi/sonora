@@ -1,6 +1,7 @@
 # Python / Backend
 server/__pycache__/
 server/cache/
+server/updates/
 server/cookies.txt
 server/cookies_config.json
 server/taste_profile.json

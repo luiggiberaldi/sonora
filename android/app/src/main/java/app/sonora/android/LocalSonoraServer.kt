@@ -34,6 +34,8 @@ class LocalSonoraServer(
             when {
                 uri == "/api/health" -> handleHealth()
                 uri == "/api/discover" -> handleDiscover(session)
+                uri == "/api/suggest" -> handleSuggest(session)
+                uri == "/api/collection" -> handleCollection(session)
                 uri == "/api/search" -> handleSearch(session)
                 uri == "/api/related" -> handleRelated(session)
                 uri == "/api/prefetch" -> handleAudioInfo(session)
@@ -95,17 +97,85 @@ class LocalSonoraServer(
         }
     }
 
+    private fun handleSuggest(session: IHTTPSession): Response {
+        val query = session.parameters["q"]?.firstOrNull().orEmpty().trim()
+        if (query.isEmpty()) {
+            return jsonOk(JSONObject().put("query", "").put("suggestions", JSONArray()))
+        }
+        return try {
+            val (cached, items) = YouTubeMusicSearch.suggest(query)
+            val arr = JSONArray()
+            items.forEach { arr.put(it) }
+            jsonOk(JSONObject().apply {
+                put("query", query)
+                put("cached", cached)
+                put("suggestions", arr)
+            })
+        } catch (e: Exception) {
+            Log.d(TAG, "Suggest failed ($query)", e)
+            jsonOk(JSONObject().put("query", query).put("cached", false).put("suggestions", JSONArray()))
+        }
+    }
+
+    private fun handleCollection(session: IHTTPSession): Response {
+        val id = session.parameters["id"]?.firstOrNull().orEmpty().trim()
+        if (id.isEmpty()) {
+            return jsonError(Response.Status.BAD_REQUEST, "Falta el identificador de álbum o playlist.")
+        }
+        return try {
+            val (cached, data) = YouTubeMusicSearch.browseCollection(id)
+            data.put("cached", cached)
+            jsonOk(data)
+        } catch (e: Exception) {
+            Log.w(TAG, "Collection browse failed ($id)", e)
+            jsonError(Response.Status.INTERNAL_ERROR, "No se pudo cargar este álbum o playlist.")
+        }
+    }
+
     private fun handleSearch(session: IHTTPSession): Response {
         val params = session.parameters
-        val source = params["source"]?.firstOrNull()?.lowercase().orEmpty()
+        val source = params["source"]?.firstOrNull()?.lowercase().orEmpty().ifEmpty { "youtube" }
         val query = params["q"]?.firstOrNull().orEmpty().trim()
-        val limit = params["limit"]?.firstOrNull()?.toIntOrNull() ?: 15
+        val filter = params["filter"]?.firstOrNull()?.lowercase().orEmpty().ifEmpty { "all" }
+        val continuation = params["continuation"]?.firstOrNull().orEmpty().trim()
+        val limit = params["limit"]?.firstOrNull()?.toIntOrNull() ?: 20
 
         if (source != "youtube" && source != "soundcloud") {
             return jsonError(Response.Status.BAD_REQUEST, "Fuente no válida. Usa youtube o soundcloud.")
         }
-        if (query.isEmpty()) {
+        if (query.isEmpty() && continuation.isEmpty()) {
             return jsonError(Response.Status.BAD_REQUEST, "Escribe algo para buscar.")
+        }
+
+        if (source == "youtube") {
+            try {
+                val (cached, ytm) = YouTubeMusicSearch.search(query, filter, limit, continuation)
+                val resLen = ytm.optJSONArray("results")?.length() ?: 0
+                val colLen = ytm.optJSONArray("collections")?.length() ?: 0
+                if (resLen > 0 || colLen > 0 || continuation.isNotEmpty() || filter == "albums" || filter == "playlists") {
+                    ytm.put("source", source)
+                    ytm.put("query", query)
+                    ytm.put("filter", filter)
+                    ytm.put("cached", cached)
+                    return jsonOk(ytm)
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "InnerTube search failed ($query / $filter), falling back to NewPipe", e)
+                if (continuation.isNotEmpty() || filter == "albums" || filter == "playlists") {
+                    return jsonOk(JSONObject().apply {
+                        put("source", source)
+                        put("query", query)
+                        put("filter", filter)
+                        put("cached", false)
+                        put("results", JSONArray())
+                        put("collections", JSONArray())
+                        put("topResult", JSONObject.NULL)
+                        put("didYouMean", "")
+                        put("continuation", "")
+                        put("engine", "ytmusic")
+                    })
+                }
+            }
         }
 
         return try {
@@ -113,8 +183,14 @@ class LocalSonoraServer(
             val json = JSONObject().apply {
                 put("source", source)
                 put("query", query)
+                put("filter", filter)
                 put("cached", cached)
                 put("results", SonoraExtractor.tracksToJsonArray(items))
+                put("collections", JSONArray())
+                put("topResult", JSONObject.NULL)
+                put("didYouMean", "")
+                put("continuation", "")
+                put("engine", "newpipe")
             }
             jsonOk(json)
         } catch (e: Exception) {
@@ -157,18 +233,31 @@ class LocalSonoraServer(
         val params = session.parameters
         val source = params["source"]?.firstOrNull()?.lowercase().orEmpty()
         val id = params["id"]?.firstOrNull().orEmpty().trim()
+        val prefer = params["prefer"]?.firstOrNull()?.lowercase()?.let { if (it == "aac") "aac" else "opus" } ?: "opus"
         if ((source != "youtube" && source != "soundcloud") || id.isEmpty()) {
             return jsonError(Response.Status.BAD_REQUEST, "Parámetros de pista no válidos.")
         }
 
         return try {
-            val result = SonoraExtractor.resolveAudioStreamsWithMeta(source, id)
+            val result = SonoraExtractor.resolveAudioStreamsWithMeta(source, id, prefer = prefer)
             val resolved = result.streams.first()
+            val codecName = resolved.codec.ifEmpty {
+                when (resolved.ext.lowercase()) {
+                    "webm", "opus" -> "OPUS"
+                    "m4a", "mp4", "aac" -> "AAC"
+                    "mp3" -> "MP3"
+                    else -> resolved.ext.uppercase()
+                }
+            }
             val audio = JSONObject().apply {
                 put("ext", resolved.ext)
                 put("abr", resolved.bitrate)
+                put("asr", resolved.sampleRate)
                 put("mime", resolved.mimeType)
-                put("codec", resolved.ext)
+                put("codec", codecName)
+                if (resolved.loudnessDb != null) {
+                    put("loudnessDb", resolved.loudnessDb)
+                }
             }
             jsonOk(JSONObject().apply {
                 put("ok", true)
@@ -329,14 +418,15 @@ class LocalSonoraServer(
         val rangeHeader = session.headers["range"]
         val isHead = session.method == Method.HEAD
         val forceHls = params["forceHls"]?.firstOrNull() == "1"
+        val prefer = params["prefer"]?.firstOrNull()?.lowercase()?.let { if (it == "aac") "aac" else "opus" } ?: "opus"
         return try {
-            val result = SonoraExtractor.resolveAudioStreamsWithMeta(source, id)
+            val result = SonoraExtractor.resolveAudioStreamsWithMeta(source, id, prefer = prefer)
             val streams = if (forceHls) {
                 result.streams.filter { it.isHlsManifest }.ifEmpty { result.streams }
             } else {
                 result.streams
             }
-            val resp = proxyAudioCandidates(source, id, streams, rangeHeader, isHead = isHead, retried = false)
+            val resp = proxyAudioCandidates(source, id, streams, rangeHeader, prefer = prefer, isHead = isHead, retried = false)
             resp.addHeader("X-Sonora-Cache", result.cacheState)
             resp.addHeader("X-Sonora-Resolve-Ms", result.resolveMs.toString())
             resp
@@ -351,6 +441,7 @@ class LocalSonoraServer(
         id: String,
         candidates: List<ResolvedStream>,
         rangeHeader: String?,
+        prefer: String,
         isHead: Boolean,
         retried: Boolean
     ): Response {
@@ -483,9 +574,23 @@ class LocalSonoraServer(
             resp.addHeader("Accept-Ranges", "bytes")
             resp.addHeader("Cache-Control", "no-store")
             resp.addHeader("Connection", "close")
-            resp.addHeader("X-Sonora-Codec", resolved.ext.uppercase())
+            val codecName = resolved.codec.ifEmpty {
+                when (resolved.ext.lowercase()) {
+                    "webm", "opus" -> "OPUS"
+                    "m4a", "mp4", "aac" -> "AAC"
+                    "mp3" -> "MP3"
+                    else -> resolved.ext.uppercase()
+                }
+            }
+            resp.addHeader("X-Sonora-Codec", codecName)
             if (resolved.bitrate > 0) {
                 resp.addHeader("X-Sonora-Bitrate", resolved.bitrate.toString())
+            }
+            if (resolved.sampleRate > 0) {
+                resp.addHeader("X-Sonora-SampleRate", resolved.sampleRate.toString())
+            }
+            if (resolved.loudnessDb != null) {
+                resp.addHeader("X-Sonora-Loudness", resolved.loudnessDb.toString())
             }
             if (clientWantedRange && totalSize > 0) {
                 resp.addHeader("Content-Range", "bytes $reqStart-$finalEnd/$totalSize")
@@ -495,8 +600,8 @@ class LocalSonoraServer(
 
         if (!retried) {
             SonoraExtractor.invalidateStream(source, id)
-            val fresh = SonoraExtractor.resolveAudioStreams(source, id, forceRefresh = true)
-            return proxyAudioCandidates(source, id, fresh, rangeHeader, isHead = isHead, retried = true)
+            val fresh = SonoraExtractor.resolveAudioStreams(source, id, prefer = prefer, forceRefresh = true)
+            return proxyAudioCandidates(source, id, fresh, rangeHeader, prefer = prefer, isHead = isHead, retried = true)
         }
 
         return jsonError(Response.Status.INTERNAL_ERROR, "La fuente de audio respondió $lastCode.")
@@ -739,7 +844,7 @@ class LocalSonoraServer(
         resp.addHeader("Access-Control-Allow-Headers", "*")
         resp.addHeader(
             "Access-Control-Expose-Headers",
-            "Content-Range, Accept-Ranges, Content-Length, X-Sonora-Codec, X-Sonora-Bitrate, X-Sonora-Cache, X-Sonora-Resolve-Ms"
+            "Content-Range, Accept-Ranges, Content-Length, X-Sonora-Codec, X-Sonora-Bitrate, X-Sonora-SampleRate, X-Sonora-Loudness, X-Sonora-Cache, X-Sonora-Resolve-Ms"
         )
         return resp
     }

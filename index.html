@@ -158,14 +158,25 @@
       <!-- Buscar (estilo YouTube Music) -->
       <section class="view view--search" data-view="search" id="view-search" aria-labelledby="searchTitle" hidden>
         <h1 id="searchTitle" class="sr-only">Buscar</h1>
-        <form id="searchForm" class="search-bar search-bar--ytm" role="search" autocomplete="off">
-          <span class="search-icon" data-icon="search" aria-hidden="true"></span>
-          <label class="sr-only" for="searchInput">Buscar canciones, artistas o álbumes</label>
-          <input id="searchInput" name="q" type="search" placeholder="Buscar canciones, artistas, álbumes…" maxlength="80" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="search">
-          <button id="searchClear" class="search-clear" type="button" data-action="clear-search" aria-label="Limpiar búsqueda" hidden>
-            <span data-icon="close"></span>
-          </button>
-        </form>
+        <div class="search-box-wrap" id="searchBoxWrap">
+          <form id="searchForm" class="search-bar search-bar--ytm" role="search" autocomplete="off">
+            <span class="search-icon" data-icon="search" aria-hidden="true"></span>
+            <label class="sr-only" for="searchInput">Buscar canciones, artistas o álbumes</label>
+            <input id="searchInput" name="q" type="search" placeholder="Buscar canciones, artistas, álbumes…" maxlength="80" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="search" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="searchSuggestDropdown">
+            <button id="searchClear" class="search-clear" type="button" data-action="clear-search" aria-label="Limpiar búsqueda" hidden>
+              <span data-icon="close"></span>
+            </button>
+          </form>
+          <div id="searchSuggestDropdown" class="search-suggest-dropdown" role="listbox" aria-label="Sugerencias de búsqueda" hidden></div>
+        </div>
+
+        <div class="mood-bar search-filters" id="searchFilters" role="group" aria-label="Filtrar resultados" hidden>
+          <button class="mood-chip" type="button" data-search-filter="all" aria-pressed="true">Todo</button>
+          <button class="mood-chip" type="button" data-search-filter="songs" aria-pressed="false">Canciones</button>
+          <button class="mood-chip" type="button" data-search-filter="videos" aria-pressed="false">Videos</button>
+          <button class="mood-chip" type="button" data-search-filter="albums" aria-pressed="false">Álbumes</button>
+          <button class="mood-chip" type="button" data-search-filter="playlists" aria-pressed="false">Playlists</button>
+        </div>
 
         <div class="search-toolbar">
           <p id="searchMeta" class="search-meta" aria-live="polite"></p>

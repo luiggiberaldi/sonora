@@ -526,3 +526,12 @@
 - `js/store.js`: `importBackupPayload(raw, { replaceTaste })` soporta reemplazo limpio del algoritmo conservando favoritos, listas e historial con rollback atómico.
 - `scripts/test-core.mjs`: agregada prueba `24` que valida el parseo multi-dispositivo y los modos combinar/reemplazar algoritmo.
 **Verificación:** `npm test` (20/20 en verde) y `npm run docs:check` (0 errores).
+
+## 2026-12-22 — Auditoría profunda de sonido y mejoras de fidelidad en PC, Web y Android
+
+**Contexto:** el dueño pidió auditar a fondo el sonido de las canciones y aplicar los 5 hallazgos principales (puntos 01–05) para conservar la pegada original de la música, igualar la calidad de Android a PC y eliminar reconexiones del ecualizador en vivo.
+**Cambios:**
+- Motor DSP web (`js/audio.js` + copia sincronizada en `android/app/src/main/assets/www/js/audio.js` y `sw.js`): retirado el compresor dinámico `levelerNode` (`-18 dB`) de la normalización estándar para conservar toda la dinámica original de las canciones (manteniendo la nivelación limpia por `loudnessDb` + el limitador de picos); evitada la reconexión de nodos (`rebuildDspRouting`) al mover bandas del ecualizador para cero chasquidos; ajustado el *headroom* automático a `65 %` cuando el limitador está activo (`100 %` si está apagado) para no desplomar el volumen al activar perfiles como *Graves +*; inicializado el grafo DSP desde `playDeck()` para que la primera pista precargada en pausa (ej. modo sin conexión) ya use EQ y limitador; restablecido `playbackRate = 1` en `loadIndex()` y `clearDeck()`.
+- Extractor y servidor Android (`android/app/src/main/java/app/sonora/android/SonoraExtractor.kt` y `LocalSonoraServer.kt`): respetado `prefer=opus` (priorizando **Opus 48 kHz** igual que en PC con respaldo inmediato a `M4A/AAC`), extraídos y expuestos `codec` real (`OPUS`/`AAC`), frecuencia (`asr`) y sonoridad (`loudnessDb`) en `/api/audio-info` y cabeceras `X-Sonora-*` (habilitando también normalización limpia por canción en Android).
+**Casos y errores:** ninguno nuevo.
+**Verificación:** `node --check js/audio.js`, paridad de hashes en `android/app/src/main/assets/www/` (`js/audio.js` y `sw.js`), `npm test` y `npm run docs:check`. *No verificado:* compilación Gradle de Android en este equipo ni escucha física en teléfono/`.exe`.

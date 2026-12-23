@@ -43,9 +43,9 @@ let masterBus = null;
 let normGainNode = null;
 let preampNode = null;
 let filterNodes = [];
-let levelerNode = null;
 let limiterNode = null;
 let masterVolumeNode = null;
+let lastDspTopologyKey = "";
 
 let errorStreak = 0;
 
@@ -204,6 +204,11 @@ function revokeDeckObjectUrl(deck) {
 function clearDeck(deck) {
   try {
     deck.pause();
+  } catch {
+    /* noop */
+  }
+  try {
+    deck.playbackRate = 1;
   } catch {
     /* noop */
   }
@@ -428,11 +433,14 @@ function applyMasterVolume({ immediate = false } = {}) {
   }
 }
 
-function rebuildDspRouting() {
+function rebuildDspRouting({ force = false } = {}) {
   if (!audioContext || !masterBus || !masterVolumeNode) return;
   const s = state.settings;
+  const topologyKey = s.pureMode ? "pure" : `dsp:lim=${s.limiterEnabled ? 1 : 0}`;
+  if (!force && topologyKey === lastDspTopologyKey) return;
+  lastDspTopologyKey = topologyKey;
 
-  const nodesToClear = [masterBus, normGainNode, preampNode, ...filterNodes, levelerNode, limiterNode];
+  const nodesToClear = [masterBus, normGainNode, preampNode, ...filterNodes, limiterNode];
   for (const n of nodesToClear) {
     if (!n) continue;
     try {
@@ -460,10 +468,6 @@ function rebuildDspRouting() {
   for (const node of filterNodes) {
     tail.connect(node);
     tail = node;
-  }
-  if (s.normalizeVolume && levelerNode) {
-    tail.connect(levelerNode);
-    tail = levelerNode;
   }
   if (s.limiterEnabled && limiterNode) {
     tail.connect(limiterNode);
@@ -512,14 +516,6 @@ function ensureAudioGraph() {
       return node;
     });
 
-    // Nivelador suave transparente (mantiene volumen consistente entre temas antiguos y modernos).
-    levelerNode = audioContext.createDynamicsCompressor();
-    levelerNode.threshold.value = -18;
-    levelerNode.knee.value = 18;
-    levelerNode.ratio.value = 2.2;
-    levelerNode.attack.value = 0.02;
-    levelerNode.release.value = 0.25;
-
     // Limitador de picos de seguridad (evita clipping digital al subir graves o usar EQ).
     limiterNode = audioContext.createDynamicsCompressor();
     limiterNode.threshold.value = -1.0;
@@ -532,7 +528,7 @@ function ensureAudioGraph() {
     masterVolumeNode.gain.value = state.player.muted ? 0 : perceptualGain(state.player.volume);
     masterVolumeNode.connect(audioContext.destination);
 
-    rebuildDspRouting();
+    rebuildDspRouting({ force: true });
     applyEQ();
     applyMasterVolume({ immediate: true });
   } catch (error) {
@@ -542,9 +538,9 @@ function ensureAudioGraph() {
     normGainNode = null;
     preampNode = null;
     filterNodes = [];
-    levelerNode = null;
     limiterNode = null;
     masterVolumeNode = null;
+    lastDspTopologyKey = "";
   }
 }
 
@@ -581,9 +577,11 @@ export function applyEQ() {
     }
   });
 
-  // Headroom automatico completo (-maxBoost) para cero saturacion + preamp manual opcional.
+  // Headroom automatico: compensa 65% del pico cuando el limitador protege los picos
+  // (mantiene volumen percibido sin distorsion) o 100% si el limitador esta apagado.
   const manualPreamp = active ? clamp(Number(s.eqPreamp) || 0, -6, 6) : 0;
-  const autoHeadroom = active && maxBoost > 0 ? -maxBoost : 0;
+  const headroomFactor = s.limiterEnabled ? 0.65 : 1.0;
+  const autoHeadroom = active && maxBoost > 0 ? -(maxBoost * headroomFactor) : 0;
   const preampDb = clamp(autoHeadroom + manualPreamp, -18, 6);
   const preampGain = active ? Math.pow(10, preampDb / 20) : 1;
 
@@ -851,6 +849,7 @@ function prefetchNext() {
 /* ---------------------------------- Crossfade / Gapless ------------------------- */
 
 function playDeck(deck) {
+  ensureAudioGraph();
   if (audioContext && audioContext.state === "suspended") {
     audioContext.resume().catch(() => {});
   }
@@ -1026,6 +1025,11 @@ export function loadIndex(index, { autoplay = true, fromError = false, fromSync 
 
   resetStandby();
   revokeDeckObjectUrl(activeDeck);
+  try {
+    activeDeck.playbackRate = 1;
+  } catch {
+    /* noop */
+  }
   setDeckGainImmediate(activeDeck, 1);
 
   const startSource = (src, isBlob = false) => {

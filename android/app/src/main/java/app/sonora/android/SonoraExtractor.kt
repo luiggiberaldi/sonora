@@ -54,7 +54,10 @@ data class ResolvedStream(
     val ext: String = "m4a",
     val bitrate: Int = 128,
     val userAgent: String = NewPipeDownloader.USER_AGENT,
-    val isHlsManifest: Boolean = false
+    val isHlsManifest: Boolean = false,
+    val codec: String = "",
+    val sampleRate: Int = 0,
+    val loudnessDb: Double? = null
 )
 
 object SonoraExtractor {
@@ -339,10 +342,39 @@ object SonoraExtractor {
         return results
     }
 
-    fun resolveAudioStreamsWithMeta(source: String, id: String, forceRefresh: Boolean = false): StreamResolveResult {
+    private fun normalizePrefer(prefer: String?): String {
+        return if (prefer?.trim()?.lowercase() == "aac") "aac" else "opus"
+    }
+
+    private fun normalizeCodec(rawMime: String, ext: String): String {
+        val m = rawMime.lowercase()
+        return when {
+            m.contains("opus") -> "OPUS"
+            m.contains("mp4a") || m.contains("aac") -> "AAC"
+            m.contains("mpeg") || m.contains("mp3") -> "MP3"
+            m.contains("vorbis") -> "VORBIS"
+            m.contains("flac") -> "FLAC"
+            else -> when (ext.lowercase()) {
+                "webm", "opus" -> "OPUS"
+                "m4a", "mp4", "aac" -> "AAC"
+                "mp3" -> "MP3"
+                "ogg" -> "OGG"
+                "flac" -> "FLAC"
+                else -> ext.uppercase().ifEmpty { "AAC" }
+            }
+        }
+    }
+
+    fun resolveAudioStreamsWithMeta(
+        source: String,
+        id: String,
+        prefer: String = "opus",
+        forceRefresh: Boolean = false
+    ): StreamResolveResult {
         ensureInitialized()
         val src = source.lowercase()
-        val cacheKey = "$src:$id"
+        val pref = if (src == "youtube") normalizePrefer(prefer) else "default"
+        val cacheKey = "$src:$id:$pref"
         val now = System.currentTimeMillis()
 
         if (!forceRefresh) {
@@ -376,7 +408,7 @@ object SonoraExtractor {
         }
 
         try {
-            val resolved = extractAudioStreamsNow(src, id)
+            val resolved = extractAudioStreamsNow(src, id, pref)
             val doneAt = System.currentTimeMillis()
             streamCache[cacheKey] = CachedStreams(doneAt, resolved)
             pruneStreamCache(doneAt)
@@ -522,7 +554,7 @@ object SonoraExtractor {
         }
     }
 
-    private fun extractYouTubeViaAuthenticatedVisionOs(videoId: String): List<ResolvedStream> {
+    private fun extractYouTubeViaAuthenticatedVisionOs(videoId: String, prefer: String = "opus"): List<ResolvedStream> {
         val now = System.currentTimeMillis()
         val origin = "https://www.youtube.com"
         val cookieHdr = downloader.getCookieHeaderForUrl("https://www.youtube.com/youtubei/v1/player")
@@ -588,6 +620,16 @@ object SonoraExtractor {
         }
 
         val streamingData = root.optJSONObject("streamingData") ?: return emptyList()
+        val loudnessRaw = root.optJSONObject("playerConfig")
+            ?.optJSONObject("audioConfig")
+            ?.optDouble("loudnessDb", Double.NaN)
+            ?: Double.NaN
+        val loudnessDb = if (!loudnessRaw.isNaN() && loudnessRaw in -30.0..30.0) {
+            Math.round(loudnessRaw * 100.0) / 100.0
+        } else {
+            null
+        }
+        val preferOpus = normalizePrefer(prefer) == "opus"
         val adaptive = streamingData.optJSONArray("adaptiveFormats") ?: JSONArray()
         val candidates = mutableListOf<Pair<Int, ResolvedStream>>()
 
@@ -604,14 +646,27 @@ object SonoraExtractor {
                 baseMime.contains("mpeg") -> "mp3"
                 else -> "m4a"
             }
+            val codec = normalizeCodec(rawMime, ext)
+            val sampleRate = fmt.optString("audioSampleRate", "").toIntOrNull()
+                ?: fmt.optInt("audioSampleRate", 0).takeIf { it > 0 }
+                ?: if (codec == "OPUS") 48000 else 0
             val bitrateBps = fmt.optInt("averageBitrate", fmt.optInt("bitrate", 128000))
             val kbps = (bitrateBps / 1000).coerceAtLeast(32)
             var score = kbps
-            score += when (ext) {
-                "m4a" -> 400
-                "mp3" -> 300
-                "webm" -> 150
-                else -> 0
+            score += if (preferOpus) {
+                when (ext) {
+                    "webm" -> 400
+                    "m4a" -> 220
+                    "mp3" -> 150
+                    else -> 0
+                }
+            } else {
+                when (ext) {
+                    "m4a" -> 400
+                    "mp3" -> 300
+                    "webm" -> 150
+                    else -> 0
+                }
             }
             candidates.add(
                 score to ResolvedStream(
@@ -620,7 +675,10 @@ object SonoraExtractor {
                     expiresAtMs = now + STREAM_TTL_MS,
                     ext = ext,
                     bitrate = kbps,
-                    userAgent = VISIONOS_UA
+                    userAgent = VISIONOS_UA,
+                    codec = codec,
+                    sampleRate = sampleRate,
+                    loudnessDb = loudnessDb
                 )
             )
         }
@@ -644,7 +702,10 @@ object SonoraExtractor {
                     ext = "aac",
                     bitrate = 128,
                     userAgent = VISIONOS_UA,
-                    isHlsManifest = true
+                    isHlsManifest = true,
+                    codec = "AAC",
+                    sampleRate = 44100,
+                    loudnessDb = loudnessDb
                 )
             )
         }
@@ -652,12 +713,12 @@ object SonoraExtractor {
         return ordered
     }
 
-    private fun extractAudioStreamsNow(src: String, id: String): List<ResolvedStream> {
+    private fun extractAudioStreamsNow(src: String, id: String, prefer: String = "opus"): List<ResolvedStream> {
         val now = System.currentTimeMillis()
         var authError: Throwable? = null
         if (src == "youtube" && downloader.hasCookies()) {
             try {
-                val direct = extractYouTubeViaAuthenticatedVisionOs(id)
+                val direct = extractYouTubeViaAuthenticatedVisionOs(id, prefer)
                 if (direct.isNotEmpty()) {
                     return direct
                 }
@@ -683,25 +744,35 @@ object SonoraExtractor {
         } catch (e: Throwable) {
             throw (authError ?: e)
         }
-        val ranked = rankAudioStreams(info.audioStreams).map { stream ->
+        val ranked = rankAudioStreams(info.audioStreams, prefer).map { stream ->
+            val mime = stream.format?.mimeType ?: "audio/mp4"
+            val ext = stream.format?.suffix ?: "m4a"
+            val codec = normalizeCodec(mime, ext)
+            val sr = if (codec == "OPUS") 48000 else 44100
             ResolvedStream(
                 url = stream.content,
-                mimeType = stream.format?.mimeType ?: "audio/mp4",
+                mimeType = mime,
                 expiresAtMs = now + STREAM_TTL_MS,
-                ext = stream.format?.suffix ?: "m4a",
-                bitrate = if (stream.averageBitrate > 0) stream.averageBitrate else 128
+                ext = ext,
+                bitrate = if (stream.averageBitrate > 0) stream.averageBitrate else 128,
+                codec = codec,
+                sampleRate = sr
             )
         }
         val muxedFallback = if (ranked.isEmpty()) {
             info.videoStreams
                 .filter { it.isUrl && !it.content.isNullOrBlank() && it.deliveryMethod == DeliveryMethod.PROGRESSIVE_HTTP }
                 .map { stream ->
+                    val mime = stream.format?.mimeType ?: "video/mp4"
+                    val ext = stream.format?.suffix ?: "mp4"
                     ResolvedStream(
                         url = stream.content,
-                        mimeType = stream.format?.mimeType ?: "video/mp4",
+                        mimeType = mime,
                         expiresAtMs = now + STREAM_TTL_MS,
-                        ext = stream.format?.suffix ?: "mp4",
-                        bitrate = 128
+                        ext = ext,
+                        bitrate = 128,
+                        codec = normalizeCodec(mime, ext),
+                        sampleRate = 44100
                     )
                 }
         } else {
@@ -715,12 +786,22 @@ object SonoraExtractor {
         return all
     }
 
-    fun resolveAudioStreams(source: String, id: String, forceRefresh: Boolean = false): List<ResolvedStream> {
-        return resolveAudioStreamsWithMeta(source, id, forceRefresh).streams
+    fun resolveAudioStreams(
+        source: String,
+        id: String,
+        prefer: String = "opus",
+        forceRefresh: Boolean = false
+    ): List<ResolvedStream> {
+        return resolveAudioStreamsWithMeta(source, id, prefer = prefer, forceRefresh = forceRefresh).streams
     }
 
-    fun resolveAudioStream(source: String, id: String, forceRefresh: Boolean = false): ResolvedStream {
-        return resolveAudioStreams(source, id, forceRefresh).first()
+    fun resolveAudioStream(
+        source: String,
+        id: String,
+        prefer: String = "opus",
+        forceRefresh: Boolean = false
+    ): ResolvedStream {
+        return resolveAudioStreams(source, id, prefer = prefer, forceRefresh = forceRefresh).first()
     }
 
     fun related(source: String, id: String, limit: Int): Pair<Boolean, List<TrackItem>> {
@@ -761,7 +842,8 @@ object SonoraExtractor {
     }
 
     fun invalidateStream(source: String, id: String) {
-        streamCache.remove("${source.lowercase()}:$id")
+        val prefix = "${source.lowercase()}:$id:"
+        streamCache.keys.removeIf { it.startsWith(prefix) || it == "${source.lowercase()}:$id" }
     }
 
     fun clearStreamCache() {
@@ -770,20 +852,30 @@ object SonoraExtractor {
         cachedVisitorDataAtMs = 0L
     }
 
-    private fun rankAudioStreams(streams: List<AudioStream>): List<AudioStream> {
+    private fun rankAudioStreams(streams: List<AudioStream>, prefer: String = "opus"): List<AudioStream> {
         val candidates = streams.filter { it.isUrl && !it.content.isNullOrBlank() }
         if (candidates.isEmpty()) return emptyList()
 
         val progressive = candidates.filter { it.deliveryMethod == DeliveryMethod.PROGRESSIVE_HTTP }
         val pool = progressive.ifEmpty { candidates }
+        val preferOpus = normalizePrefer(prefer) == "opus"
 
         return pool.sortedByDescending { stream ->
             var score = stream.averageBitrate.coerceAtLeast(0)
-            score += when (stream.format) {
-                MediaFormat.M4A -> 400
-                MediaFormat.MP3 -> 300
-                MediaFormat.WEBMA, MediaFormat.WEBMA_OPUS -> 150
-                else -> 0
+            score += if (preferOpus) {
+                when (stream.format) {
+                    MediaFormat.WEBMA_OPUS, MediaFormat.WEBMA -> 400
+                    MediaFormat.M4A -> 220
+                    MediaFormat.MP3 -> 150
+                    else -> 0
+                }
+            } else {
+                when (stream.format) {
+                    MediaFormat.M4A -> 400
+                    MediaFormat.MP3 -> 300
+                    MediaFormat.WEBMA, MediaFormat.WEBMA_OPUS -> 150
+                    else -> 0
+                }
             }
             score
         }
