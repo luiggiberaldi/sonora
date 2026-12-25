@@ -24,6 +24,9 @@ Cada error encontrado va aquí, con su solución. Reglas en [LEY-DOCUMENTACION.m
 | ERR-016 | Modo offline no se detecta en `.exe`/`.apk` y la cola falla al quedarse sin red | 2026-12-22 | Resuelto | CASO-005 |
 | ERR-017 | «Conflicto con un paquete» al actualizar APK desde GitHub Releases (firma distinta) | 2026-12-22 | Resuelto | — |
 | ERR-018 | Importar stickers/archivos no hace nada en Android y bandeja de emojis corta la barra de escribir | 2026-12-22 | Resuelto | CASO-006 |
+| ERR-019 | Al terminar una canción se queda cargando/esperando sin arrancar la siguiente | 2026-12-25 | Resuelto | CASO-008 |
+| ERR-020 | La música se pausa sola con el tiempo como si entrara en reposo (Android/PC/Web) | 2026-12-25 | Resuelto | CASO-008 |
+| ERR-021 | Android rechaza actualización APK con «el paquete no es válido» (`versionCode` menor o paquete incompleto) | 2026-12-25 | Resuelto | CASO-008 |
 
 ---
 
@@ -226,3 +229,40 @@ Cada error encontrado va aquí, con su solución. Reglas en [LEY-DOCUMENTACION.m
 - **Solución:** se implementó `onShowFileChooser` con selección múltiple y ruta inicial a `WhatsApp Stickers` (con caída limpia en Android 11+), se movió la bandeja debajo de la barra de escribir (saliendo desde abajo en móvil y popover flotante en PC), y se adaptó el texto para ocultar `Ctrl+V` en móvil.
 - **Cómo comprobarlo:** compilar APK, abrir Sonora Chat en Android, tocar *Importar* (debe abrir el selector nativo con selección múltiple) y abrir *Emojis* (la barra de escribir debe permanecer entera y visible).
 - **Relacionados:** [CASO-006](casos/CASO-006-sonora-chat-whatsapp-y-burbuja.md).
+
+
+## ERR-019 — Al terminar una canción se queda cargando/esperando sin arrancar la siguiente
+
+- **Fecha:** 2026-12-25
+- **Estado:** Resuelto
+- **Dónde:** `js/audio.js` (`prepareStandbyDeck`, `performDeckSwapTransition`, `playDeck`, `loadIndex`, `extendQueue`, `bindDeckEvents`), `server/app.py` (`_proxy_direct_chunked`)
+- **Síntoma:** al finalizar una canción, el reproductor se quedaba en espera (`is-buffering`) o en silencio sin iniciar la siguiente pista.
+- **Causa:** el deck de reserva (`standbyDeck`) abría el stream desde el inicio de la canción actual y quedaba caducado/cortado al llegar el cambio; `playDeck` silenciaba errores de `play()`; no había vigilante de atasco (`waiting`/`stalled`); `_proxy_direct_chunked` en PC cortaba bloques intermedios sin renovar la URL; y Radio Infinita se detenía al alcanzar 200 elementos en la cola.
+- **Solución:** precarga diferida del stream en `standbyDeck` solo en los últimos ~25 s con control de frescura (`<= 2 min`) y recarga limpia si falla `play()`; vigilante anti-atasco de 12 s (`waiting`/`stalled`) con reintento en el mismo punto y salto automático; renovación automática de URL en bloques intermedios en PC; y recorte de cola + extensión anticipada con límite de 8 s en Radio Infinita.
+- **Cómo comprobarlo:** reproducir una canción larga, pausarla 3 min, reanudar hasta el final y comprobar que la siguiente pista arranca sola sin quedar cargando.
+- **Relacionados:** [CASO-008](casos/CASO-008-reproduccion-continua-anti-reposo-y-apk.md).
+
+
+## ERR-020 — La música se pausa sola con el tiempo como si entrara en reposo (Android/PC/Web)
+
+- **Fecha:** 2026-12-25
+- **Estado:** Resuelto
+- **Dónde:** `android/app/src/main/java/app/sonora/android/SonoraService.kt`, `android/app/src/main/AndroidManifest.xml`, `js/audio.js` (`ensureAudioGraph`, `initAudio`), `desktop.py`
+- **Síntoma:** tras varios minutos con la pantalla apagada en Android o con la ventana minimizada en PC/Web, la música se pausaba sola como si la app hubiera entrado en reposo.
+- **Causa:** Android declaraba `WAKE_LOCK` pero nunca lo adquiría ni usaba `WifiLock`; `AudioContext` no se despertaba automáticamente al suspenderse (`statechange`/`visibilitychange`); y Windows WebView2 aplicaba ahorro agresivo a ventanas minimizadas sin evitar suspensión del sistema durante la escucha.
+- **Solución:** `SonoraService` adquiere `PARTIAL_WAKE_LOCK` y `WifiLock` durante la reproducción con margen de gracia de 8 s en cambios de pista; `js/audio.js` reanuda `AudioContext` automáticamente ante `statechange` y `visibilitychange`; y `desktop.py` desactiva la congelación de WebView2 en segundo plano y mantiene el equipo despierto (`SetThreadExecutionState`) solo mientras suena música.
+- **Cómo comprobarlo:** reproducir una cola de 10 pistas con pantalla apagada 20–30 min en Android y con ventana minimizada en Windows; la música debe continuar sin pausas.
+- **Relacionados:** [CASO-008](casos/CASO-008-reproduccion-continua-anti-reposo-y-apk.md).
+
+
+## ERR-021 — Android rechaza actualización APK con «el paquete no es válido»
+
+- **Fecha:** 2026-12-25
+- **Estado:** Resuelto
+- **Dónde:** `android/app/src/main/java/app/sonora/android/MainActivity.kt` (`downloadAndInstallApk`), `tools/bump_version.py`, `.github/workflows/release.yml`, `android/app/build.gradle.kts`
+- **Síntoma:** al pulsar Actualizar desde Sonora `v1.0.35` en Android, el instalador del sistema mostraba *«No se instaló la app porque parece que el paquete no es válido»*.
+- **Causa:** las etiquetas `v1.0.35`–`v1.0.39` en GitHub apuntaban al código de `v1.0.34` (`versionCode = 35`), por lo que el APK publicado tenía un `versionCode` menor al instalado (`36`) y Android rechazaba la degradación. Además, `downloadAndInstallApk` no validaba integridad ZIP ni `versionCode` antes de abrir el instalador.
+- **Solución:** `bump_version.py` ahora calcula `versionCode` estrictamente creciente basado en semver (`10100` para `v1.1.0`), `.github/workflows/release.yml` bloquea compilaciones si la etiqueta no coincide con `package.json`, y `MainActivity.kt` verifica descarga completa, cabecera ZIP, nombre de paquete y `versionCode >= instalado` antes de lanzar el instalador.
+- **Cómo comprobarlo:** compilar y publicar `v1.1.0` (`versionCode = 10100`) e instalar sobre `v1.0.35` en Android; debe actualizar limpiamente sin error de paquete inválido.
+- **Relacionados:** [CASO-008](casos/CASO-008-reproduccion-continua-anti-reposo-y-apk.md).
+

@@ -96,12 +96,15 @@ def main() -> int:
             srv_path.write_text(new_srv, encoding="utf-8")
             print(f"[ok] server/app.py -> {version}")
 
-    # 4. android/app/build.gradle.kts (actualiza versionName e incrementa versionCode)
+    # 4. android/app/build.gradle.kts (actualiza versionName y garantiza versionCode estrictamente creciente)
     gradle_path = ROOT / "android" / "app" / "build.gradle.kts"
     if gradle_path.exists():
         gradle = gradle_path.read_text(encoding="utf-8")
         code_match = re.search(r"versionCode\s*=\s*(\d+)", gradle)
-        next_code = int(code_match.group(1)) + 1 if code_match else 1
+        old_code = int(code_match.group(1)) if code_match else 0
+        major, minor, patch = (int(part) for part in version.split("."))
+        semver_code = major * 10000 + minor * 100 + patch
+        next_code = max(old_code + 1, semver_code)
         gradle = re.sub(r"versionCode\s*=\s*\d+", f"versionCode = {next_code}", gradle, count=1)
         gradle = re.sub(r'versionName\s*=\s*"[^"]+"', f'versionName = "{version}"', gradle, count=1)
         gradle_path.write_text(gradle, encoding="utf-8")

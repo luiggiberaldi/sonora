@@ -13,8 +13,12 @@ import android.content.pm.ServiceInfo
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.media.AudioManager
+import android.net.wifi.WifiManager
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
+import android.os.PowerManager
 import android.support.v4.media.MediaMetadataCompat
 import android.support.v4.media.session.MediaSessionCompat
 import android.support.v4.media.session.PlaybackStateCompat
@@ -29,7 +33,16 @@ class SonoraService : Service() {
     private var server: LocalSonoraServer? = null
     private lateinit var mediaSession: MediaSessionCompat
     private val artExecutor = Executors.newSingleThreadExecutor()
+    private val mainHandler = Handler(Looper.getMainLooper())
     private var noisyReceiverRegistered = false
+    private var wakeLock: PowerManager.WakeLock? = null
+    private var wifiLock: WifiManager.WifiLock? = null
+    private val releaseLocksRunnable = Runnable {
+        if (!currentPlaying) {
+            releasePlaybackLocks()
+            refreshNotification()
+        }
+    }
 
     private val becomingNoisyReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -76,6 +89,8 @@ class SonoraService : Service() {
     override fun onDestroy() {
         isRunning = false
         instance = null
+        mainHandler.removeCallbacks(releaseLocksRunnable)
+        releasePlaybackLocks()
         unregisterNoisyReceiver()
         try {
             mediaSession.isActive = false
@@ -92,6 +107,61 @@ class SonoraService : Service() {
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
+
+    private fun acquirePlaybackLocks() {
+        mainHandler.removeCallbacks(releaseLocksRunnable)
+        try {
+            val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
+            if (pm != null) {
+                val wl = wakeLock ?: pm.newWakeLock(
+                    PowerManager.PARTIAL_WAKE_LOCK,
+                    "Sonora::PlaybackWakeLock"
+                ).apply {
+                    setReferenceCounted(false)
+                    wakeLock = this
+                }
+                wl.acquire(WAKE_LOCK_TIMEOUT_MS)
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "WakeLock acquire failed", e)
+        }
+        try {
+            val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+            if (wm != null) {
+                val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+                } else {
+                    @Suppress("DEPRECATION")
+                    WifiManager.WIFI_MODE_FULL_HIGH_PERF
+                }
+                val wfl = wifiLock ?: wm.createWifiLock(mode, "Sonora::PlaybackWifiLock").apply {
+                    setReferenceCounted(false)
+                    wifiLock = this
+                }
+                if (!wfl.isHeld) {
+                    wfl.acquire()
+                }
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "WifiLock acquire failed", e)
+        }
+    }
+
+    private fun scheduleReleasePlaybackLocks() {
+        mainHandler.removeCallbacks(releaseLocksRunnable)
+        mainHandler.postDelayed(releaseLocksRunnable, LOCK_RELEASE_GRACE_MS)
+    }
+
+    private fun releasePlaybackLocks() {
+        try {
+            wakeLock?.let { if (it.isHeld) it.release() }
+        } catch (_: Exception) {
+        }
+        try {
+            wifiLock?.let { if (it.isHeld) it.release() }
+        } catch (_: Exception) {
+        }
+    }
 
     private fun initMediaSession() {
         mediaSession = MediaSessionCompat(this, "SonoraMediaSession").apply {
@@ -120,6 +190,12 @@ class SonoraService : Service() {
         currentPlaying = playing
         currentDurationMs = durationMs.coerceAtLeast(0L)
         currentPositionMs = positionMs.coerceAtLeast(0L)
+
+        if (playing) {
+            acquirePlaybackLocks()
+        } else {
+            scheduleReleasePlaybackLocks()
+        }
 
         if (artworkUrl.isNotBlank() && artworkUrl != currentArtworkUrl) {
             currentArtworkUrl = artworkUrl
@@ -281,7 +357,7 @@ class SonoraService : Service() {
             .setContentText(currentArtist)
             .setSmallIcon(R.mipmap.ic_launcher)
             .setContentIntent(pendingIntent)
-            .setOngoing(currentPlaying)
+            .setOngoing(currentPlaying || wakeLock?.isHeld == true)
             .setSilent(true)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .addAction(android.R.drawable.ic_media_previous, "Anterior", servicePendingIntent(ACTION_PREV, 1))
@@ -301,6 +377,8 @@ class SonoraService : Service() {
         private const val TAG = "SonoraService"
         private const val CHANNEL_ID = "sonora_playback"
         private const val NOTIF_ID = 1001
+        private const val WAKE_LOCK_TIMEOUT_MS = 4L * 60L * 60L * 1000L
+        private const val LOCK_RELEASE_GRACE_MS = 8_000L
 
         private const val ACTION_PREV = "app.sonora.android.PREV"
         private const val ACTION_TOGGLE = "app.sonora.android.TOGGLE"

@@ -66,7 +66,7 @@ CACHE_DIR = DATA_DIR / "cache"
 AUDIO_CACHE_DIR = CACHE_DIR / "audio"
 YTDLP_CACHE_DIR = CACHE_DIR / "ytdlp"
 
-APP_VERSION = "1.0.34"
+APP_VERSION = "1.1.0"
 SOURCES = ("youtube",)
 YT_ID_RE = re.compile(r"^[A-Za-z0-9_-]{6,20}$")
 ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
@@ -2044,24 +2044,65 @@ async def _proxy_direct_chunked(
             with contextlib.suppress(Exception):
                 await first_resp.aclose()
 
+        active_url = entry.url
+        active_headers = dict(base_headers)
+
         while pos < total_size:
             end = min(pos + YT_RANGE_CHUNK - 1, total_size - 1)
-            next_headers = {**base_headers, "Range": f"bytes={pos}-{end}"}
-            next_resp = None
-            try:
-                next_req = client.build_request("GET", entry.url, headers=next_headers)
-                next_resp = await client.send(next_req, stream=True)
-                if next_resp.status_code >= 400:
-                    break
-                async for data in next_resp.aiter_raw():
-                    yield data
-            except httpx.HTTPError:
-                break
-            finally:
-                if next_resp is not None:
-                    with contextlib.suppress(Exception):
+            delivered = False
+            for attempt in range(2):
+                next_headers = {**active_headers, "Range": f"bytes={pos}-{end}"}
+                next_resp = None
+                try:
+                    next_req = client.build_request("GET", active_url, headers=next_headers)
+                    next_resp = await client.send(next_req, stream=True)
+                    if next_resp.status_code in (401, 403, 404, 410) and attempt == 0:
+                        err_code = next_resp.status_code
                         await next_resp.aclose()
-            pos = end + 1
+                        next_resp = None
+                        log.warning(
+                            "Upstream %s en bloque intermedio para %s:%s (pos=%d); renovando URL",
+                            err_code,
+                            source,
+                            ident,
+                            pos,
+                        )
+                        with contextlib.suppress(Exception):
+                            invalidate_resolve(source, ident, prefer)
+                            fresh = await _get_resolved(source, ident, prefer=prefer, force_refresh=True)
+                            if fresh.kind == "direct" and fresh.url:
+                                active_url = fresh.url
+                                active_headers = {
+                                    k: v
+                                    for k, v in (fresh.headers or {}).items()
+                                    if isinstance(v, str) and v
+                                }
+                                active_headers.setdefault("User-Agent", DEFAULT_UA)
+                                active_headers["Accept-Encoding"] = "identity"
+                                continue
+                        break
+                    if next_resp.status_code >= 400:
+                        break
+                    got_any = False
+                    async for data in next_resp.aiter_raw():
+                        if not data:
+                            continue
+                        got_any = True
+                        pos += len(data)
+                        yield data
+                    if got_any:
+                        delivered = True
+                        break
+                except httpx.HTTPError:
+                    if attempt == 0:
+                        continue
+                    break
+                finally:
+                    if next_resp is not None:
+                        with contextlib.suppress(Exception):
+                            await next_resp.aclose()
+            if not delivered:
+                break
 
     return StreamingResponse(chunked_body(), status_code=status_code, media_type=media_type, headers=out_headers)
 

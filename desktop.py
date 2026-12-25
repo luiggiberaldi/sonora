@@ -160,6 +160,40 @@ def _has_auth_youtube_cookies(names: set[str]) -> bool:
     return has_auth and has_login
 
 
+_ES_CONTINUOUS = 0x80000000
+_ES_SYSTEM_REQUIRED = 0x00000001
+
+
+def _set_windows_system_awake(active: bool) -> bool:
+    """Evita que Windows suspenda el equipo mientras suena música (permite apagar pantalla)."""
+    if sys.platform != "win32":
+        return False
+    try:
+        import ctypes
+
+        flags = _ES_CONTINUOUS | (_ES_SYSTEM_REQUIRED if active else 0)
+        return bool(ctypes.windll.kernel32.SetThreadExecutionState(flags))
+    except Exception as exc:
+        logging.debug("No se pudo actualizar SetThreadExecutionState: %s", exc)
+        return False
+
+
+def _configure_webview2_anti_throttle() -> None:
+    """Desactiva el ahorro agresivo de Edge WebView2 cuando la ventana se minimiza u oculta."""
+    env_key = "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"
+    required_flags = (
+        "--disable-background-timer-throttling",
+        "--disable-renderer-backgrounding",
+        "--disable-backgrounding-occluded-windows",
+    )
+    current = os.environ.get(env_key, "").strip()
+    parts = current.split() if current else []
+    for flag in required_flags:
+        if flag not in parts:
+            parts.append(flag)
+    os.environ[env_key] = " ".join(parts)
+
+
 class _DesktopBridge:
     """Puente nativo entre la interfaz web y WebView2 en Windows (.exe)."""
 
@@ -168,6 +202,11 @@ class _DesktopBridge:
         self._login_lock = threading.Lock()
         self._login_win = None
         self._prev_size: tuple[int, int] | None = None
+
+    def set_playback_active(self, active: bool) -> dict:
+        flag = bool(active)
+        ok = _set_windows_system_awake(flag)
+        return {"ok": ok, "active": flag}
 
     def set_always_on_top(self, enabled: bool, compact: bool = False) -> dict:
         win = self._main_win_ref[0] if self._main_win_ref else None
@@ -313,6 +352,7 @@ def main() -> None:
 
     opened_native = False
     try:
+        _configure_webview2_anti_throttle()
         import webview
 
         main_win_ref: list = []
@@ -345,6 +385,7 @@ def main() -> None:
                 except KeyboardInterrupt:
                     pass
     finally:
+        _set_windows_system_awake(False)
         if server is not None:
             server.should_exit = True
         if server_thread is not None:

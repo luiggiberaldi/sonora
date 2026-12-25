@@ -177,10 +177,20 @@ let loadToken = 0;
 let mixToken = 0;
 let audioInfoAbort = null;
 
+const STANDBY_LEAD_SEC = 25;
+const STANDBY_MAX_AGE_MS = 120_000;
+const STALL_WATCHDOG_MS = 12_000;
+const QUEUE_MAX_LENGTH = 200;
+const QUEUE_TRIM_KEEP_HISTORY = 40;
+const EXTEND_AHEAD_THRESHOLD = 2;
+const EXTEND_TIMEOUT_MS = 8_000;
+
 let plannedNextIndex = -1;
-let standbyMeta = { index: -1, uid: "", ready: false, loading: false };
+let standbyMeta = { index: -1, uid: "", ready: false, loading: false, loadedAt: 0 };
 let crossfadeState = { active: false, timer: null, fadingDeck: null };
 let currentLoudnessDb = null;
+let stallWatchdog = { timer: null, trackUid: "", lastTime: -1, retries: 0 };
+let lastDesktopPlaybackActive = null;
 
 let listenSession = {
   uid: "",
@@ -232,10 +242,73 @@ function clearDeck(deck) {
 }
 
 function resetStandby() {
-  standbyMeta = { index: -1, uid: "", ready: false, loading: false };
+  standbyMeta = { index: -1, uid: "", ready: false, loading: false, loadedAt: 0 };
   if (crossfadeState.fadingDeck !== standbyDeck) {
     clearDeck(standbyDeck);
   }
+}
+
+function resumeAudioContextIfNeeded() {
+  if (!audioContext) return;
+  if (audioContext.state === "suspended" || audioContext.state === "interrupted") {
+    audioContext.resume().catch(() => {});
+  }
+}
+
+function clearStallWatchdog({ resetRetries = false } = {}) {
+  if (stallWatchdog.timer) {
+    clearTimeout(stallWatchdog.timer);
+    stallWatchdog.timer = null;
+  }
+  if (resetRetries) {
+    stallWatchdog.retries = 0;
+    stallWatchdog.trackUid = "";
+    stallWatchdog.lastTime = -1;
+  }
+}
+
+function armStallWatchdog(reason = "buffering") {
+  clearStallWatchdog({ resetRetries: false });
+  const track = currentTrack();
+  const p = state.player;
+  if (!track || (!p.playing && !p.buffering) || activeDeck.ended) return;
+
+  const expectedUid = track.uid;
+  const startTime = Number.isFinite(activeDeck.currentTime) ? activeDeck.currentTime : 0;
+  if (stallWatchdog.trackUid !== expectedUid) {
+    stallWatchdog.trackUid = expectedUid;
+    stallWatchdog.retries = 0;
+  }
+  stallWatchdog.lastTime = startTime;
+
+  stallWatchdog.timer = setTimeout(() => {
+    stallWatchdog.timer = null;
+    const cur = currentTrack();
+    if (!cur || cur.uid !== expectedUid) return;
+    if ((!state.player.playing && !state.player.buffering) || activeDeck.ended) return;
+
+    const nowPos = Number.isFinite(activeDeck.currentTime) ? activeDeck.currentTime : 0;
+    if (!activeDeck.paused && nowPos - startTime >= 0.25) {
+      stallWatchdog.retries = 0;
+      return;
+    }
+
+    resumeAudioContextIfNeeded();
+    if (stallWatchdog.retries < 1) {
+      stallWatchdog.retries += 1;
+      console.warn(`[audio] Recuperando pista atascada (${reason}) en ${nowPos.toFixed(1)}s:`, cur.title);
+      loadIndex(state.player.index, {
+        autoplay: true,
+        fromRecovery: true,
+        resumeAt: nowPos > 1 ? nowPos : 0,
+      });
+      return;
+    }
+
+    console.warn(`[audio] Pista atascada tras reintento (${reason}); saltando:`, cur.title);
+    clearStallWatchdog({ resetRetries: true });
+    scheduleTrackError();
+  }, STALL_WATCHDOG_MS);
 }
 
 function cancelCrossfade() {
@@ -602,6 +675,20 @@ function ensureAudioGraph() {
     rebuildDspRouting({ force: true });
     applyEQ();
     applyMasterVolume({ immediate: true });
+
+    if (typeof audioContext.addEventListener === "function") {
+      audioContext.addEventListener("statechange", () => {
+        if (!audioContext) return;
+        if (
+          (audioContext.state === "suspended" || audioContext.state === "interrupted") &&
+          state.player.playing &&
+          !activeDeck.paused &&
+          !activeDeck.ended
+        ) {
+          audioContext.resume().catch(() => {});
+        }
+      });
+    }
   } catch (error) {
     console.warn("[audio] Motor DSP Web Audio no disponible:", error);
     audioContext = null;
@@ -789,8 +876,22 @@ function playerStateDetail() {
   };
 }
 
+function syncDesktopPlaybackState() {
+  const api = typeof window !== "undefined" ? window.pywebview?.api : null;
+  if (!api || typeof api.set_playback_active !== "function") return;
+  const active = Boolean(state.player.playing || state.player.buffering);
+  if (active === lastDesktopPlaybackActive) return;
+  lastDesktopPlaybackActive = active;
+  try {
+    api.set_playback_active(active);
+  } catch {
+    /* puente opcional en Windows .exe */
+  }
+}
+
 function emitPlayerState() {
   syncNativeAndroidMedia();
+  syncDesktopPlaybackState();
   if ("mediaSession" in navigator) {
     try {
       navigator.mediaSession.playbackState = state.player.playing ? "playing" : "paused";
@@ -811,6 +912,18 @@ function emitProgress() {
 
 /* ---------------------------------- Precarga (Deck standby) --------------------- */
 
+function isStandbyReadyFor(track) {
+  if (!track?.uid) return false;
+  if (standbyMeta.uid !== track.uid) return false;
+  const offline = isOfflineSaved(track.uid);
+  const minReadyState = offline ? 2 : 3;
+  if (standbyDeck.readyState < minReadyState) return false;
+  if (!offline && (!standbyMeta.loadedAt || Date.now() - standbyMeta.loadedAt > STANDBY_MAX_AGE_MS)) {
+    return false;
+  }
+  return true;
+}
+
 function prepareStandbyDeck(index) {
   const p = state.player;
   if (index < 0 || index >= p.queue.length) {
@@ -819,14 +932,16 @@ function prepareStandbyDeck(index) {
   }
   const track = p.queue[index];
   if (!track?.streamUrl) return;
-  if (standbyMeta.uid === track.uid && (standbyMeta.ready || standbyMeta.loading)) {
+  const offline = isOfflineSaved(track.uid);
+  const isFresh = offline || (standbyMeta.loadedAt > 0 && Date.now() - standbyMeta.loadedAt <= STANDBY_MAX_AGE_MS);
+  if (standbyMeta.uid === track.uid && (standbyMeta.loading || (standbyMeta.ready && isFresh))) {
     standbyMeta.index = index;
     return;
   }
   // No interrumpir el deck saliente si todavia esta en medio de un crossfade.
   if (crossfadeState.active && crossfadeState.fadingDeck === standbyDeck) return;
 
-  standbyMeta = { index, uid: track.uid, ready: false, loading: true };
+  standbyMeta = { index, uid: track.uid, ready: false, loading: true, loadedAt: 0 };
   const targetUid = track.uid;
 
   const loadIntoStandby = (src, isBlob = false) => {
@@ -841,12 +956,13 @@ function prepareStandbyDeck(index) {
     revokeDeckObjectUrl(standbyDeck);
     if (isBlob) deckObjectUrls.set(standbyDeck, src);
     setDeckGainImmediate(standbyDeck, 0);
+    standbyMeta.loadedAt = Date.now();
     standbyDeck.preload = "auto";
     standbyDeck.src = src;
     standbyDeck.load();
   };
 
-  if (isOfflineSaved(track.uid)) {
+  if (offline) {
     getOfflineObjectUrl(track.uid).then((blobUrl) => {
       if (blobUrl) loadIntoStandby(blobUrl, true);
       else if (!isAppOffline()) loadIntoStandby(streamUrlFor(track), false);
@@ -885,7 +1001,7 @@ function prefetchQueueAhead(startIndex, count = 4) {
   if (!p.queue.length || startIndex < 0 || isAppOffline()) return;
 
   const upcoming = [];
-  for (let offset = 1; offset <= count; offset += 1) {
+  for (let offset = 0; offset <= count; offset += 1) {
     const idx = startIndex + offset;
     if (idx >= p.queue.length) break;
     const tr = p.queue[idx];
@@ -913,27 +1029,54 @@ function prefetchNext() {
     resetStandby();
     return;
   }
-  prepareStandbyDeck(nextIndex);
+  const nextTrack = state.player.queue[nextIndex];
+  const curDur =
+    Number.isFinite(activeDeck.duration) && activeDeck.duration > 0
+      ? activeDeck.duration
+      : Number(currentTrack()?.duration) || 0;
+  const remaining = curDur > 0 ? curDur - (Number(activeDeck.currentTime) || 0) : 0;
+
+  // Para pistas descargadas o canciones muy cortas (<30 s), precargamos el deck de inmediato;
+  // para streams online largos, solo pre-resolvemos el enlace ahora y abrimos el stream en
+  // standbyDeck cuando falten <= STANDBY_LEAD_SEC para evitar conexiones caducadas/colgadas.
+  if (nextTrack && (isOfflineSaved(nextTrack.uid) || (curDur > 0 && remaining <= STANDBY_LEAD_SEC + 5))) {
+    prepareStandbyDeck(nextIndex);
+  } else {
+    if (standbyMeta.uid && standbyMeta.uid !== nextTrack?.uid) {
+      resetStandby();
+    }
+  }
   prefetchQueueAhead(nextIndex, 4);
 }
 
 /* ---------------------------------- Crossfade / Gapless ------------------------- */
 
-function playDeck(deck) {
+function playDeck(deck, { onRejected = null } = {}) {
   ensureAudioGraph();
-  if (audioContext && audioContext.state === "suspended") {
-    audioContext.resume().catch(() => {});
-  }
+  resumeAudioContextIfNeeded();
   try {
     const promise = deck.play();
     if (promise && typeof promise.catch === "function") {
       promise.catch((error) => {
-        if (["AbortError", "NotAllowedError", "NotSupportedError"].includes(error?.name)) return;
+        if (error?.name === "AbortError") return;
         console.warn("[audio] play() rechazado:", error);
+        if (typeof onRejected === "function") {
+          onRejected(error);
+          return;
+        }
+        if (deck === activeDeck && deck.paused) {
+          clearStallWatchdog({ resetRetries: false });
+          state.player.playing = false;
+          state.player.buffering = false;
+          emitPlayerState();
+        }
       });
     }
   } catch (error) {
     console.warn("[audio] No se pudo iniciar la reproducción:", error);
+    if (typeof onRejected === "function") {
+      onRejected(error);
+    }
   }
 }
 
@@ -941,7 +1084,7 @@ function performDeckSwapTransition(nextIndex, fadeSec) {
   const p = state.player;
   if (nextIndex < 0 || nextIndex >= p.queue.length) return false;
   const nextTrack = p.queue[nextIndex];
-  if (!nextTrack || standbyMeta.uid !== nextTrack.uid || standbyDeck.readyState < 2) {
+  if (!isStandbyReadyFor(nextTrack)) {
     return false;
   }
 
@@ -954,15 +1097,16 @@ function performDeckSwapTransition(nextIndex, fadeSec) {
 
   activeDeck = incoming;
   standbyDeck = outgoing;
-  standbyMeta = { index: -1, uid: "", ready: false, loading: false };
+  standbyMeta = { index: -1, uid: "", ready: false, loading: false, loadedAt: 0 };
 
   p.index = nextIndex;
   p.currentTime = 0;
   p.duration = Number.isFinite(incoming.duration) && incoming.duration > 0 ? incoming.duration : Number(nextTrack.duration) || 0;
-  p.buffering = false;
+  p.buffering = incoming.readyState < 3;
   p.playing = true;
   errorStreak = 0;
-  loadToken += 1;
+  const swapToken = ++loadToken;
+  clearStallWatchdog({ resetRetries: true });
 
   emit("trackchange", { track: nextTrack, index: nextIndex });
   addHistory(nextTrack);
@@ -978,6 +1122,12 @@ function performDeckSwapTransition(nextIndex, fadeSec) {
   } catch {
     /* noop */
   }
+
+  const handleSwapPlayRejected = () => {
+    if (swapToken !== loadToken || currentTrack()?.uid !== nextTrack.uid) return;
+    console.warn("[audio] Standby play() falló; recargando pista limpia:", nextTrack.title);
+    loadIndex(nextIndex, { autoplay: true, fromRecovery: true });
+  };
 
   if (fadeSec > 0 && audioContext && deckGainNodes.has(outgoing) && deckGainNodes.has(incoming)) {
     crossfadeState.active = true;
@@ -1010,7 +1160,8 @@ function performDeckSwapTransition(nextIndex, fadeSec) {
       inGain.linearRampToValueAtTime(1, now + fadeSec);
     }
 
-    playDeck(incoming);
+    playDeck(incoming, { onRejected: handleSwapPlayRejected });
+    armStallWatchdog("crossfade");
 
     crossfadeState.timer = setTimeout(() => {
       crossfadeState.timer = null;
@@ -1026,7 +1177,8 @@ function performDeckSwapTransition(nextIndex, fadeSec) {
     clearDeck(outgoing);
     setDeckGainImmediate(outgoing, 0);
     setDeckGainImmediate(incoming, 1);
-    playDeck(incoming);
+    playDeck(incoming, { onRejected: handleSwapPlayRejected });
+    armStallWatchdog("gapless");
     prefetchNext();
   }
 
@@ -1041,45 +1193,51 @@ function playAudio() {
   playDeck(activeDeck);
 }
 
-export function loadIndex(index, { autoplay = true, fromError = false, fromSync = false } = {}) {
+export function loadIndex(
+  index,
+  { autoplay = true, fromError = false, fromSync = false, fromRecovery = false, resumeAt = 0 } = {}
+) {
   const p = state.player;
   const len = p.queue.length;
   if (!len) return;
-  if (!fromSync && !fromError && interceptSync("load-index", { index })) return;
+  if (!fromSync && !fromError && !fromRecovery && interceptSync("load-index", { index })) return;
   clearPendingError();
+  clearStallWatchdog({ resetRetries: !fromRecovery });
   cancelCrossfade();
-  if (!fromError) errorStreak = 0;
+  if (!fromError && !fromRecovery) errorStreak = 0;
   const i = ((Math.trunc(index) % len) + len) % len;
   const track = p.queue[i];
-  if (listenSession.track && listenSession.uid !== track?.uid) {
+  if (!fromRecovery && listenSession.track && listenSession.uid !== track?.uid) {
     flushListenSession({ completed: false, fromError });
   }
-  resetListenSession(track);
+  if (!fromRecovery) {
+    resetListenSession(track);
+  }
   p.index = i;
-  p.currentTime = 0;
+  p.currentTime = resumeAt > 0 ? resumeAt : 0;
   p.duration = Number(track.duration) || 0;
   p.buffering = autoplay;
   if (autoplay) ensureAudioGraph();
   const token = ++loadToken;
   setAudioInfo(null);
   emit("trackchange", { track, index: i });
-  if (!fromError) addHistory(track);
+  if (!fromError && !fromRecovery) addHistory(track);
   updateMediaSession(track);
   updatePositionState();
   emitProgress();
   emitPlayerState();
 
   const offline = isOfflineSaved(track.uid);
-  const fromStandby = Boolean(autoplay && standbyMeta.uid === track.uid && standbyDeck.readyState >= 2);
+  const fromStandby = Boolean(autoplay && !fromRecovery && resumeAt <= 0 && isStandbyReadyFor(track));
   perfStartRun(track, { offline, fromStandby });
   loadTrackAudioInfo(track, { offline });
 
-  // Si standbyDeck ya tiene esta pista lista y precargada, la promovemos al instante.
+  // Si standbyDeck ya tiene esta pista lista y fresca, la promovemos al instante.
   if (fromStandby) {
     const outgoing = activeDeck;
     activeDeck = standbyDeck;
     standbyDeck = outgoing;
-    standbyMeta = { index: -1, uid: "", ready: false, loading: false };
+    standbyMeta = { index: -1, uid: "", ready: false, loading: false, loadedAt: 0 };
     clearDeck(outgoing);
     setDeckGainImmediate(outgoing, 0);
     setDeckGainImmediate(activeDeck, 1);
@@ -1089,7 +1247,13 @@ export function loadIndex(index, { autoplay = true, fromError = false, fromSync 
       /* noop */
     }
     p.buffering = activeDeck.readyState < 3;
-    playAudio();
+    playDeck(activeDeck, {
+      onRejected: () => {
+        if (token !== loadToken || currentTrack()?.uid !== track.uid) return;
+        loadIndex(i, { autoplay: true, fromRecovery: true });
+      },
+    });
+    armStallWatchdog("standby-load");
     prefetchNext();
     return;
   }
@@ -1111,7 +1275,23 @@ export function loadIndex(index, { autoplay = true, fromError = false, fromSync 
     if (isBlob) deckObjectUrls.set(activeDeck, src);
     activeDeck.src = src;
     activeDeck.load();
-    if (autoplay) playAudio();
+    if (resumeAt > 0) {
+      const targetDeck = activeDeck;
+      const applyResume = () => {
+        if (token !== loadToken || activeDeck !== targetDeck) return;
+        try {
+          const maxPos = Number.isFinite(targetDeck.duration) && targetDeck.duration > 2 ? targetDeck.duration - 1 : resumeAt;
+          targetDeck.currentTime = clamp(resumeAt, 0, maxPos);
+        } catch {
+          /* noop */
+        }
+      };
+      targetDeck.addEventListener("loadedmetadata", applyResume, { once: true });
+    }
+    if (autoplay) {
+      playAudio();
+      armStallWatchdog(fromRecovery ? "recovery" : "load");
+    }
     prefetchNext();
     notifySyncHost("track-load");
   };
@@ -1601,6 +1781,7 @@ export function cycleRepeat() {
 /* ---------------------------------- Radio infinita ----------------------------- */
 
 function finishQueue({ error = false } = {}) {
+  clearStallWatchdog({ resetRetries: true });
   const p = state.player;
   p.playing = false;
   p.buffering = false;
@@ -1608,30 +1789,84 @@ function finishQueue({ error = false } = {}) {
   emit("queueend", { error });
 }
 
-async function extendQueue() {
+function buildLocalFallbackExtension(existingUids, limit = 15) {
+  const picked = [];
+  const seen = new Set(existingUids);
+  const push = (tr) => {
+    if (!tr?.uid || seen.has(tr.uid)) return;
+    if (isAppOffline() && !isOfflineSaved(tr.uid)) return;
+    seen.add(tr.uid);
+    picked.push({ ...tr });
+  };
+  for (const tr of offlineTracks()) {
+    push(tr);
+    if (picked.length >= limit) return picked;
+  }
+  for (const entry of state.history || []) {
+    if (entry?.track) push(entry.track);
+    if (picked.length >= limit) return picked;
+  }
+  return picked;
+}
+
+async function extendQueue({ silent = false } = {}) {
   const p = state.player;
   if (p.extending) return false;
   p.extending = true;
   emit("queueextend", { active: true });
   try {
+    // Si la cola llegó al máximo en una sesión larga, recortamos pistas antiguas ya escuchadas
+    // en lugar de apagar la Radio Infinita.
+    if (p.queue.length >= QUEUE_MAX_LENGTH && p.index > QUEUE_TRIM_KEEP_HISTORY) {
+      const trimCount = Math.min(40, p.index - QUEUE_TRIM_KEEP_HISTORY);
+      if (trimCount > 0) {
+        p.queue.splice(0, trimCount);
+        p.index = Math.max(0, p.index - trimCount);
+        if (plannedNextIndex >= 0) {
+          plannedNextIndex = Math.max(-1, plannedNextIndex - trimCount);
+        }
+        emit("queuechange", { reason: "trim", removed: trimCount });
+      }
+    }
+
     const seed = currentTrack();
     const existing = new Set(p.queue.map((track) => track.uid));
-    const room = Math.max(0, Math.min(20, 200 - p.queue.length));
+    const room = Math.max(0, Math.min(20, QUEUE_MAX_LENGTH - p.queue.length));
     if (room <= 0) return false;
 
-    const fresh = isAppOffline()
-      ? buildOfflineMix(seed, existing, { mode: "discover", limit: room })
-      : await getRadioRecommendations(seed, existing, { limit: room });
-    if (fresh.length) {
+    let fresh = [];
+    if (isAppOffline()) {
+      fresh = buildOfflineMix(seed, existing, { mode: "discover", limit: room });
+    } else {
+      let timeoutId = null;
+      try {
+        fresh = await Promise.race([
+          getRadioRecommendations(seed, existing, { limit: room }).catch(() => []),
+          new Promise((resolve) => {
+            timeoutId = setTimeout(() => resolve([]), EXTEND_TIMEOUT_MS);
+          }),
+        ]);
+      } finally {
+        if (timeoutId) clearTimeout(timeoutId);
+      }
+      if (!Array.isArray(fresh) || !fresh.length) {
+        fresh = buildLocalFallbackExtension(existing, Math.min(12, room));
+      }
+    }
+
+    if (Array.isArray(fresh) && fresh.length) {
       p.queue.push(...fresh);
       emit("queuechange", { reason: "extend", added: fresh.length });
-      toast(
-        isAppOffline()
-          ? `Cola sin conexión: ${fresh.length} descargas añadidas`
-          : `Radio infinita: ${fresh.length} pistas nuevas en la cola`,
-        "info",
-        3000
-      );
+      prefetchNext();
+      if (!silent) {
+        toast(
+          isAppOffline()
+            ? `Cola sin conexión: ${fresh.length} descargas añadidas`
+            : `Radio infinita: ${fresh.length} pistas nuevas en la cola`,
+          "info",
+          3000
+        );
+      }
       return true;
     }
     return false;
@@ -1649,6 +1884,7 @@ export async function next({ auto = false } = {}) {
   const len = p.queue.length;
   if (!len) return;
   clearPendingError();
+  clearStallWatchdog({ resetRetries: true });
 
   if (auto && sleepTimerState.mode === "end") {
     clearSleepTimerInternal();
@@ -1681,7 +1917,11 @@ export async function next({ auto = false } = {}) {
   }
 
   if (nextIndex < 0 && auto && state.settings.infiniteAutoplay) {
+    const tokenBeforeExtend = loadToken;
+    p.buffering = true;
+    emitPlayerState();
     const extended = await extendQueue();
+    if (tokenBeforeExtend !== loadToken) return;
     if (extended) {
       nextIndex = findNextPlayableIndex(p.index, { allowWrap: false, shuffle: false });
     }
@@ -1720,6 +1960,7 @@ export function prev() {
 
 function handleEnded(deck) {
   if (deck !== activeDeck) return;
+  clearStallWatchdog({ resetRetries: true });
   flushListenSession({ completed: true });
   const p = state.player;
   if (!p.queue.length) return;
@@ -1812,15 +2053,18 @@ function scheduleTrackError() {
 function bindDeckEvents(deck) {
   deck.addEventListener("play", () => {
     if (deck !== activeDeck) return;
+    resumeAudioContextIfNeeded();
     const p = state.player;
     p.playing = true;
     p.buffering = deck.readyState < 3;
+    if (p.buffering) armStallWatchdog("play-buffering");
     emitPlayerState();
     notifySyncHost("play");
   });
 
   deck.addEventListener("pause", () => {
     if (deck !== activeDeck) return;
+    clearStallWatchdog({ resetRetries: false });
     const p = state.player;
     p.playing = false;
     p.buffering = false;
@@ -1831,6 +2075,7 @@ function bindDeckEvents(deck) {
   deck.addEventListener("playing", () => {
     if (deck !== activeDeck) return;
     perfMark("playingMs");
+    clearStallWatchdog({ resetRetries: false });
     const p = state.player;
     p.playing = true;
     p.buffering = false;
@@ -1847,12 +2092,32 @@ function bindDeckEvents(deck) {
       p.buffering = true;
       emitPlayerState();
     }
+    armStallWatchdog("waiting");
+  });
+
+  deck.addEventListener("stalled", () => {
+    if (deck === standbyDeck) {
+      standbyMeta.ready = false;
+      standbyMeta.loading = false;
+      standbyMeta.loadedAt = 0;
+      return;
+    }
+    if (deck !== activeDeck) return;
+    const p = state.player;
+    if ((!p.playing && !p.buffering) || deck.ended) return;
+    perfIncStall();
+    if (!p.buffering) {
+      p.buffering = true;
+      emitPlayerState();
+    }
+    armStallWatchdog("stalled");
   });
 
   deck.addEventListener("canplay", () => {
     if (deck === standbyDeck) {
       standbyMeta.ready = true;
       standbyMeta.loading = false;
+      standbyMeta.loadedAt = Date.now();
       return;
     }
     if (deck !== activeDeck) return;
@@ -1884,6 +2149,9 @@ function bindDeckEvents(deck) {
     const p = state.player;
     const nowTime = Number.isFinite(deck.currentTime) ? deck.currentTime : 0;
     if (!deck.paused && nowTime >= 0.1) perfMark("firstAdvanceMs");
+    if (!deck.paused && stallWatchdog.trackUid && nowTime - stallWatchdog.lastTime >= 0.5) {
+      clearStallWatchdog({ resetRetries: true });
+    }
     p.currentTime = nowTime;
     if (Number.isFinite(deck.duration) && deck.duration > 0) p.duration = deck.duration;
 
@@ -1913,9 +2181,38 @@ function bindDeckEvents(deck) {
       }
     }
 
-    // Disparo automatico de Crossfade cuando queda el tiempo configurado.
     const fadeSec = Number(state.settings.crossfadeSec) || 0;
     const dur = Number.isFinite(deck.duration) && deck.duration > 0 ? deck.duration : 0;
+
+    // Prepara el audio real en standbyDeck solo en los últimos ~25 s de la canción actual
+    // para que la conexión llegue fresca al cambio de pista sin caducar.
+    if (
+      !deck.paused &&
+      !crossfadeState.active &&
+      p.repeat !== "one" &&
+      plannedNextIndex >= 0 &&
+      dur > 0 &&
+      dur - nowTime <= Math.max(STANDBY_LEAD_SEC, fadeSec + 10)
+    ) {
+      prepareStandbyDeck(plannedNextIndex);
+    }
+
+    // Extiende la Radio Infinita con anticipación cuando falten <= 2 canciones para el final.
+    if (
+      !deck.paused &&
+      state.settings.infiniteAutoplay &&
+      !p.extending &&
+      !p.mixLoading &&
+      !p.shuffle &&
+      p.repeat === "off" &&
+      p.queue.length > 0 &&
+      p.queue.length - 1 - p.index <= EXTEND_AHEAD_THRESHOLD &&
+      nowTime >= 10
+    ) {
+      extendQueue({ silent: true });
+    }
+
+    // Disparo automatico de Crossfade cuando queda el tiempo configurado.
     if (
       fadeSec > 0 &&
       !crossfadeState.active &&
@@ -1940,10 +2237,12 @@ function bindDeckEvents(deck) {
     if (deck === standbyDeck) {
       standbyMeta.ready = false;
       standbyMeta.loading = false;
+      standbyMeta.loadedAt = 0;
       return;
     }
     if (deck !== activeDeck) return;
     if (!deck.getAttribute("src")) return;
+    clearStallWatchdog({ resetRetries: true });
     perfMarkError();
     scheduleTrackError();
   });
@@ -1964,6 +2263,16 @@ export function initAudio() {
 
   bindDeckEvents(deckA);
   bindDeckEvents(deckB);
+
+  if (typeof document !== "undefined") {
+    document.addEventListener("visibilitychange", () => {
+      if (!state.player.playing) return;
+      resumeAudioContextIfNeeded();
+      if (document.visibilityState === "visible" && activeDeck.paused && !activeDeck.ended && currentTrack()) {
+        playDeck(activeDeck);
+      }
+    });
+  }
 
   if ("mediaSession" in navigator) {
     const ms = navigator.mediaSession;

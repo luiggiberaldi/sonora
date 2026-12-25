@@ -691,3 +691,17 @@
 - Lanzamiento `v1.0.34`: versión alineada con `tools/bump_version.py 1.0.34`, compilados `dist/Sonora-Setup-1.0.34.exe` y `dist/Sonora-v1.0.34.apk`, publicado Release en GitHub con `latest.json` y ejecutada limpieza de releases antiguos (`clean_old_releases.py --github`, máx. 2 versiones).
 **Casos y errores:** P-007.
 **Verificación:** `python tools/bump_version.py --check`, `npm test` (`28/28`), compilación `.exe` y `.apk`, `npm run docs:check` y publicación verificada en GitHub Releases (`v1.0.34` Latest). *No verificado:* instalación física final en dispositivos del dueño.
+
+
+## 2026-12-25 — Fixeo general de reproducción continua, anti-reposo y arreglo de instalación APK (`v1.1.0`)
+
+**Contexto:** el dueño reportó que a veces al terminar una canción Sonora se quedaba cargando sin arrancar ninguna pista, que la música se pausaba sola con el tiempo como si entrara en reposo y mostró captura en Android del error *«No se instaló la app porque parece que el paquete no es válido»* al intentar actualizar desde Ajustes.
+**Cambios:**
+- Motor de audio ([js/audio.js](js/audio.js)): precarga diferida del deck `standby` solo en los últimos ~25 s con validación de frescura (`<= 2 min`) y recarga limpia si `play()` falla; vigilante anti-atasco de 12 s para `waiting`/`stalled` (reintenta en el mismo segundo y luego salta); recorte automático de cola al llegar a 200 pistas en Radio Infinita con extensión anticipada y límite de 8 s; auto-despertar de `AudioContext` en `statechange` y `visibilitychange`; y notificación de actividad al puente de escritorio.
+- Servidor local PC ([server/app.py](server/app.py)): recuperación automática en bloques intermedios de `_proxy_direct_chunked` (renovación de URL ante `401/403/404/410` y reintento desde el byte exacto).
+- Android anti-reposo e instalador ([SonoraService.kt](android/app/src/main/java/app/sonora/android/SonoraService.kt), [MainActivity.kt](android/app/src/main/java/app/sonora/android/MainActivity.kt), [AndroidManifest.xml](android/app/src/main/AndroidManifest.xml)): `PARTIAL_WAKE_LOCK` + `WifiLock` activos al reproducir con margen de gracia de 8 s en transiciones, permiso `ACCESS_WIFI_STATE`, acceso `openBatteryOptimizationSettings()` y validación previa del APK descargado (tamaño completo, cabecera ZIP, `packageName` y `versionCode >= instalado`).
+- Windows anti-reposo ([desktop.py](desktop.py)): banderas anti-congelación de Edge WebView2 (`--disable-background-timer-throttling`, `--disable-renderer-backgrounding`, `--disable-backgrounding-occluded-windows`) y `SetThreadExecutionState` mientras suena música.
+- Versionado y CI ([tools/bump_version.py](tools/bump_version.py), [.github/workflows/release.yml](.github/workflows/release.yml)): subida a `v1.1.0` con `versionCode = 10100` (fórmula creciente por semver) y validación en CI de que la etiqueta coincida con `package.json` antes de compilar el APK.
+**Casos y errores:** [CASO-008](docs/casos/CASO-008-reproduccion-continua-anti-reposo-y-apk.md), `ERR-019`, `ERR-020`, `ERR-021`.
+**Verificación:** `python3 tools/bump_version.py --check`, `python3 -m py_compile server/app.py desktop.py`, `npm test` y `npm run docs:check`. *No verificado:* prueba física en teléfono Android con pantalla apagada 20–30 min e instalación física de `v1.1.0` (pendiente compilar/publicar).
+

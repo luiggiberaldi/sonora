@@ -42,6 +42,17 @@ jobs:
             echo "ANDROID_KEYSTORE_PATH=$RUNNER_TEMP/sonora-release.keystore" >> "$GITHUB_ENV"
           fi
 
+      - name: Verify version matches release tag
+        run: |
+          TAG="${{ inputs.tag || github.ref_name }}"
+          EXPECTED="${TAG#v}"
+          python3 tools/bump_version.py --check
+          ACTUAL=$(python3 -c 'import json; print(json.load(open("package.json"))["version"])')
+          if [ "$ACTUAL" != "$EXPECTED" ]; then
+            echo "Error: el tag $TAG no coincide con package.json ($ACTUAL). Ejecuta python tools/bump_version.py $EXPECTED antes de etiquetar."
+            exit 1
+          fi
+
       - name: Build Release APK
         working-directory: android
         env:

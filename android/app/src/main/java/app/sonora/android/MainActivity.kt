@@ -197,6 +197,31 @@ class MainActivity : AppCompatActivity() {
         }
 
         @JavascriptInterface
+        fun openBatteryOptimizationSettings(): Boolean {
+            return try {
+                handler.post {
+                    try {
+                        val intent = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+                        startActivity(intent)
+                    } catch (_: Exception) {
+                        try {
+                            val fallback = Intent(
+                                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                Uri.parse("package:$packageName")
+                            )
+                            startActivity(fallback)
+                        } catch (e: Exception) {
+                            Log.w("SonoraBridge", "Cannot open battery settings", e)
+                        }
+                    }
+                }
+                true
+            } catch (_: Exception) {
+                false
+            }
+        }
+
+        @JavascriptInterface
         fun downloadAndInstallApk(url: String?, version: String?) {
             val cleanUrl = url?.trim().orEmpty()
             if (cleanUrl.isEmpty() || updateDownloading) return
@@ -235,12 +260,16 @@ class MainActivity : AppCompatActivity() {
                         .header("User-Agent", NewPipeDownloader.USER_AGENT)
                         .build()
 
+                    var expectedTotal = -1L
+                    var totalDownloaded = 0L
+
                     SonoraExtractor.downloader.streamClient.newCall(req).execute().use { resp ->
                         if (!resp.isSuccessful) {
                             throw IllegalStateException("El servidor respondió HTTP ${resp.code}")
                         }
                         val body = resp.body ?: throw IllegalStateException("Descarga vacía")
                         val total = body.contentLength()
+                        expectedTotal = total
                         var downloaded = 0L
                         var lastPct = -1
 
@@ -263,10 +292,64 @@ class MainActivity : AppCompatActivity() {
                                 output.flush()
                             }
                         }
+                        totalDownloaded = downloaded
                     }
 
-                    if (!apkFile.exists() || apkFile.length() < 100_000L) {
-                        throw IllegalStateException("El archivo APK descargado está incompleto.")
+                    if (!apkFile.exists() || apkFile.length() < 100_000L || (expectedTotal > 0L && totalDownloaded != expectedTotal)) {
+                        apkFile.delete()
+                        throw IllegalStateException("El archivo APK descargado está incompleto. Intenta de nuevo.")
+                    }
+
+                    // Verificamos firma ZIP ('PK\x03\x04') y metadatos del paquete antes de abrir el instalador.
+                    val header = ByteArray(4)
+                    apkFile.inputStream().use { it.read(header) }
+                    val isZip = header[0] == 0x50.toByte() && header[1] == 0x4B.toByte() &&
+                        header[2] == 0x03.toByte() && header[3] == 0x04.toByte()
+                    if (!isZip) {
+                        apkFile.delete()
+                        throw IllegalStateException("El archivo descargado no es un APK válido.")
+                    }
+
+                    val archiveInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        packageManager.getPackageArchiveInfo(
+                            apkFile.absolutePath,
+                            PackageManager.PackageInfoFlags.of(0)
+                        )
+                    } else {
+                        @Suppress("DEPRECATION")
+                        packageManager.getPackageArchiveInfo(apkFile.absolutePath, 0)
+                    }
+                    if (archiveInfo == null) {
+                        apkFile.delete()
+                        throw IllegalStateException("Android no pudo leer el paquete APK descargado (puede estar dañado).")
+                    }
+                    if (archiveInfo.packageName != packageName) {
+                        apkFile.delete()
+                        throw IllegalStateException("El APK descargado no corresponde a Sonora.")
+                    }
+                    val archiveCode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                        archiveInfo.longVersionCode
+                    } else {
+                        @Suppress("DEPRECATION")
+                        archiveInfo.versionCode.toLong()
+                    }
+                    val installedInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        packageManager.getPackageInfo(packageName, PackageManager.PackageInfoFlags.of(0))
+                    } else {
+                        @Suppress("DEPRECATION")
+                        packageManager.getPackageInfo(packageName, 0)
+                    }
+                    val installedCode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                        installedInfo.longVersionCode
+                    } else {
+                        @Suppress("DEPRECATION")
+                        installedInfo.versionCode.toLong()
+                    }
+                    if (archiveCode < installedCode) {
+                        apkFile.delete()
+                        throw IllegalStateException(
+                            "El APK publicado (compilación $archiveCode) es anterior a tu versión instalada ($installedCode)."
+                        )
                     }
 
                     dispatchUpdateEvent(status = "installing", percent = 100)
