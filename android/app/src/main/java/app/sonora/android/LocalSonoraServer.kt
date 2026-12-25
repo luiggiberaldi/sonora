@@ -38,6 +38,7 @@ class LocalSonoraServer(
                 uri == "/api/discover" -> handleDiscover(session)
                 uri == "/api/suggest" -> handleSuggest(session)
                 uri == "/api/collection" -> handleCollection(session)
+                uri == "/api/artist" -> handleArtist(session)
                 uri == "/api/search" -> handleSearch(session)
                 uri == "/api/related" -> handleRelated(session)
                 uri == "/api/prefetch" -> handleAudioInfo(session)
@@ -141,6 +142,21 @@ class LocalSonoraServer(
         } catch (e: Exception) {
             Log.w(TAG, "Collection browse failed ($id)", e)
             jsonError(Response.Status.INTERNAL_ERROR, "No se pudo cargar este álbum o playlist.")
+        }
+    }
+
+    private fun handleArtist(session: IHTTPSession): Response {
+        val name = session.parameters["name"]?.firstOrNull().orEmpty().trim()
+        if (name.isEmpty()) {
+            return jsonError(Response.Status.BAD_REQUEST, "Falta el nombre del artista.")
+        }
+        return try {
+            val (cached, data) = YouTubeMusicSearch.browseArtist(name)
+            data.put("cached", cached)
+            jsonOk(data)
+        } catch (e: Exception) {
+            Log.w(TAG, "Artist browse failed ($name)", e)
+            jsonError(Response.Status.INTERNAL_ERROR, "No se pudo cargar la página del artista.")
         }
     }
 

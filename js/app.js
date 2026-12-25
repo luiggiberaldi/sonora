@@ -50,6 +50,7 @@ import {
   getVisibleSearchResults,
   initViews,
   navigateTo,
+  openArtistPage,
   showView,
 } from "./views.js";
 import {
@@ -124,6 +125,8 @@ function contextList(context) {
   if (context === "regional") return state.discover.tracks;
   if (context === "foryou") return state.forYou.tracks;
   if (context === "offline") return offlineTracks();
+  if (context === "collection") return state.search.openCollection?.tracks || [];
+  if (context === "artist") return state.search.openArtist?.songs || [];
   if (context === "discover") return (state.home.mixShelfTracks && state.home.mixShelfTracks.length) ? state.home.mixShelfTracks : state.discover.tracks;
   if (context === "search") return getVisibleSearchResults();
   if (context === "favorites") return favoriteTracks();
@@ -143,7 +146,14 @@ function handlePlayClick(el) {
   const uid = el.dataset.uid || "";
   if (!uid) return;
   const contextEl = el.closest("[data-context]");
-  const context = contextEl?.dataset.context || "";
+  let context = contextEl?.dataset.context || "";
+  // Si estamos dentro de un álbum/playlist abierto o página de artista, la cola debe ser
+  // todo el álbum o la lista de canciones del artista en orden (nunca mezclarla en un mix).
+  if (context === "search" && state.search.openCollection?.tracks?.length) {
+    context = "collection";
+  } else if (context === "search" && state.search.openArtist?.songs?.length) {
+    context = "artist";
+  }
   const list = contextList(context);
   const track = list.find((item) => item.uid === uid) || resolveTrack(uid);
   if (!track) return;
@@ -241,6 +251,14 @@ function handleActionClick(event) {
     handleOfflineToggle(el);
   } else if (action === "dismiss-rec") {
     handleDismissRec(el);
+  } else if (action === "open-artist") {
+    const rawArtist = el.dataset.artist || resolveTrack(el.dataset.uid || "")?.artist || "";
+    const clean = String(rawArtist).replace(/\s*-\s*Topic$/i, "").trim();
+    if (clean) {
+      const np = document.getElementById("nowPlaying");
+      if (np && np.open) np.close();
+      openArtistPage(clean);
+    }
   } else if (action === "start-radio") {
     const track = resolveTrack(el.dataset.uid || "") || currentTrack();
     if (track) {
@@ -1004,6 +1022,68 @@ async function checkIncomingBackupToken() {
     toast(error?.message || "No se pudo importar el respaldo.", "error", 4200);
   }
 }
+
+function bindGlobalArtworkFallback() {
+  if (typeof document === "undefined") return;
+  document.addEventListener(
+    "error",
+    (event) => {
+      const img = event.target;
+      if (!(img instanceof HTMLImageElement)) return;
+      const step = Number(img.dataset.artRetry || 0);
+      if (step >= 3) {
+        const box = img.closest(".art-box");
+        if (box) box.classList.add("no-art");
+        img.style.display = "none";
+        return;
+      }
+
+      let ytId = "";
+      const uidAttr =
+        img.getAttribute("data-offline-art-uid") ||
+        img.closest("[data-uid]")?.getAttribute("data-uid") ||
+        img.closest("[data-row-uid]")?.getAttribute("data-row-uid") ||
+        img.closest("[data-card-uid]")?.getAttribute("data-card-uid") ||
+        "";
+      if (uidAttr.startsWith("youtube:")) {
+        ytId = uidAttr.slice("youtube:".length).trim();
+      }
+      if (!ytId) {
+        const src = img.currentSrc || img.getAttribute("src") || "";
+        const m = src.match(/\/vi(?:_webp)?\/([A-Za-z0-9_-]{6,15})\//);
+        if (m) ytId = m[1];
+      }
+
+      if (!ytId) {
+        img.dataset.artRetry = "3";
+        return;
+      }
+
+      const candidates = [
+        `https://i.ytimg.com/vi/${encodeURIComponent(ytId)}/hqdefault.jpg`,
+        `https://i.ytimg.com/vi/${encodeURIComponent(ytId)}/mqdefault.jpg`,
+        `https://i.ytimg.com/vi/${encodeURIComponent(ytId)}/default.jpg`,
+      ];
+      const curSrc = img.getAttribute("src") || "";
+      let nextIdx = step;
+      while (nextIdx < candidates.length && candidates[nextIdx] === curSrc) {
+        nextIdx += 1;
+      }
+      if (nextIdx >= candidates.length) {
+        img.dataset.artRetry = "3";
+        const box = img.closest(".art-box");
+        if (box) box.classList.add("no-art");
+        img.style.display = "none";
+        return;
+      }
+      img.dataset.artRetry = String(nextIdx + 1);
+      img.src = candidates[nextIdx];
+    },
+    true
+  );
+}
+
+bindGlobalArtworkFallback();
 
 if (document.readyState === "loading") {
   document.addEventListener("DOMContentLoaded", boot, { once: true });

@@ -716,4 +716,17 @@
 **Casos y errores:** [CASO-008](docs/casos/CASO-008-reproduccion-continua-anti-reposo-y-apk.md).
 **Verificación:** `python3 tools/bump_version.py --check`, `node --check js/audio.js js/overlays.js`, `npm test` (`28/28`) y `npm run docs:check`.
 
+## 2026-12-25 — Página de Artista en Música, cola de álbum completo, fin del destello verde, portadas y `v1.1.2`
+
+**Contexto:** el dueño reportó el destello verde inicial y portadas en blanco, pidió actualizar el plan `P-006` (demo de 3 días, mensualidades `+30 días` y Video apagado de fábrica), y pidió crear la **Página de Artista en Música** con discografía (canciones populares, álbumes y sencillos) y que al reproducir un álbum toda la cola sea el álbum completo en orden.
+**Cambios:**
+- [index.html](index.html): cambiado el atributo inicial `data-accent="lime"` a `data-accent="coral"` y añadido un script mínimo síncrono en `<head>` antes de cargar los estilos para aplicar de inmediato el color guardado en `sonora:v1:settings` desde el primer fotograma.
+- Portadas ([js/ui.js](js/ui.js), [js/api.js](js/api.js), [js/views.js](js/views.js), [js/overlays.js](js/overlays.js), [js/app.js](js/app.js)): añadido `resolveArtworkUrl()` para reconstruir automáticamente miniaturas `hqdefault.jpg` cuando una pista de YouTube viene sin `artwork`, agregado `data-offline-art-uid` en `ytmPickRow` y `setArtwork`, y añadido un oyente global de respaldo (`bindGlobalArtworkFallback`) que ante cualquier `<img>` fallida prueba en cadena `hqdefault.jpg → mqdefault.jpg → default.jpg`.
+- Página de Artista y cola de álbum completo ([server/app.py](server/app.py), [YouTubeMusicSearch.kt](android/app/src/main/java/app/sonora/android/YouTubeMusicSearch.kt), [LocalSonoraServer.kt](android/app/src/main/java/app/sonora/android/LocalSonoraServer.kt), [js/api.js](js/api.js), [js/views.js](js/views.js), [js/app.js](js/app.js), [js/overlays.js](js/overlays.js), [css/components.css](css/components.css)): nuevo endpoint `/api/artist` en PC y Android con caché de 30 min, vista completa de Artista (canciones populares, álbumes, sencillos/EP, Reproducir todo, Aleatorio, Radio y respaldo offline), botón **Ir al artista** en el menú `⋮` de cualquier canción y enlace clickable desde álbumes, y garantía de que tocar cualquier canción dentro de un álbum carga el **álbum completo en orden** como cola de reproducción.
+- Plan [P-006](docs/plans/2026-12-22-estacion-control-sonora.md) y [PENDIENTES.md](PENDIENTES.md): actualizados con prueba gratis de 3 días, mensualidades (`+30 días`) y Zona Video desactivada de fábrica.
+- Versión `v1.1.2` (`versionCode = 10102`): alineada con `tools/bump_version.py 1.1.2` y publicada en GitHub Releases.
+**Casos y errores:** ninguno nuevo.
+**Verificación:** `python3 tools/bump_version.py --check`, `python3 -m py_compile server/app.py`, `node --check`, `npm test` (`28/28`) y `npm run docs:check`.
+
+
 

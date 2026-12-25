@@ -1,6 +1,6 @@
 # Memoria Viva — Cómo funciona Sonora hoy
 
-**Última actualización:** 2026-12-25 · **Versión actual:** `v1.1.1` · **Manual por pantallas:** [INICIO.md](sistema/INICIO.md) · **Publicaciones:** [RELEASES-Y-ACTUALIZACIONES.md](RELEASES-Y-ACTUALIZACIONES.md)
+**Última actualización:** 2026-12-25 · **Versión actual:** `v1.1.2` · **Manual por pantallas:** [INICIO.md](sistema/INICIO.md) · **Publicaciones:** [RELEASES-Y-ACTUALIZACIONES.md](RELEASES-Y-ACTUALIZACIONES.md)
 
 ## En resumen
 

@@ -59,7 +59,7 @@ import {
   receiveP2PBackup,
   startP2PBackupShare,
 } from "./transfer.js";
-import { SOURCE_LABEL, emptyState, haptic, sourcePill, toast, trackList } from "./ui.js";
+import { SOURCE_LABEL, emptyState, haptic, resolveArtworkUrl, sourcePill, toast, trackList } from "./ui.js";
 import { emit, on } from "./bus.js";
 import {
   createRoom,
@@ -133,11 +133,12 @@ function closeDialog(target) {
   else dialog.removeAttribute("open");
 }
 
-function setArtwork(node, url, alt = "") {
+function setArtwork(node, url, alt = "", uid = "") {
   if (!node) return;
-  const src = typeof url === "string" ? url.trim() : "";
+  const src = resolveArtworkUrl(url, uid);
+  const uidAttr = uid ? ` data-offline-art-uid="${escapeHtml(uid)}"` : "";
   if (src) {
-    node.innerHTML = `<img src="${escapeHtml(src)}" alt="${escapeHtml(alt)}" decoding="async" referrerpolicy="no-referrer">`;
+    node.innerHTML = `<img src="${escapeHtml(src)}" alt="${escapeHtml(alt)}" decoding="async" referrerpolicy="no-referrer"${uidAttr}>`;
     node.classList.remove("no-art");
   } else {
     node.innerHTML = `<span class="art-fallback" aria-hidden="true">${icon("music")}</span>`;
@@ -909,13 +910,13 @@ function syncAudioQualityUI() {
 
 function updateCurrentTrackUI(track) {
   const has = Boolean(track);
-  setArtwork(dom.pbArt, track?.artwork || track?.artworkLarge || "", "");
+  setArtwork(dom.pbArt, track?.artwork || track?.artworkLarge || "", "", track?.uid || "");
   if (dom.pbTitle) dom.pbTitle.textContent = track?.title || "Elige una canción";
   if (dom.pbArtist) dom.pbArtist.textContent = track ? track.artist : "Sonora";
 
-  setArtwork(dom.npArt, track?.artworkLarge || track?.artwork || "", "");
+  setArtwork(dom.npArt, track?.artworkLarge || track?.artwork || "", "", track?.uid || "");
   if (dom.npBackdrop) {
-    const artUrl = track?.artworkLarge || track?.artwork || "";
+    const artUrl = resolveArtworkUrl(track?.artworkLarge || track?.artwork || "", track?.uid || "");
     dom.npBackdrop.style.backgroundImage = artUrl ? `url("${artUrl.replace(/"/g, '\\"')}")` : "";
     dom.npBackdrop.classList.toggle("has-art", Boolean(artUrl));
   }
@@ -1361,7 +1362,7 @@ let menuTrack = null;
 export function openTrackMenu(track) {
   if (!track || !dom.trackMenuDialog) return;
   menuTrack = track;
-  setArtwork(dom.trackMenuArt, track.artwork || track.artworkLarge || "", "");
+  setArtwork(dom.trackMenuArt, track.artwork || track.artworkLarge || "", "", track.uid || "");
   if (dom.trackMenuTitle) dom.trackMenuTitle.textContent = track.title || "Canción";
   if (dom.trackMenuArtist) dom.trackMenuArtist.textContent = track.artist || "";
 
@@ -1372,8 +1373,14 @@ export function openTrackMenu(track) {
     ? `<a class="sheet-item" href="${escapeHtml(track.pageUrl)}" target="_blank" rel="noopener noreferrer" data-close-dialog="trackMenuDialog">${icon("external")}<span>Abrir en YouTube</span></a>`
     : "";
 
+  const rawArtist = String(track.artist || "").replace(/\s*-\s*Topic$/i, "").trim();
+  const artistBtnHtml = rawArtist && rawArtist.toLowerCase() !== "youtube"
+    ? `<button class="sheet-item" type="button" data-action="open-artist" data-artist="${escapeHtml(rawArtist)}" data-close-dialog="trackMenuDialog">${icon("users")}<span>Ir al artista · ${escapeHtml(rawArtist)}</span></button>`
+    : "";
+
   if (dom.trackMenuActions) {
     dom.trackMenuActions.innerHTML = `
+      ${artistBtnHtml}
       <button class="sheet-item" type="button" data-sheet-action="play-next">${icon("playNext")}<span>Reproducir a continuación</span></button>
       <button class="sheet-item" type="button" data-sheet-action="add-to-queue">${icon("queue")}<span>Añadir a la cola</span></button>
       <button class="sheet-item" type="button" data-action="start-radio" data-uid="${uid}" data-close-dialog="trackMenuDialog">${icon("radio")}<span>Iniciar radio</span></button>

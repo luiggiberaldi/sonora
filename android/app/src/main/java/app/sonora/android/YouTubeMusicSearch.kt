@@ -345,6 +345,99 @@ object YouTubeMusicSearch {
         return false to JSONObject(out.toString())
     }
 
+    private val artistCache = ConcurrentHashMap<String, Pair<Long, JSONObject>>()
+    private val singleEpRegex = Regex("\\b(sencillo|single|ep)\\b", RegexOption.IGNORE_CASE)
+
+    fun browseArtist(artistName: String): Pair<Boolean, JSONObject> {
+        val clean = artistName.replace(Regex("\\s*-\\s*Topic$", RegexOption.IGNORE_CASE), "").trim().take(120)
+        if (clean.isEmpty()) throw IllegalArgumentException("Falta el nombre del artista.")
+        val key = clean.lowercase()
+        val now = System.currentTimeMillis()
+        artistCache[key]?.let { (ts, data) ->
+            if (now - ts < COLLECTION_TTL_MS) return true to JSONObject(data.toString())
+        }
+
+        val needle = key
+        val firstWord = needle.split(" ").firstOrNull().orEmpty()
+        fun matchScore(obj: JSONObject): Int {
+            val a = (obj.optString("artist").ifEmpty { obj.optString("subtitle") }).lowercase()
+            if (a.isEmpty()) return 0
+            if (a.contains(needle)) return 2
+            return if (firstWord.length >= 3 && a.contains(firstWord)) 1 else 0
+        }
+
+        val songsResp = try { search(clean, "songs", 20, "").second } catch (_: Exception) { JSONObject() }
+        val albumsResp = try { search(clean, "albums", 24, "").second } catch (_: Exception) { JSONObject() }
+
+        val rawSongs = mutableListOf<JSONObject>()
+        val sArr = songsResp.optJSONArray("results")
+        if (sArr != null) {
+            for (i in 0 until sArr.length()) {
+                val it = sArr.optJSONObject(i) ?: continue
+                if (it.optString("id").isNotEmpty()) rawSongs.add(it)
+            }
+        }
+        rawSongs.sortByDescending { matchScore(it) }
+
+        val songsOut = JSONArray()
+        val seenSongs = HashSet<String>()
+        for (it in rawSongs) {
+            val tid = it.optString("id")
+            if (tid.isNotEmpty() && seenSongs.add(tid)) {
+                songsOut.put(it)
+                if (songsOut.length() >= 18) break
+            }
+        }
+
+        val rawCols = mutableListOf<JSONObject>()
+        val cArr = albumsResp.optJSONArray("collections")
+        if (cArr != null) {
+            for (i in 0 until cArr.length()) {
+                val it = cArr.optJSONObject(i) ?: continue
+                if (it.optString("id").isNotEmpty()) rawCols.add(it)
+            }
+        }
+        rawCols.sortByDescending { matchScore(it) }
+
+        val albumsOut = JSONArray()
+        val singlesOut = JSONArray()
+        val seenCols = HashSet<String>()
+        for (c in rawCols) {
+            val cid = c.optString("id")
+            if (cid.isEmpty() || !seenCols.add(cid)) continue
+            val sub = c.optString("subtitle")
+            if (singleEpRegex.containsMatchIn(sub)) {
+                if (singlesOut.length() < 16) singlesOut.put(c)
+            } else {
+                if (albumsOut.length() < 18) albumsOut.put(c)
+            }
+        }
+
+        var artwork = ""
+        val pools = listOf(albumsOut, songsOut, singlesOut)
+        outer@ for (arr in pools) {
+            for (i in 0 until arr.length()) {
+                val art = arr.optJSONObject(i)?.optString("artwork").orEmpty().trim()
+                if (art.isNotEmpty()) {
+                    artwork = art
+                    break@outer
+                }
+            }
+        }
+
+        val out = JSONObject().apply {
+            put("ok", true)
+            put("name", clean)
+            put("artwork", artwork)
+            put("songs", songsOut)
+            put("albums", albumsOut)
+            put("singles", singlesOut)
+        }
+        if (artistCache.size > 60) artistCache.clear()
+        artistCache[key] = System.currentTimeMillis() to out
+        return false to JSONObject(out.toString())
+    }
+
     private fun ytmPost(endpoint: String, body: JSONObject): JSONObject {
         val ctx = JSONObject().put(
             "client",

@@ -42,6 +42,7 @@ import {
 } from "./offline.js";
 import {
   apiErrorMessage,
+  fetchArtistProfile,
   fetchCollection,
   fetchYouTubeDiscover,
   searchYouTubeRich,
@@ -61,6 +62,7 @@ import {
   trackCard,
   trackList,
   trackRow,
+  resolveArtworkUrl,
 } from "./ui.js";
 import { emit, on } from "./bus.js";
 import { playList, playShuffled, playTrackAsMix } from "./audio.js";
@@ -103,10 +105,11 @@ function ytmPickRow(track, { dismissible = false } = {}) {
   const dismissBtn = dismissible
     ? `<button class="icon-btn ytm-pick-dismiss" type="button" data-action="dismiss-rec" data-uid="${uid}" aria-label="No me interesa ${title}" title="No me interesa">${icon("close")}</button>`
     : "";
+  const artUrl = resolveArtworkUrl(track.artwork, track.uid);
   return `
   <div class="ytm-pick-row" data-row-uid="${uid}">
-    <button class="row-art ytm-pick-art art-box${track.artwork ? "" : " no-art"}" type="button" data-action="play" data-uid="${uid}" aria-label="Reproducir ${title}" aria-pressed="false">
-      ${track.artwork ? `<img src="${escapeHtml(track.artwork)}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer">` : ""}
+    <button class="row-art ytm-pick-art art-box${artUrl ? "" : " no-art"}" type="button" data-action="play" data-uid="${uid}" aria-label="Reproducir ${title}" aria-pressed="false">
+      ${artUrl ? `<img src="${escapeHtml(artUrl)}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" data-offline-art-uid="${uid}">` : ""}
       <span class="row-art-overlay">${playStateIcons()}</span>
     </button>
     <button class="ytm-pick-text" type="button" data-action="play" data-uid="${uid}">
@@ -886,10 +889,14 @@ function renderOpenCollectionHtml() {
   const col = s.openCollection;
   if (!col) return "";
   const kindLabel = col.kind === "album" ? "Álbum" : "Playlist";
-  const subParts = [kindLabel, col.artist, col.year, col.tracks?.length ? `${col.tracks.length} canciones` : ""].filter(Boolean);
+  const backLabel = s.openArtist?.name ? `← Volver a ${escapeHtml(s.openArtist.name)}` : "← Volver a resultados";
+  const artistLink = col.artist
+    ? `<button class="link-btn artist-inline-link" type="button" data-action="open-artist" data-artist="${escapeHtml(col.artist)}">${escapeHtml(col.artist)}</button>`
+    : "";
+  const metaTail = [col.year, col.tracks?.length ? `${col.tracks.length} canciones` : ""].filter(Boolean).join(" · ");
   return `
-  <div class="collection-detail">
-    <button class="btn btn-ghost btn-sm collection-back-btn" type="button" data-action="close-collection">← Volver a resultados</button>
+  <div class="collection-detail" data-context="collection">
+    <button class="btn btn-ghost btn-sm collection-back-btn" type="button" data-action="close-collection">${backLabel}</button>
     <header class="collection-hero">
       <div class="collection-hero-art art-box${col.artwork ? "" : " no-art"}">
         ${col.artwork ? `<img src="${escapeHtml(col.artwork)}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer">` : ""}
@@ -897,10 +904,10 @@ function renderOpenCollectionHtml() {
       <div class="collection-hero-info">
         <span class="ytm-kind-pill">${kindLabel}</span>
         <h2 class="collection-hero-title">${escapeHtml(col.title)}</h2>
-        <p class="collection-hero-sub">${escapeHtml(subParts.join(" · "))}</p>
+        <p class="collection-hero-sub">${kindLabel}${artistLink ? ` · ${artistLink}` : ""}${metaTail ? ` · ${escapeHtml(metaTail)}` : ""}</p>
         <div class="collection-hero-actions">
           <button class="btn btn-primary btn-sm" type="button" data-action="play-collection" ${col.tracks?.length ? "" : "disabled"}>
-            ${icon("play")} Reproducir todo
+            ${icon("play")} Reproducir álbum
           </button>
           <button class="btn btn-ghost btn-sm" type="button" data-action="shuffle-collection" ${col.tracks?.length ? "" : "disabled"}>
             ${icon("shuffle")} Aleatorio
@@ -909,6 +916,77 @@ function renderOpenCollectionHtml() {
       </div>
     </header>
     ${col.tracks?.length ? trackList(col.tracks) : emptyState({ iconName: "music", title: "Sin canciones disponibles", text: "Esta colección no devolvió pistas reproducibles." })}
+  </div>`;
+}
+
+function renderOpenArtistHtml() {
+  const s = state.search;
+  if (s.artistLoading) {
+    return `
+    <div class="collection-detail artist-detail">
+      <button class="btn btn-ghost btn-sm collection-back-btn" type="button" data-action="close-artist">← Volver</button>
+      <p class="searching-label"><span class="spinner spinner--sm" aria-hidden="true"></span> Cargando perfil de ${escapeHtml(s.artistPendingName || "artista")}…</p>
+      ${skeletonRows(6)}
+    </div>`;
+  }
+  if (s.artistError) {
+    return `
+    <div class="collection-detail artist-detail">
+      <button class="btn btn-ghost btn-sm collection-back-btn" type="button" data-action="close-artist">← Volver</button>
+      ${errorState(s.artistError)}
+    </div>`;
+  }
+  const artist = s.openArtist;
+  if (!artist) return "";
+  const artUrl = resolveArtworkUrl(artist.artwork, artist.songs?.[0]?.uid || "");
+  const statsParts = [];
+  if (artist.songs?.length) statsParts.push(`${artist.songs.length} canciones`);
+  if (artist.albums?.length) statsParts.push(`${artist.albums.length} ${artist.albums.length === 1 ? "álbum" : "álbumes"}`);
+  if (artist.singles?.length) statsParts.push(`${artist.singles.length} sencillos/EP`);
+  if (artist.offline) statsParts.push("Sin conexión");
+
+  const songsSection = artist.songs?.length
+    ? `<section class="search-section" data-context="artist">
+         <h3 class="search-section-title">Canciones populares</h3>
+         ${trackList(artist.songs)}
+       </section>`
+    : "";
+  const albumsSection = artist.albums?.length ? collectionsShelfHtml(artist.albums, "Álbumes") : "";
+  const singlesSection = artist.singles?.length ? collectionsShelfHtml(artist.singles, "Sencillos y EP") : "";
+  const bodyHtml =
+    songsSection || albumsSection || singlesSection
+      ? `${songsSection}${albumsSection}${singlesSection}`
+      : emptyState({
+          iconName: "music",
+          title: "Sin discografía disponible",
+          text: "No se encontraron canciones ni álbumes para este artista ahora mismo.",
+        });
+
+  return `
+  <div class="collection-detail artist-detail" data-context="artist">
+    <button class="btn btn-ghost btn-sm collection-back-btn" type="button" data-action="close-artist">← Volver</button>
+    <header class="collection-hero artist-hero">
+      <div class="collection-hero-art artist-hero-art art-box${artUrl ? "" : " no-art"}">
+        ${artUrl ? `<img src="${escapeHtml(artUrl)}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer">` : ""}
+      </div>
+      <div class="collection-hero-info">
+        <span class="ytm-kind-pill">Artista</span>
+        <h2 class="collection-hero-title">${escapeHtml(artist.name)}</h2>
+        ${statsParts.length ? `<p class="collection-hero-sub">${escapeHtml(statsParts.join(" · "))}</p>` : ""}
+        <div class="collection-hero-actions">
+          <button class="btn btn-primary btn-sm" type="button" data-action="play-artist" ${artist.songs?.length ? "" : "disabled"}>
+            ${icon("play")} Reproducir todo
+          </button>
+          <button class="btn btn-ghost btn-sm" type="button" data-action="shuffle-artist" ${artist.songs?.length ? "" : "disabled"}>
+            ${icon("shuffle")} Aleatorio
+          </button>
+          <button class="btn btn-ghost btn-sm" type="button" data-action="radio-artist" ${artist.songs?.length ? "" : "disabled"}>
+            ${icon("radio")} Radio
+          </button>
+        </div>
+      </div>
+    </header>
+    ${bodyHtml}
   </div>`;
 }
 
@@ -926,6 +1004,9 @@ function resetSearchResults() {
   s.openCollection = null;
   s.collectionLoading = false;
   s.collectionError = null;
+  s.openArtist = null;
+  s.artistLoading = false;
+  s.artistError = null;
   s.youtubeError = null;
   s.searchedQuery = "";
 }
@@ -933,7 +1014,13 @@ function resetSearchResults() {
 function updateSearchFilterChips() {
   if (!dom.searchFilters) return;
   const s = state.search;
-  const showFilters = s.query.trim().length >= 2 && !s.openCollection && !s.collectionLoading && !isAppOffline();
+  const showFilters =
+    s.query.trim().length >= 2 &&
+    !s.openCollection &&
+    !s.collectionLoading &&
+    !s.openArtist &&
+    !s.artistLoading &&
+    !isAppOffline();
   dom.searchFilters.hidden = !showFilters;
   for (const btn of dom.searchFilters.querySelectorAll("[data-search-filter]")) {
     btn.setAttribute("aria-pressed", String(btn.dataset.searchFilter === s.filter));
@@ -954,6 +1041,16 @@ function renderSearch() {
     dom.searchMeta.innerHTML = "";
     dom.searchNotice.innerHTML = "";
     dom.searchResults.innerHTML = renderOpenCollectionHtml();
+    emit("views:rendered", { view: "search" });
+    return;
+  }
+
+  if (s.openArtist || s.artistLoading || s.artistError) {
+    dom.searchIntro.hidden = true;
+    dom.searchIntro.innerHTML = "";
+    dom.searchMeta.innerHTML = "";
+    dom.searchNotice.innerHTML = "";
+    dom.searchResults.innerHTML = renderOpenArtistHtml();
     emit("views:rendered", { view: "search" });
     return;
   }
@@ -1206,6 +1303,76 @@ async function openSearchCollection(collectionId) {
   } finally {
     if (!controller.signal.aborted) {
       s.collectionLoading = false;
+      renderSearch();
+    }
+  }
+}
+
+let artistAbort = null;
+
+export async function openArtistPage(artistName) {
+  const clean = String(artistName || "").replace(/\s*-\s*Topic$/i, "").trim();
+  if (!clean) return;
+  closeSuggestDropdown();
+  artistAbort?.abort();
+  collectionAbort?.abort();
+
+  const s = state.search;
+  s.openCollection = null;
+  s.collectionLoading = false;
+  s.collectionError = null;
+  if (state.view && state.view !== "search") {
+    s.artistReturnView = state.view;
+  }
+  s.artistPendingName = clean;
+  s.openArtist = null;
+  s.artistError = null;
+
+  if (isAppOffline()) {
+    const needle = normalizeSearchText(clean);
+    const localPool = [...offlineTracks(), ...favoriteTracks()];
+    const seen = new Set();
+    const localSongs = [];
+    for (const tr of localPool) {
+      if (!tr?.uid || seen.has(tr.uid)) continue;
+      if (isAppOffline() && !isOfflineSaved(tr.uid)) continue;
+      if (normalizeSearchText(tr.artist || "").includes(needle)) {
+        seen.add(tr.uid);
+        localSongs.push(tr);
+      }
+    }
+    s.artistLoading = false;
+    s.openArtist = {
+      name: clean,
+      artwork: localSongs[0]?.artwork || "",
+      songs: localSongs,
+      albums: [],
+      singles: [],
+      offline: true,
+    };
+    navigateTo("search");
+    renderSearch();
+    window.scrollTo({ top: 0, behavior: "smooth" });
+    return;
+  }
+
+  const controller = new AbortController();
+  artistAbort = controller;
+  s.artistLoading = true;
+  navigateTo("search");
+  renderSearch();
+  window.scrollTo({ top: 0, behavior: "smooth" });
+
+  try {
+    const profile = await fetchArtistProfile(clean, { signal: controller.signal });
+    if (controller.signal.aborted) return;
+    s.openArtist = profile;
+  } catch (error) {
+    if (controller.signal.aborted || error?.name === "AbortError") return;
+    s.artistError = apiErrorMessage(error, "abrir la página del artista");
+  } finally {
+    if (!controller.signal.aborted) {
+      s.artistLoading = false;
       renderSearch();
     }
   }
@@ -2436,13 +2603,49 @@ function handleClick(event) {
       break;
     }
     case "play-collection": {
-      const tracks = state.search.openCollection?.tracks || [];
-      if (tracks.length) playList(tracks, 0);
+      const col = state.search.openCollection;
+      const tracks = col?.tracks || [];
+      if (tracks.length) {
+        playList(tracks, 0);
+        toast(`Reproduciendo ${col?.kind === "album" ? "álbum" : "lista"} (${tracks.length} canciones en cola)`, "info", 2400);
+      }
       break;
     }
     case "shuffle-collection": {
       const tracks = state.search.openCollection?.tracks || [];
       if (tracks.length) playShuffled(tracks);
+      break;
+    }
+    case "close-artist": {
+      artistAbort?.abort();
+      const returnView = state.search.artistReturnView;
+      state.search.openArtist = null;
+      state.search.artistLoading = false;
+      state.search.artistError = null;
+      state.search.artistReturnView = "";
+      if (returnView && returnView !== "search" && !state.search.ran) {
+        navigateTo(returnView);
+      } else {
+        renderSearch();
+      }
+      break;
+    }
+    case "play-artist": {
+      const songs = state.search.openArtist?.songs || [];
+      if (songs.length) playList(songs, 0);
+      break;
+    }
+    case "shuffle-artist": {
+      const songs = state.search.openArtist?.songs || [];
+      if (songs.length) playShuffled(songs);
+      break;
+    }
+    case "radio-artist": {
+      const songs = state.search.openArtist?.songs || [];
+      if (songs.length) {
+        playTrackAsMix(songs[0]);
+        toast(`Creando radio de ${state.search.openArtist?.name || "artista"}…`, "info", 2400);
+      }
       break;
     }
     case "page-prev":

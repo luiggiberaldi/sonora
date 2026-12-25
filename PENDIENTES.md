@@ -13,7 +13,7 @@
 | P-003 | Decidir si se activa el hook `githooks/pre-commit` (`git config core.hooksPath githooks`) para validar la documentación en cada commit | CASO-001, 2026-12-22 | Hecho (2026-12-22) |
 | P-004 | Decidir el alcance de la [corrección general](docs/propuestas/2026-12-22-correccion-general-sonora.md) | CASO-002, 2026-12-22 | En curso (Fases 1, 2 y 3 aplicadas) |
 | P-005 | Evaluar [velocidad sin pérdida de calidad ni fluidez](docs/propuestas/2026-12-22-velocidad-y-calidad-audio.md) | CASO-003, 2026-12-22 | En curso (PC/Web completo; falta probar en dispositivos) |
-| P-006 | Definir y construir la [Estación Sonora](docs/plans/2026-12-22-estacion-control-sonora.md) (control de acceso, presencia online en vivo, demo seguro de 7 días y baneo) | Auditoría `/auditar-sonora`, 2026-12-22 | Pendiente de decisión |
+| P-006 | Definir y construir la [Estación Sonora](docs/plans/2026-12-22-estacion-control-sonora.md) (mensualidades `+30 días`, Video apagado de fábrica activable, demo 3 días, presencia y baneo) | Auditoría `/auditar-sonora`, 2026-12-22 | Pendiente de decisión |
 | P-007 | Construir la [Zona Video en Sonora](docs/plans/2026-12-23-zona-video-sonora.md) (estilo YouTube sin anuncios ni cuenta, ventana flotante en PC/Android y Ver juntos en Sala Sonora) | Auditoría `/auditar-sonora`, 2026-12-23 | Hecho (2026-12-23 · `v1.0.33` compilada en `.exe` y `.apk`) |
 
 ---
@@ -30,9 +30,9 @@ Las [pruebas reales](docs/auditorias/AUDITORIA-VELOCIDAD-AUDIO-2026-12-22.md) si
 
 ---
 
-## P-006 · Estación Sonora (control de acceso, presencia en vivo, demo 7 días y baneo)
+## P-006 · Estación Sonora (mensualidades, Video activable, demo 3 días y baneo)
 
-Plan guardado en [docs/plans/2026-12-22-estacion-control-sonora.md](docs/plans/2026-12-22-estacion-control-sonora.md). Incluye **demo inteligente de 7 días** con reloj en servidor (Supabase), huella cifrada del dispositivo en Android/Windows (resiste reinstalación y cambio de hora), antitrampa en modo avión y botones rápidos en la Estación (`+7 días`, `Aprobar permanente`, `Banear`, interruptor de Auto-Demo). Falta decidir: (1) nivel de control (**Opción A/B/C**), (2) si el demo entra automático o solo con llave demo, y (3) si la Estación muestra solo estado o también reproducción en vivo. Sin impacto en calidad de audio, velocidad ni biblioteca local.
+Plan actualizado el 2026-12-25 en [docs/plans/2026-12-22-estacion-control-sonora.md](docs/plans/2026-12-22-estacion-control-sonora.md). Incluye **prueba gratis inteligente de 3 días** con reloj en servidor (Supabase), **lógica de mensualidad** (`+30 días` / `+3 meses` / `+1 año` / `Permanente` sin cambiar de llave ni borrar biblioteca), **Zona Video desactivada de fábrica** con interruptor individual por usuario (`Video ON/OFF`) e interruptor global de emergencia, huella cifrada del dispositivo en Android/Windows (resiste reinstalación y cambio de hora) y antitrampa en modo avión. Falta decidir: (1) nivel de control (**Opción A/B/C**), (2) si la prueba de 3 días entra por Auto-Demo o solo llave demo, (3) si sin Video queda invisible o con candado `Video 🔒`, y (4) si la Estación muestra información mínima o extendida. Sin impacto en calidad de audio, velocidad ni biblioteca local.
 
 ---
 

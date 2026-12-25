@@ -150,7 +150,8 @@ export function normalizeLocal(raw) {
   const id = String(raw?.id || "");
   const title = String(raw?.title || "Sin título").replace(/\s+/g, " ").trim() || "Sin título";
   const artist = String(raw?.artist || "YouTube").trim();
-  const artwork = typeof raw?.artwork === "string" ? raw.artwork.trim() : "";
+  const rawArt = typeof raw?.artwork === "string" ? raw.artwork.trim() : "";
+  const artwork = rawArt || (id ? `https://i.ytimg.com/vi/${encodeURIComponent(id)}/hqdefault.jpg` : "");
   return {
     uid: `${source}:${id}`,
     source,
@@ -417,6 +418,32 @@ export async function fetchCollection(id, { signal } = {}) {
     subtitle: String(data?.subtitle || ""),
     artwork: String(data?.artwork || ""),
     tracks,
+  };
+}
+
+export async function fetchArtistProfile(name, { signal } = {}) {
+  const clean = String(name || "").replace(/\s*-\s*Topic$/i, "").trim();
+  if (!clean) throw new ApiError("Falta el nombre del artista.", "http");
+  const params = new URLSearchParams({ name: clean });
+  const response = await fetch(`${getBackendBase()}/api/artist?${params}`, {
+    signal,
+    headers: { Accept: "application/json" },
+  });
+  const data = await response.json().catch(() => null);
+  if (!response.ok) {
+    throw new ApiError(data?.detail || "No se pudo abrir la página del artista.", "http");
+  }
+  const songs = (Array.isArray(data?.songs) ? data.songs : [])
+    .map(normalizeLocal)
+    .filter((track) => track.id && track.streamUrl);
+  const albums = (Array.isArray(data?.albums) ? data.albums : []).map(normalizeCollection).filter(Boolean);
+  const singles = (Array.isArray(data?.singles) ? data.singles : []).map(normalizeCollection).filter(Boolean);
+  return {
+    name: String(data?.name || clean),
+    artwork: String(data?.artwork || albums[0]?.artwork || songs[0]?.artwork || ""),
+    songs,
+    albums,
+    singles,
   };
 }
 

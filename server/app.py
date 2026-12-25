@@ -66,7 +66,7 @@ CACHE_DIR = DATA_DIR / "cache"
 AUDIO_CACHE_DIR = CACHE_DIR / "audio"
 YTDLP_CACHE_DIR = CACHE_DIR / "ytdlp"
 
-APP_VERSION = "1.1.1"
+APP_VERSION = "1.1.2"
 SOURCES = ("youtube",)
 YT_ID_RE = re.compile(r"^[A-Za-z0-9_-]{6,20}$")
 ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
@@ -2432,6 +2432,104 @@ async def api_collection(id: str = Query("")) -> dict[str, Any]:
         oldest = sorted(_collection_cache.items(), key=lambda item: item[1][0])[: len(_collection_cache) - COLLECTION_CACHE_MAX]
         for k, _ in oldest:
             _collection_cache.pop(k, None)
+    return {**data, "cached": False}
+
+
+_artist_cache: dict[str, tuple[float, dict[str, Any]]] = {}
+ARTIST_CACHE_TTL = 1800.0
+ARTIST_CACHE_MAX = 80
+_SINGLE_EP_RE = re.compile(r"\b(sencillo|single|ep)\b", re.IGNORECASE)
+
+
+def _ytm_browse_artist(artist_name: str) -> dict[str, Any]:
+    clean = re.sub(r"\s*-\s*Topic$", "", (artist_name or "").strip(), flags=re.IGNORECASE).strip()[:120]
+    if not clean:
+        raise ValueError("Falta el nombre del artista.")
+    needle = clean.lower()
+
+    songs_data = _ytm_search(clean, filter_name="songs", limit=20)
+    albums_data = _ytm_search(clean, filter_name="albums", limit=24)
+
+    raw_songs = [t for t in (songs_data.get("results") or []) if isinstance(t, dict) and t.get("id")]
+    raw_albums = [c for c in (albums_data.get("collections") or []) if isinstance(c, dict) and c.get("id")]
+
+    # Prioriza canciones y álbumes cuyo artista coincide con el nombre buscado.
+    def _artist_match(item: dict[str, Any]) -> int:
+        a = str(item.get("artist") or item.get("subtitle") or "").lower()
+        if not a:
+            return 0
+        if needle in a:
+            return 2
+        first_word = needle.split(" ")[0]
+        return 1 if len(first_word) >= 3 and first_word in a else 0
+
+    raw_songs.sort(key=lambda t: (_artist_match(t), int(t.get("playCount") or 0)), reverse=True)
+    raw_albums.sort(key=lambda c: _artist_match(c), reverse=True)
+
+    seen_song: set[str] = set()
+    songs: list[dict[str, Any]] = []
+    for t in raw_songs:
+        tid = str(t.get("id") or "")
+        if tid and tid not in seen_song:
+            seen_song.add(tid)
+            songs.append(t)
+            if len(songs) >= 18:
+                break
+
+    albums: list[dict[str, Any]] = []
+    singles: list[dict[str, Any]] = []
+    seen_col: set[str] = set()
+    for c in raw_albums:
+        cid = str(c.get("id") or "")
+        if not cid or cid in seen_col:
+            continue
+        seen_col.add(cid)
+        sub = str(c.get("subtitle") or "")
+        if _SINGLE_EP_RE.search(sub):
+            singles.append(c)
+        else:
+            albums.append(c)
+
+    artwork = ""
+    for pool in (albums, songs, singles):
+        for it in pool:
+            art = str(it.get("artwork") or "").strip()
+            if art:
+                artwork = art
+                break
+        if artwork:
+            break
+
+    return {
+        "ok": True,
+        "name": clean,
+        "artwork": artwork,
+        "songs": songs,
+        "albums": albums[:18],
+        "singles": singles[:16],
+    }
+
+
+@app.get("/api/artist")
+async def api_artist(name: str = Query("")) -> dict[str, Any]:
+    clean = re.sub(r"\s*-\s*Topic$", "", (name or "").strip(), flags=re.IGNORECASE).strip()[:120]
+    if not clean:
+        raise HTTPException(status_code=400, detail="Falta el nombre del artista.")
+    key = clean.lower()
+    now = time.time()
+    cached = _artist_cache.get(key)
+    if cached and now - cached[0] < ARTIST_CACHE_TTL:
+        return {**cached[1], "cached": True}
+    try:
+        data = await asyncio.to_thread(_ytm_browse_artist, clean)
+    except Exception as exc:  # noqa: BLE001
+        log.warning("No se pudo cargar artista %r: %s", clean, exc)
+        raise HTTPException(status_code=502, detail="No se pudo cargar la página del artista.") from exc
+    _artist_cache[key] = (time.time(), data)
+    if len(_artist_cache) > ARTIST_CACHE_MAX:
+        oldest = sorted(_artist_cache.items(), key=lambda item: item[1][0])[: len(_artist_cache) - ARTIST_CACHE_MAX]
+        for k, _ in oldest:
+            _artist_cache.pop(k, None)
     return {**data, "cached": False}
 
 

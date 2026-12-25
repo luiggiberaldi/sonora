@@ -103,8 +103,19 @@ export function sourcePill(source, extraClass = "") {
   return `<span class="source-pill source-${source}${extraClass ? " " + extraClass : ""}"><span class="source-dot ${source}"></span>${escapeHtml(label)}</span>`;
 }
 
-export function artBox(url, className = "", alt = "", uid = "") {
+export function resolveArtworkUrl(url, uid = "") {
   const safeUrl = typeof url === "string" ? url.trim() : "";
+  if (safeUrl) return safeUrl;
+  const rawUid = typeof uid === "string" ? uid.trim() : "";
+  if (rawUid.startsWith("youtube:")) {
+    const ytId = rawUid.slice("youtube:".length).trim();
+    if (ytId) return `https://i.ytimg.com/vi/${encodeURIComponent(ytId)}/hqdefault.jpg`;
+  }
+  return "";
+}
+
+export function artBox(url, className = "", alt = "", uid = "") {
+  const safeUrl = resolveArtworkUrl(url, uid);
   const uidAttr = uid ? ` data-offline-art-uid="${escapeHtml(uid)}"` : "";
   const img = safeUrl
     ? `<img src="${escapeHtml(safeUrl)}" alt="${escapeHtml(alt)}" loading="lazy" decoding="async" referrerpolicy="no-referrer"${uidAttr}>`

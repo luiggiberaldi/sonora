@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="es" data-accent="lime">
+<html lang="es" data-accent="coral">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
@@ -17,6 +17,14 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500..800&family=DM+Sans:ital,opsz,wght@0,9..40,400..700;1,9..40,400..600&display=swap" rel="stylesheet">
+  <script>
+    try {
+      var _s = JSON.parse(localStorage.getItem("sonora:v1:settings") || "{}");
+      if (_s && ["coral", "lime", "cyan", "orchid"].indexOf(_s.accent) >= 0) {
+        document.documentElement.dataset.accent = _s.accent;
+      }
+    } catch (_) {}
+  </script>
   <link rel="stylesheet" href="./css/base.css">
   <link rel="stylesheet" href="./css/layout.css">
   <link rel="stylesheet" href="./css/components.css">
