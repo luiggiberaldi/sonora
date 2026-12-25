@@ -15,6 +15,8 @@
 | P-005 | Evaluar [velocidad sin pérdida de calidad ni fluidez](docs/propuestas/2026-12-22-velocidad-y-calidad-audio.md) | CASO-003, 2026-12-22 | En curso (PC/Web completo; falta probar en dispositivos) |
 | P-006 | Definir y construir la [Estación Sonora](docs/plans/2026-12-22-estacion-control-sonora.md) (mensualidades `+30 días`, Video apagado de fábrica activable, demo 3 días, presencia y baneo) | Auditoría `/auditar-sonora`, 2026-12-22 | Pendiente de decisión |
 | P-007 | Construir la [Zona Video en Sonora](docs/plans/2026-12-23-zona-video-sonora.md) (estilo YouTube sin anuncios ni cuenta, ventana flotante en PC/Android y Ver juntos en Sala Sonora) | Auditoría `/auditar-sonora`, 2026-12-23 | Hecho (2026-12-23 · `v1.0.33` compilada en `.exe` y `.apk`) |
+| P-008 | Descarga de álbum/playlist completa en 1 toque y «Descargas inteligentes» automáticas en Wi-Fi | Propuesta de mejoras Spotify/YTM, 2026-12-25 | Pendiente |
+| P-009 | Reproducción de archivos locales (MP3/FLAC) y compartir playlists por enlace/código corto | Propuesta de mejoras Spotify/YTM, 2026-12-25 | Pendiente |
 
 ---
 
@@ -33,6 +35,18 @@ Las [pruebas reales](docs/auditorias/AUDITORIA-VELOCIDAD-AUDIO-2026-12-22.md) si
 ## P-006 · Estación Sonora (mensualidades, Video activable, demo 3 días y baneo)
 
 Plan actualizado el 2026-12-25 en [docs/plans/2026-12-22-estacion-control-sonora.md](docs/plans/2026-12-22-estacion-control-sonora.md). Incluye **prueba gratis inteligente de 3 días** con reloj en servidor (Supabase), **lógica de mensualidad** (`+30 días` / `+3 meses` / `+1 año` / `Permanente` sin cambiar de llave ni borrar biblioteca), **Zona Video desactivada de fábrica** con interruptor individual por usuario (`Video ON/OFF`) e interruptor global de emergencia, huella cifrada del dispositivo en Android/Windows (resiste reinstalación y cambio de hora) y antitrampa en modo avión. Falta decidir: (1) nivel de control (**Opción A/B/C**), (2) si la prueba de 3 días entra por Auto-Demo o solo llave demo, (3) si sin Video queda invisible o con candado `Video 🔒`, y (4) si la Estación muestra información mínima o extendida. Sin impacto en calidad de audio, velocidad ni biblioteca local.
+
+---
+
+## P-008 · Descarga de álbum/playlist completa y «Descargas inteligentes»
+
+Añadir botón directo **«Descargar álbum completo»** dentro de la vista de álbumes/colecciones (reutilizando `downloadTracksBatch` con barra de progreso y cancelación limpia) y una opción opcional en Ajustes de **Descargas inteligentes** (descarga automática en Wi-Fi de tus últimas 20 canciones más repetidas con límite configurable de espacio).
+
+---
+
+## P-009 · Archivos de música locales (MP3/FLAC) y compartir playlists
+
+Permitir importar y reproducir archivos de audio locales guardados en el dispositivo (MP3, FLAC, M4A, OGG/OPUS) integrándolos con el ecualizador de 10 bandas y playlists, y añadir un botón **«Compartir lista»** que genere un código/enlace corto cifrado (vía el relay E2E existente en `js/transfer.js`) para enviar una playlist por WhatsApp.
 
 ---
 
