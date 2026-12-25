@@ -19,6 +19,7 @@ function offlineSourcePill(track) {
 
 export const SOURCE_LABEL = {
   youtube: "YouTube",
+  local: "Archivo local",
 };
 
 // Micro-vibración táctil nativa en Android (respeta el ajuste de vibración del sistema).

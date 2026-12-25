@@ -35,6 +35,8 @@ export const DEFAULT_SETTINGS = {
   repeat: "off",
   discoverMode: "personalized",
   discoverRegion: "latam_intl",
+  smartDownloads: false,
+  smartDownloadsLimit: 20,
 };
 
 function isTrackLike(track) {
@@ -43,8 +45,8 @@ function isTrackLike(track) {
       typeof track === "object" &&
       track.uid &&
       track.title &&
-      track.streamUrl &&
-      track.source === "youtube"
+      (track.source === "youtube" || track.source === "local") &&
+      (track.streamUrl || track.source === "local")
   );
 }
 
@@ -61,6 +63,7 @@ function sanitizeSettings(raw) {
     bands = [b[0], b[0], (b[0] + b[1]) / 2, b[1], (b[1] + b[2]) / 2, b[2], (b[2] + b[3]) / 2, b[3], (b[3] + b[4]) / 2, b[4]];
   }
   const rawBackend = typeof src.backendUrl === "string" ? src.backendUrl.trim() : "";
+  const smartLimit = [10, 20, 35, 50].includes(Number(src.smartDownloadsLimit)) ? Number(src.smartDownloadsLimit) : 20;
   return {
     backendUrl: /^https?:\/\/[^\s]+$/i.test(rawBackend) ? rawBackend.replace(/\/+$/, "") : "",
     accent: accentIds.includes(src.accent) ? src.accent : "coral",
@@ -79,6 +82,8 @@ function sanitizeSettings(raw) {
     repeat: ["off", "all", "one"].includes(src.repeat) ? src.repeat : "off",
     discoverMode: src.discoverMode === "global" ? "global" : "personalized",
     discoverRegion: ["latam_intl", "latam", "us", "world"].includes(src.discoverRegion) ? src.discoverRegion : "latam_intl",
+    smartDownloads: src.smartDownloads === true,
+    smartDownloadsLimit: smartLimit,
   };
 }
 
@@ -210,6 +215,42 @@ export function extractArtistsFromTrack(track) {
     primaryName: primary,
     secondary: secondaryList,
   };
+}
+
+const NON_MUSIC_NOISE_RE =
+  /\b(how\s+to\s+play|guitar\s+lesson|piano\s+lesson|drum\s+lesson|bass\s+lesson|tutorial|lecci[oó]n|guitar\s+cover|drum\s+cover|bass\s+cover|piano\s+cover|vocal\s+cover|fingerstyle\s+cover|karaoke|reaction|reacci[oó]n|tribute\s+band|tributo|backing\s+track|playthrough|guitar\s+tabs?|chords?\s+lesson|acordes|como\s+tocar|c[oó]mo\s+tocar)\b/i;
+
+/**
+ * Detecta videos de tutoriales, covers amateur, reacciones o karaoke que no son
+ * música oficial del artista.
+ */
+export function isNonMusicNoiseTitle(title, artist = "") {
+  const hay = `${String(title || "")} ${String(artist || "")}`;
+  return NON_MUSIC_NOISE_RE.test(hay);
+}
+
+/**
+ * Comprueba estrictamente si una pista pertenece al artista indicado (como
+ * artista principal o colaborador real), rechazando tutoriales, covers y
+ * canales no relacionados.
+ */
+export function matchesArtistStrict(track, targetArtist) {
+  const targetKey = normalizeArtistKey(targetArtist);
+  if (!targetKey || !track) return false;
+  if (isNonMusicNoiseTitle(track.title, track.artist) && !NON_MUSIC_NOISE_RE.test(String(targetArtist || ""))) {
+    return false;
+  }
+  const { primaryKey, secondary } = extractArtistsFromTrack(track);
+  const keys = [primaryKey, ...secondary.map((s) => s.key)].filter(Boolean);
+  for (const k of keys) {
+    if (k === targetKey) return true;
+    // Coincidencia por frase completa con fronteras de palabra (ej. "bad bunny" dentro de "bad bunny y jhayco")
+    if (targetKey.length >= 4) {
+      const escaped = targetKey.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      if (new RegExp(`(^|\\s)${escaped}(\\s|$)`).test(k)) return true;
+    }
+  }
+  return false;
 }
 
 export function currentTimeSlot(date = new Date()) {

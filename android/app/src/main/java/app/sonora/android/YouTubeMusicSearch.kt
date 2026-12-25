@@ -348,6 +348,26 @@ object YouTubeMusicSearch {
     private val artistCache = ConcurrentHashMap<String, Pair<Long, JSONObject>>()
     private val singleEpRegex = Regex("\\b(sencillo|single|ep)\\b", RegexOption.IGNORE_CASE)
 
+    private val nonMusicNoiseRegex = Regex(
+        "\\b(how\\s+to\\s+play|guitar\\s+lesson|piano\\s+lesson|drum\\s+lesson|bass\\s+lesson|" +
+            "tutorial|lecci[oó]n|guitar\\s+cover|drum\\s+cover|bass\\s+cover|piano\\s+cover|" +
+            "vocal\\s+cover|fingerstyle\\s+cover|karaoke|reaction|reacci[oó]n|tribute\\s+band|" +
+            "tributo|backing\\s+track|playthrough|guitar\\s+tabs?|chords?\\s+lesson|acordes|c[oó]mo\\s+tocar)\\b",
+        RegexOption.IGNORE_CASE
+    )
+
+    private fun normArtistToken(text: String): String {
+        val decomposed = java.text.Normalizer.normalize(text, java.text.Normalizer.Form.NFD)
+        val noAccents = decomposed.replace(Regex("\\p{InCombiningDiacriticalMarks}+"), "")
+        return noAccents
+            .replace(Regex("\\s*[-–—]\\s*topic$", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("\\s*(?:vevo|official|oficial)$", RegexOption.IGNORE_CASE), "")
+            .lowercase()
+            .replace(Regex("[^a-z0-9\\s&+]+"), " ")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+    }
+
     fun browseArtist(artistName: String): Pair<Boolean, JSONObject> {
         val clean = artistName.replace(Regex("\\s*-\\s*Topic$", RegexOption.IGNORE_CASE), "").trim().take(120)
         if (clean.isEmpty()) throw IllegalArgumentException("Falta el nombre del artista.")
@@ -357,16 +377,22 @@ object YouTubeMusicSearch {
             if (now - ts < COLLECTION_TTL_MS) return true to JSONObject(data.toString())
         }
 
-        val needle = key
-        val firstWord = needle.split(" ").firstOrNull().orEmpty()
+        val needle = normArtistToken(clean)
+        val needleRegex = if (needle.isNotEmpty()) Regex("(?:^|\\s)${Regex.escape(needle)}(?:\\s|$)") else null
+        val targetHasNoise = nonMusicNoiseRegex.containsMatchIn(clean)
+
         fun matchScore(obj: JSONObject): Int {
-            val a = (obj.optString("artist").ifEmpty { obj.optString("subtitle") }).lowercase()
-            if (a.isEmpty()) return 0
-            if (a.contains(needle)) return 2
-            return if (firstWord.length >= 3 && a.contains(firstWord)) 1 else 0
+            val hay = "${obj.optString("title")} ${obj.optString("artist")}"
+            if (!targetHasNoise && nonMusicNoiseRegex.containsMatchIn(hay)) return -1
+            val a = normArtistToken(obj.optString("artist").ifEmpty { obj.optString("subtitle") })
+            if (a.isEmpty() || needle.isEmpty()) return 0
+            if (a == needle) return 3
+            if (needleRegex != null && needleRegex.containsMatchIn(a)) return 2
+            if (needle.length >= 5 && a.contains(needle)) return 2
+            return 0
         }
 
-        val songsResp = try { search(clean, "songs", 20, "").second } catch (_: Exception) { JSONObject() }
+        val songsResp = try { search(clean, "songs", 24, "").second } catch (_: Exception) { JSONObject() }
         val albumsResp = try { search(clean, "albums", 24, "").second } catch (_: Exception) { JSONObject() }
 
         val rawSongs = mutableListOf<JSONObject>()
@@ -377,11 +403,13 @@ object YouTubeMusicSearch {
                 if (it.optString("id").isNotEmpty()) rawSongs.add(it)
             }
         }
-        rawSongs.sortByDescending { matchScore(it) }
+        val strictSongs = rawSongs.filter { matchScore(it) >= 2 }
+        val poolSongs = (if (strictSongs.isNotEmpty()) strictSongs else rawSongs.filter { matchScore(it) >= 0 })
+            .sortedByDescending { matchScore(it) }
 
         val songsOut = JSONArray()
         val seenSongs = HashSet<String>()
-        for (it in rawSongs) {
+        for (it in poolSongs) {
             val tid = it.optString("id")
             if (tid.isNotEmpty() && seenSongs.add(tid)) {
                 songsOut.put(it)
@@ -397,12 +425,14 @@ object YouTubeMusicSearch {
                 if (it.optString("id").isNotEmpty()) rawCols.add(it)
             }
         }
-        rawCols.sortByDescending { matchScore(it) }
+        val strictCols = rawCols.filter { matchScore(it) >= 2 }
+        val poolCols = (if (strictCols.isNotEmpty()) strictCols else rawCols.filter { matchScore(it) >= 0 })
+            .sortedByDescending { matchScore(it) }
 
         val albumsOut = JSONArray()
         val singlesOut = JSONArray()
         val seenCols = HashSet<String>()
-        for (c in rawCols) {
+        for (c in poolCols) {
             val cid = c.optString("id")
             if (cid.isEmpty() || !seenCols.add(cid)) continue
             val sub = c.optString("subtitle")

@@ -14,6 +14,7 @@ import {
   extractArtistsFromTrack,
   extractTitleTags,
   favoriteTracks,
+  isNonMusicNoiseTitle,
   normalizeArtistKey,
   offlineTracks,
   state,
@@ -135,6 +136,11 @@ export function scoreCandidate(
   const anchors = sessionAnchors || activeSessionAnchors();
 
   let score = 0;
+
+  // 0. Penalización fuerte a tutoriales, covers amateur, reacciones o karaoke
+  if (isNonMusicNoiseTitle(track.title, track.artist)) {
+    score -= 28;
+  }
 
   // 1. Afinidad histórica con el artista principal (escala logarítmica + retención + afinidad continua)
   const artistStat = artistKey ? taste.artists?.[artistKey] : null;
@@ -880,6 +886,129 @@ export async function getRadioRecommendations(seed, existingUids = new Set(), { 
     }
   }
   return [];
+}
+
+/**
+ * Modo «Descubrir» afinado por el algoritmo del usuario:
+ * en lugar de devolver tendencias genéricas, explora artistas nuevos y vecinos
+ * de co-escucha conectados con el perfil del usuario y la pista actual,
+ * reordenando todo con el motor v2 y filtrando ruido no musical.
+ */
+export async function getDiscoverRecommendations(seed, existingUids = new Set(), { limit = 18 } = {}) {
+  const candidates = [];
+  const seedKey = seed ? extractArtistsFromTrack(seed).primaryKey : "";
+  const taste = state.taste || {};
+  const knownArtists = new Set(Object.keys(taste.artists || {}));
+
+  // 1. Si hay perfil de gustos, recopilar 2-3 semillas variadas (vecinos de co-escucha, búsquedas recientes o artistas top distintos al actual)
+  const jobs = [];
+  if (seed?.id && isLocalSource(seed.source)) {
+    jobs.push(fetchLocalRelated(seed.source, seed.id, { limit: 20 }).catch(() => []));
+  }
+
+  if (hasTasteData()) {
+    const queryArtists = [];
+    const seenKeys = new Set(seedKey ? [seedKey] : []);
+
+    // Vecino de co-escucha de la pista actual
+    if (seedKey && taste.coPlays?.[seedKey]) {
+      const topNeighbor = Object.entries(taste.coPlays[seedKey])
+        .filter(([k]) => k && !seenKeys.has(k))
+        .sort((a, b) => b[1] - a[1])[0];
+      if (topNeighbor) {
+        seenKeys.add(topNeighbor[0]);
+        const name = taste.artists?.[topNeighbor[0]]?.name || topNeighbor[0];
+        if (name) queryArtists.push(cleanArtistName(name));
+      }
+    }
+
+    // Artista de intención de búsqueda reciente
+    const recentSearch = Object.entries(taste.searchIntents || {})
+      .filter(([k, v]) => k && v?.term && !seenKeys.has(k))
+      .sort((a, b) => (b[1].lastAt || 0) - (a[1].lastAt || 0))[0];
+    if (recentSearch) {
+      seenKeys.add(recentSearch[0]);
+      queryArtists.push(cleanArtistName(recentSearch[1].term));
+    }
+
+    // Artistas top con buena retención distintos al actual
+    const topPool = Object.entries(taste.artists || {})
+      .filter(([k, a]) => k && !seenKeys.has(k) && a && a.plays > a.skips)
+      .sort((a, b) => {
+        const sa = Math.log1p(a[1].plays) * expRecency(a[1].lastAt, 24, 0.35);
+        const sb = Math.log1p(b[1].plays) * expRecency(b[1].lastAt, 24, 0.35);
+        return sb - sa;
+      })
+      .slice(0, 10);
+    if (topPool.length) {
+      const pick = topPool[Math.floor(Math.random() * Math.min(6, topPool.length))];
+      if (pick) {
+        seenKeys.add(pick[0]);
+        queryArtists.push(cleanArtistName(pick[1].name || pick[0]));
+      }
+    }
+
+    // Buscar música similar / descubrimiento alrededor de esas semillas
+    for (const name of queryArtists.slice(0, 2)) {
+      jobs.push(searchLocal("youtube", `${name} mix`, { limit: 12 }).catch(() => []));
+    }
+
+    // Añadir también pistas del pool «Para ti» que aún no se han escuchado mucho
+    for (const t of [...(state.forYou?.pool || []), ...(state.forYou?.tracks || [])]) {
+      if (t?.uid && !existingUids.has(t.uid)) candidates.push(t);
+    }
+  }
+
+  if (jobs.length) {
+    const settled = await Promise.all(jobs);
+    for (const list of settled) {
+      if (Array.isArray(list)) candidates.push(...list);
+    }
+  }
+
+  // Filtrar ruido no musical y priorizar artistas nuevos o menos repetidos (exploración real)
+  const cleanCandidates = candidates
+    .filter((t) => t?.uid && !existingUids.has(t.uid) && !isNonMusicNoiseTitle(t.title, t.artist))
+    .map((t) => {
+      const { primaryKey: ak } = extractArtistsFromTrack(t);
+      const plays = ak ? taste.artists?.[ak]?.plays || 0 : 0;
+      return ak && (!knownArtists.has(ak) || plays <= 1) ? { ...t, _exploration: true } : t;
+    });
+
+  // En modo Descubrir evitamos repetir el mismo artista actual al principio
+  const diverseFirst = cleanCandidates.filter((t) => extractArtistsFromTrack(t).primaryKey !== seedKey);
+  const poolToRank = diverseFirst.length >= 6 ? diverseFirst : cleanCandidates;
+
+  const ranked = rankAndDiversify(poolToRank, {
+    excludeUids: existingUids,
+    limit,
+    maxPerArtist: 2,
+    seed,
+    mode: "foryou",
+  });
+  if (ranked.length >= 4) return ranked;
+
+  // Respaldo: tendencias filtradas y reordenadas por el algoritmo del usuario
+  try {
+    const fresh = await fetchYouTubeDiscover({ time: "week", limit: 24 });
+    const filtered = fresh.filter((t) => t?.uid && !existingUids.has(t.uid) && !isNonMusicNoiseTitle(t.title, t.artist));
+    return rankAndDiversify(filtered, { excludeUids: existingUids, limit, maxPerArtist: 2, seed, mode: "foryou" });
+  } catch {
+    return ranked;
+  }
+}
+
+/**
+ * Filtra ruido no musical y adapta una lista de descubrimiento/tendencias
+ * al algoritmo del usuario cuando existe perfil de gustos.
+ */
+export function rankDiscoverShelf(tracks, { excludeUids = new Set(), limit = 12 } = {}) {
+  const clean = (Array.isArray(tracks) ? tracks : []).filter(
+    (t) => t?.uid && !excludeUids.has(t.uid) && !isNonMusicNoiseTitle(t.title, t.artist)
+  );
+  if (!clean.length) return [];
+  if (!hasTasteData()) return clean.slice(0, limit);
+  return rankAndDiversify(clean, { excludeUids, limit, maxPerArtist: 2, mode: "foryou" });
 }
 
 /**

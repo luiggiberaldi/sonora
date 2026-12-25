@@ -728,5 +728,14 @@
 **Casos y errores:** ninguno nuevo.
 **Verificación:** `python3 tools/bump_version.py --check`, `python3 -m py_compile server/app.py`, `node --check`, `npm test` (`28/28`) y `npm run docs:check`.
 
+## 2026-12-25 — Descubrir más adaptado al algoritmo, «Este artista» estricto, P-008 y P-009
 
-
+**Contexto:** el dueño pidió que **Descubrir** se adapte mucho más al algoritmo personal, que **Este artista** muestre únicamente canciones reales de ese artista (sin covers, tutoriales ni terceros), y ejecutar de una vez `P-008` (descarga de álbum/lista completa + Descargas inteligentes en Wi-Fi) y `P-009` (archivos locales MP3/FLAC + compartir listas por código corto cifrado).
+**Cambios:**
+- Filtro estricto «Este artista» y anti-ruido ([js/store.js](js/store.js), [js/audio.js](js/audio.js), [server/app.py](server/app.py), [YouTubeMusicSearch.kt](android/app/src/main/java/app/sonora/android/YouTubeMusicSearch.kt)): añadidos `isNonMusicNoiseTitle` y `matchesArtistStrict` (sin acentos, ignora `- Topic`/`VEVO`, rechaza tutoriales `how to play`, covers amateur, reacciones, tributos y karaoke) aplicados en `tuneQueue("artist")`, `buildOfflineMix("artist")` y en `/api/artist` tanto en PC como en Android.
+- «Descubrir» adaptado al algoritmo ([js/recommender.js](js/recommender.js), [js/audio.js](js/audio.js), [js/views.js](js/views.js)): penalización fuerte (`-28`) a ruido no musical en `scoreCandidate`, nuevo `getDiscoverRecommendations` para `tuneQueue("discover")` (usa co-escucha, búsquedas recientes y artistas afines en vez de tendencias genéricas) y `rankDiscoverShelf` para adaptar las estanterías de exploración en Principal.
+- `P-008` ([js/views.js](js/views.js), [js/offline.js](js/offline.js), [index.html](index.html), [js/overlays.js](js/overlays.js), [js/app.js](js/app.js)): botón **Descargar álbum / Descargar lista** en 1 toque en álbumes y playlists personales, y tarjeta **Descargas inteligentes** en **Ajustes → Datos y privacidad** (solo Wi-Fi, límite configurable 10/20/35/50 con dropdown redondeado y ejecución diferida 18 s tras el arranque).
+- `P-009` ([js/offline.js](js/offline.js), [js/audio.js](js/audio.js), [js/store.js](js/store.js), [js/ui.js](js/ui.js), [js/views.js](js/views.js), [js/overlays.js](js/overlays.js), [index.html](index.html)): importación de archivos locales **MP3, FLAC, M4A, OGG/OPUS, WAV y AAC** desde **Biblioteca → Descargas** (reproducibles con ecualizador de 10 bandas y añadibles a playlists), y botones **Compartir** / **Importar código** en Mis listas usando el cifrado E2E de `js/transfer.js`.
+- [PENDIENTES.md](PENDIENTES.md): `P-008` y `P-009` marcados como `Hecho (2026-12-25)` y movidos a **Hechos**.
+**Casos y errores:** ninguno nuevo.
+**Verificación:** `python3 -m py_compile server/app.py`, `node --check`, `npm test` (`28/28`) y `npm run docs:check` con `android/app/src/main/assets/www/` sincronizado. *No verificado:* compilación de APK en GitHub Actions ni prueba física en Android/Windows todavía.

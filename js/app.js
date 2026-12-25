@@ -30,6 +30,7 @@ import {
   getOfflineArtworkObjectUrl,
   removeOfflineTrack,
   repairMissingOfflineDurations,
+  runSmartDownloads,
   verifyOfflineCacheIntegrity,
 } from "./offline.js";
 import {
@@ -857,12 +858,25 @@ function boot() {
       .catch(() => {});
   }, 1200);
 
+  // Descargas inteligentes en Wi-Fi (P-008): diferido 18 s para cero impacto en el arranque.
+  setTimeout(() => {
+    if (state.settings.smartDownloads) {
+      runSmartDownloads({ force: false, maxPerRun: 4 }).catch(() => {});
+    }
+  }, 18000);
+
   // Manejador de botón/gesto Atrás en Android: cierra paneles, listas o vuelve a Principal antes de salir.
   window.__sonoraHandleBack = () => {
     const cookiesMenu = document.getElementById("cookiesBrowserMenu");
     if (cookiesMenu && !cookiesMenu.hidden) {
       cookiesMenu.hidden = true;
       document.getElementById("cookiesBrowserBtn")?.setAttribute("aria-expanded", "false");
+      return true;
+    }
+    const smartMenu = document.getElementById("smartDownloadsLimitMenu");
+    if (smartMenu && !smartMenu.hidden) {
+      smartMenu.hidden = true;
+      document.getElementById("smartDownloadsLimitBtn")?.setAttribute("aria-expanded", "false");
       return true;
     }
     const openDialogs = [...document.querySelectorAll("dialog[open]")];

@@ -20,7 +20,7 @@ import {
   resetTasteOnly,
   saveSettings,
 } from "./store.js";
-import { clearAllOffline, downloadTracksBatch, formatBytes, totalOfflineBytes } from "./offline.js";
+import { clearAllOffline, downloadTracksBatch, formatBytes, runSmartDownloads, totalOfflineBytes } from "./offline.js";
 import { exportVideoBackupSlice, importVideoBackupSlice } from "./video-store.js";
 import { navigateTo } from "./views.js";
 import {
@@ -1743,6 +1743,40 @@ function syncSettingsUI() {
   syncQueueHint();
   syncAudioQualityUI();
   syncPlaybackLogUI();
+  syncSmartDownloadsUI();
+}
+
+function setSmartDownloadsLimitValue(value) {
+  const num = [10, 20, 35, 50].includes(Number(value)) ? Number(value) : 20;
+  const wrap = el("smartDownloadsLimitDropdown");
+  const labelEl = el("smartDownloadsLimitLabel");
+  const menu = el("smartDownloadsLimitMenu");
+  if (wrap) wrap.dataset.value = String(num);
+  if (labelEl) labelEl.textContent = `Límite: ${num} canciones`;
+  menu?.querySelectorAll("[data-dropdown-value]").forEach((opt) => {
+    const selected = Number(opt.dataset.dropdownValue) === num;
+    opt.classList.toggle("is-selected", selected);
+    opt.setAttribute("aria-selected", String(selected));
+  });
+}
+
+function closeSmartDownloadsDropdown() {
+  const btn = el("smartDownloadsLimitBtn");
+  const menu = el("smartDownloadsLimitMenu");
+  if (menu) menu.hidden = true;
+  if (btn) btn.setAttribute("aria-expanded", "false");
+}
+
+function syncSmartDownloadsUI() {
+  const toggle = el("settingSmartDownloads");
+  if (toggle instanceof HTMLInputElement) toggle.checked = state.settings.smartDownloads === true;
+  const limit = Number(state.settings.smartDownloadsLimit) || 20;
+  setSmartDownloadsLimitValue(limit);
+  const badge = el("smartDownloadsStatus");
+  if (badge) {
+    badge.textContent = state.settings.smartDownloads ? `Activo · ${limit} máx` : "Apagado";
+    badge.dataset.state = state.settings.smartDownloads ? "ok" : "";
+  }
 }
 
 function syncPlaybackLogUI() {
@@ -2400,6 +2434,21 @@ async function handleReceiveBackupUrl(rawInput) {
     const backup = p2pCode
       ? await receiveP2PBackup(p2pCode)
       : await fetchBackupShare(clean);
+    if (backup?.type === "sonora-playlist-v1" && Array.isArray(backup.tracks)) {
+      const created = createPlaylist(String(backup.name || "Lista importada").slice(0, 50));
+      let added = 0;
+      for (const t of backup.tracks) {
+        if (t?.uid && t.title && addToPlaylist(created.id, t)) added += 1;
+      }
+      toast(`Lista «${created.name}» importada con ${added} ${added === 1 ? "canción" : "canciones"}.`, "success", 4200);
+      const panel = el("qrReceivePanel");
+      const inp = el("qrReceiveInput");
+      if (inp instanceof HTMLInputElement) inp.value = "";
+      if (panel) panel.hidden = true;
+      closeDialog(dom.settingsDialog);
+      navigateTo("playlists");
+      return;
+    }
     const favCount = Array.isArray(backup?.favorites) ? backup.favorites.length : 0;
     const plCount = Array.isArray(backup?.playlists) ? backup.playlists.length : 0;
     const histCount = Array.isArray(backup?.history) ? backup.history.length : 0;
@@ -2884,12 +2933,81 @@ export function initOverlays() {
       }
     });
   }
+  const smartToggle = el("settingSmartDownloads");
+  if (smartToggle instanceof HTMLInputElement) {
+    smartToggle.addEventListener("change", () => {
+      state.settings.smartDownloads = smartToggle.checked;
+      saveSettings();
+      syncSmartDownloadsUI();
+      if (smartToggle.checked) {
+        toast("Descargas inteligentes activadas (solo Wi-Fi).", "success", 2800);
+        runSmartDownloads({ force: false, maxPerRun: 4 }).catch(() => {});
+      } else {
+        toast("Descargas inteligentes desactivadas.", "info", 2200);
+      }
+    });
+  }
+  const smartLimitBtn = el("smartDownloadsLimitBtn");
+  const smartLimitMenu = el("smartDownloadsLimitMenu");
+  const smartLimitWrap = el("smartDownloadsLimitDropdown");
+  if (smartLimitBtn && smartLimitMenu) {
+    smartLimitBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const willOpen = smartLimitMenu.hidden;
+      smartLimitMenu.hidden = !willOpen;
+      smartLimitBtn.setAttribute("aria-expanded", String(willOpen));
+    });
+    smartLimitMenu.addEventListener("click", (e) => {
+      const opt = e.target instanceof Element ? e.target.closest("[data-dropdown-value]") : null;
+      if (!opt) return;
+      const val = Number(opt.dataset.dropdownValue) || 20;
+      state.settings.smartDownloadsLimit = [10, 20, 35, 50].includes(val) ? val : 20;
+      saveSettings();
+      syncSmartDownloadsUI();
+      closeSmartDownloadsDropdown();
+    });
+    document.addEventListener("click", (e) => {
+      if (!smartLimitMenu.hidden && smartLimitWrap && !(e.target instanceof Node && smartLimitWrap.contains(e.target))) {
+        closeSmartDownloadsDropdown();
+      }
+    });
+  }
+  const runSmartBtn = el("runSmartDownloadsBtn");
+  if (runSmartBtn) {
+    runSmartBtn.addEventListener("click", async () => {
+      runSmartBtn.disabled = true;
+      toast("Revisando tus canciones más repetidas para descargar…", "info", 2400);
+      try {
+        const res = await runSmartDownloads({ force: true, maxPerRun: 20 });
+        if (res.reason === "offline") {
+          toast("Sin internet: conéctate para sincronizar tus descargas.", "error", 3200);
+        } else if (res.reason === "busy") {
+          toast("Ya hay una sincronización inteligente en curso.", "info", 2400);
+        } else if (res.reason === "up-to-date") {
+          toast(
+            res.totalTargets
+              ? `Tus ${res.totalTargets} canciones más repetidas ya están descargadas.`
+              : "Escucha o marca favoritos para activar las descargas inteligentes.",
+            "info",
+            3400
+          );
+        } else if (res.downloaded > 0) {
+          toast(`Listo: ${res.downloaded} ${res.downloaded === 1 ? "canción guardada" : "canciones guardadas"} automáticamente.`, "success", 4000);
+        } else {
+          toast("No se descargaron nuevas canciones en este momento.", "info", 2800);
+        }
+      } finally {
+        runSmartBtn.disabled = false;
+      }
+    });
+  }
   if (dom.settingsDialog) {
     // Escuchar eventos del chat (escribiendo, cerrar bandeja al enfocar, scroll y burbuja)
     bindChatEnhancements();
   }
   dom.settingsDialog?.addEventListener("close", () => {
     closeCookiesDropdown();
+    closeSmartDownloadsDropdown();
     stopBackupQrScanner();
     stopActiveP2PShare();
     const panel = el("qrSharePanel");

@@ -1068,6 +1068,44 @@
             </div>
           </section>
 
+          <section class="settings-section" aria-labelledby="setSmartDlTitle">
+            <div class="settings-section-head">
+              <h3 id="setSmartDlTitle">Descargas inteligentes</h3>
+              <span class="status-badge" id="smartDownloadsStatus">Apagado</span>
+            </div>
+            <p class="settings-help">Guarda automáticamente en segundo plano (solo con Wi-Fi) tus canciones más repetidas para que siempre estén listas sin internet.</p>
+            <div class="settings-list">
+              <label class="setting-row">
+                <span>
+                  <strong>Activar descargas inteligentes en Wi-Fi</strong>
+                  <small>Descarga hasta tu límite elegido sin usar datos móviles.</small>
+                </span>
+                <span class="switch">
+                  <input id="settingSmartDownloads" type="checkbox">
+                  <span class="switch-track" aria-hidden="true"></span>
+                </span>
+              </label>
+            </div>
+            <div class="settings-actions">
+              <div class="sonora-dropdown" id="smartDownloadsLimitDropdown" data-value="20">
+                <button class="btn btn-ghost btn-sm sonora-dropdown-trigger" type="button" id="smartDownloadsLimitBtn" aria-haspopup="listbox" aria-expanded="false" aria-label="Límite de descargas inteligentes">
+                  <span id="smartDownloadsLimitLabel">Límite: 20 canciones</span>
+                  <span class="sonora-dropdown-chevron" data-icon="chevronDown" aria-hidden="true"></span>
+                </button>
+                <div class="sonora-dropdown-menu" id="smartDownloadsLimitMenu" role="listbox" aria-label="Límite de descargas inteligentes" hidden>
+                  <button class="sonora-dropdown-option" type="button" role="option" aria-selected="false" data-dropdown-value="10"><span>10 canciones (~40 MB)</span></button>
+                  <button class="sonora-dropdown-option is-selected" type="button" role="option" aria-selected="true" data-dropdown-value="20"><span>20 canciones (~80 MB)</span></button>
+                  <button class="sonora-dropdown-option" type="button" role="option" aria-selected="false" data-dropdown-value="35"><span>35 canciones (~140 MB)</span></button>
+                  <button class="sonora-dropdown-option" type="button" role="option" aria-selected="false" data-dropdown-value="50"><span>50 canciones (~200 MB)</span></button>
+                </div>
+              </div>
+              <button class="btn btn-primary btn-sm" type="button" id="runSmartDownloadsBtn">
+                <span data-icon="download"></span> Sincronizar ahora
+              </button>
+            </div>
+            <input id="importLocalAudioInput" type="file" accept="audio/*,.mp3,.flac,.m4a,.ogg,.opus,.wav,.aac" multiple hidden>
+          </section>
+
           <section class="settings-section settings-section--danger" aria-labelledby="setDangerTitle">
             <h3 id="setDangerTitle">Zona de peligro</h3>
             <p class="settings-help">Estas acciones borran información local de forma permanente. Haz un respaldo antes si quieres conservar tus listas.</p>

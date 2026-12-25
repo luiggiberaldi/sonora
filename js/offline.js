@@ -1,7 +1,7 @@
 // Sonora — almacenamiento de audio sin conexión usando Cache API del navegador,
 // con seguimiento en tiempo real de peso, progreso y velocidad de descarga.
 
-import { isOfflineBusy, isOfflineSaved, saveOfflineMeta, state, updateTrackDuration } from "./store.js";
+import { favoriteTracks, isAppOffline, isOfflineBusy, isOfflineSaved, saveOfflineMeta, state, updateTrackDuration } from "./store.js";
 import { fetchLyrics, streamUrlFor } from "./api.js";
 import { emit } from "./bus.js";
 
@@ -676,5 +676,196 @@ export async function verifyOfflineCacheIntegrity() {
     return removed;
   } catch {
     return 0;
+  }
+}
+
+/* --------------------- P-009: Archivos de música locales ---------------------- */
+
+const LOCAL_AUDIO_EXT_RE = /\.(mp3|flac|m4a|aac|ogg|opus|wav|webm)$/i;
+
+function hashLocalFileKey(name, size) {
+  const input = `${String(name || "").toLowerCase()}|${Number(size) || 0}`;
+  let h = 2166136261;
+  for (let i = 0; i < input.length; i += 1) {
+    h ^= input.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return (h >>> 0).toString(36);
+}
+
+function parseLocalFileMeta(filename) {
+  const extMatch = String(filename || "").match(LOCAL_AUDIO_EXT_RE);
+  const codec = extMatch ? extMatch[1].toUpperCase() : "AUDIO";
+  const base = String(filename || "Archivo local").replace(LOCAL_AUDIO_EXT_RE, "").trim();
+  // Quita prefijos de número de pista ("01 - ", "02. ")
+  const cleaned = base.replace(/^\d{1,3}\s*[-._)]\s*/, "").trim();
+  const dashIdx = cleaned.indexOf(" - ");
+  if (dashIdx > 1 && dashIdx < cleaned.length - 3) {
+    return {
+      artist: cleaned.slice(0, dashIdx).trim() || "Archivo local",
+      title: cleaned.slice(dashIdx + 3).trim() || cleaned,
+      codec,
+    };
+  }
+  return {
+    artist: "Archivo local",
+    title: cleaned || "Pista local",
+    codec,
+  };
+}
+
+/**
+ * Importa archivos de audio locales (MP3, FLAC, M4A, OGG/OPUS, WAV, AAC)
+ * directamente a la biblioteca sin conexión (IndexedDB + Cache API), listos
+ * para reproducirse con el ecualizador de 10 bandas y añadirse a playlists.
+ */
+export async function importLocalAudioFiles(fileList) {
+  const files = Array.from(fileList || []);
+  const imported = [];
+  let skipped = 0;
+  if (!files.length) return { imported: 0, skipped: 0, tracks: [] };
+
+  requestPersistentStorageOnce();
+  let cache = null;
+  if (isOfflineSupported()) {
+    try {
+      cache = await caches.open(OFFLINE_CACHE_NAME);
+    } catch {
+      cache = null;
+    }
+  }
+
+  for (const file of files) {
+    const isAudioMime = typeof file?.type === "string" && file.type.startsWith("audio/");
+    const isAudioExt = LOCAL_AUDIO_EXT_RE.test(file?.name || "");
+    if (!file || (!isAudioMime && !isAudioExt) || file.size < 1024) {
+      skipped += 1;
+      continue;
+    }
+
+    const id = `f-${hashLocalFileKey(file.name, file.size)}`;
+    const uid = `local:${id}`;
+    const { title, artist, codec } = parseLocalFileMeta(file.name);
+    const mime = file.type || (codec === "FLAC" ? "audio/flac" : codec === "MP3" ? "audio/mpeg" : "audio/mp4");
+    const duration = await probeBlobDuration(file, 2600);
+
+    try {
+      await idbPutAudio(uid, file, mime);
+      if (cache) {
+        await cache.put(
+          cacheUrlFor(uid),
+          new Response(file, {
+            status: 200,
+            headers: {
+              "Content-Type": mime,
+              "Content-Length": String(file.size),
+            },
+          })
+        );
+      }
+      const track = {
+        uid,
+        id,
+        source: "local",
+        localFile: true,
+        title,
+        artist,
+        album: "Archivos locales",
+        artwork: "",
+        duration,
+        streamUrl: "local-offline",
+        savedAt: Date.now(),
+        sizeBytes: file.size,
+        mimeType: mime,
+        audioInfo: {
+          codec,
+          bitrate: duration > 0 ? Math.round((file.size * 8) / duration / 1000) : 0,
+        },
+      };
+      state.offline.set(uid, track);
+      imported.push(track);
+    } catch {
+      skipped += 1;
+    }
+  }
+
+  if (imported.length) {
+    saveOfflineMeta();
+    emit("offlinechange", { importedLocal: imported.length });
+  }
+  return { imported: imported.length, skipped, tracks: imported };
+}
+
+/* ------------------ P-008: Descargas inteligentes en Wi-Fi -------------------- */
+
+let smartDownloadRunning = false;
+
+export function isSmartDownloadNetworkAllowed() {
+  if (isAppOffline()) return false;
+  try {
+    const conn = navigator?.connection || navigator?.mozConnection || navigator?.webkitConnection;
+    if (!conn) return true;
+    if (conn.saveData === true) return false;
+    const t = String(conn.type || "").toLowerCase();
+    if (t === "cellular" || t === "none") return false;
+    return true;
+  } catch {
+    return true;
+  }
+}
+
+export function getSmartDownloadCandidates(limit = state.settings.smartDownloadsLimit || 20) {
+  const cap = Math.max(5, Math.min(50, Number(limit) || 20));
+  const dismissed = state.taste?.dismissed || {};
+  const scored = new Map();
+
+  for (const entry of Object.values(state.taste?.tracks || {})) {
+    const t = entry?.track;
+    if (!t?.uid || t.source !== "youtube" || dismissed[t.uid]) continue;
+    const plays = Number(entry.plays) || 0;
+    const skips = Number(entry.skips) || 0;
+    const replays = Number(entry.replays) || 0;
+    if (plays < 1 || skips > plays) continue;
+    const score = plays * 2 + replays * 3 + (entry.completionAvg ?? 0.75) * 2;
+    scored.set(t.uid, { track: t, score });
+  }
+
+  for (const fav of favoriteTracks()) {
+    if (!fav?.uid || fav.source !== "youtube" || dismissed[fav.uid]) continue;
+    const existing = scored.get(fav.uid);
+    if (existing) existing.score += 4;
+    else scored.set(fav.uid, { track: fav, score: 4 });
+  }
+
+  return [...scored.values()]
+    .sort((a, b) => b.score - a.score)
+    .slice(0, cap)
+    .map((x) => x.track);
+}
+
+/**
+ * Descarga automáticamente en segundo plano (solo en Wi-Fi) tus canciones más
+ * repetidas hasta el límite configurado en Ajustes.
+ */
+export async function runSmartDownloads({ force = false, maxPerRun = 6 } = {}) {
+  if (smartDownloadRunning) return { ok: false, reason: "busy", downloaded: 0 };
+  if (!force && !state.settings.smartDownloads) return { ok: false, reason: "disabled", downloaded: 0 };
+  if (isAppOffline()) return { ok: false, reason: "offline", downloaded: 0 };
+  if (!force && !isSmartDownloadNetworkAllowed()) return { ok: false, reason: "cellular", downloaded: 0 };
+
+  const limit = Number(state.settings.smartDownloadsLimit) || 20;
+  const candidates = getSmartDownloadCandidates(limit);
+  const pending = candidates.filter((t) => t?.uid && !isOfflineSaved(t.uid) && !isOfflineBusy(t.uid));
+  if (!pending.length) {
+    return { ok: true, reason: "up-to-date", downloaded: 0, totalTargets: candidates.length };
+  }
+
+  smartDownloadRunning = true;
+  try {
+    const slice = force ? pending : pending.slice(0, maxPerRun);
+    const summary = await downloadTracksBatch(slice, { concurrency: 1, delayMs: 1400 });
+    return { ok: true, ...summary, pendingRemaining: Math.max(0, pending.length - slice.length), totalTargets: candidates.length };
+  } finally {
+    smartDownloadRunning = false;
   }
 }

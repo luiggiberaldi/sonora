@@ -15,8 +15,8 @@
 | P-005 | Evaluar [velocidad sin pérdida de calidad ni fluidez](docs/propuestas/2026-12-22-velocidad-y-calidad-audio.md) | CASO-003, 2026-12-22 | En curso (PC/Web completo; falta probar en dispositivos) |
 | P-006 | Definir y construir la [Estación Sonora](docs/plans/2026-12-22-estacion-control-sonora.md) (mensualidades `+30 días`, Video apagado de fábrica activable, demo 3 días, presencia y baneo) | Auditoría `/auditar-sonora`, 2026-12-22 | Pendiente de decisión |
 | P-007 | Construir la [Zona Video en Sonora](docs/plans/2026-12-23-zona-video-sonora.md) (estilo YouTube sin anuncios ni cuenta, ventana flotante en PC/Android y Ver juntos en Sala Sonora) | Auditoría `/auditar-sonora`, 2026-12-23 | Hecho (2026-12-23 · `v1.0.33` compilada en `.exe` y `.apk`) |
-| P-008 | Descarga de álbum/playlist completa en 1 toque y «Descargas inteligentes» automáticas en Wi-Fi | Propuesta de mejoras Spotify/YTM, 2026-12-25 | Pendiente |
-| P-009 | Reproducción de archivos locales (MP3/FLAC) y compartir playlists por enlace/código corto | Propuesta de mejoras Spotify/YTM, 2026-12-25 | Pendiente |
+| P-008 | Descarga de álbum/playlist completa en 1 toque y «Descargas inteligentes» automáticas en Wi-Fi | Propuesta de mejoras Spotify/YTM, 2026-12-25 | Hecho (2026-12-25) |
+| P-009 | Reproducción de archivos locales (MP3/FLAC) y compartir playlists por enlace/código corto | Propuesta de mejoras Spotify/YTM, 2026-12-25 | Hecho (2026-12-25) |
 
 ---
 
@@ -38,20 +38,10 @@ Plan actualizado el 2026-12-25 en [docs/plans/2026-12-22-estacion-control-sonora
 
 ---
 
-## P-008 · Descarga de álbum/playlist completa y «Descargas inteligentes»
-
-Añadir botón directo **«Descargar álbum completo»** dentro de la vista de álbumes/colecciones (reutilizando `downloadTracksBatch` con barra de progreso y cancelación limpia) y una opción opcional en Ajustes de **Descargas inteligentes** (descarga automática en Wi-Fi de tus últimas 20 canciones más repetidas con límite configurable de espacio).
-
----
-
-## P-009 · Archivos de música locales (MP3/FLAC) y compartir playlists
-
-Permitir importar y reproducir archivos de audio locales guardados en el dispositivo (MP3, FLAC, M4A, OGG/OPUS) integrándolos con el ecualizador de 10 bandas y playlists, y añadir un botón **«Compartir lista»** que genere un código/enlace corto cifrado (vía el relay E2E existente en `js/transfer.js`) para enviar una playlist por WhatsApp.
-
----
-
 ## Hechos
 
+- **P-009 — Hecho (2026-12-25):** importación y reproducción de archivos locales (**MP3, FLAC, M4A, OGG/OPUS, WAV, AAC**) desde **Biblioteca → Descargas** (`importLocalAudioFiles` en `js/offline.js`, con ecualizador de 10 bandas y soporte en playlists) y **Compartir / Importar listas por código corto cifrado E2E** (`share-playlist` / `import-shared-playlist` en `js/views.js` y `js/overlays.js`). Registrado en [bitacora.md](bitacora.md).
+- **P-008 — Hecho (2026-12-25):** botón **Descargar álbum / Descargar lista** en 1 toque dentro de álbumes y playlists (`js/views.js`) y **Descargas inteligentes en Wi-Fi** configurables (10 / 20 / 35 / 50 canciones con dropdown redondeado) en **Ajustes → Datos y privacidad** (`js/offline.js`, `js/overlays.js`, `js/app.js`). Registrado en [bitacora.md](bitacora.md).
 - **P-007 — Hecho (2026-12-23):** **Zona Video completa en `v1.0.33`** (PC/Web, Windows `.exe` y Android `.apk`): buscador en español con fechas de publicación (`youtubei`), Página de Canal, Suscripciones unificadas con campanita por canal, Reproductor Pro hasta 8K con audio maestro y Document PiP, Dock-on-Scroll, Comentarios, Descargas offline, Algoritmo Video v2, respaldo/Takeout unificado Música + Video y arnés automático de video (`scripts/test-video.mjs`, `28/28` pruebas en verde). Compilados `dist/Sonora-Setup-1.0.33.exe` y `dist/Sonora-v1.0.33.apk`. Registrado en [bitacora.md](bitacora.md).
 - **P-003 — Hecho (2026-12-22):** activado el guardia automático `githooks/pre-commit` (`git config core.hooksPath githooks`) para validar enlaces y documentación antes de cada commit. Registrado en [bitacora.md](bitacora.md).
 - **P-001 — Hecho (2026-12-22):** `ERR-001` verificado y cerrado con `server/cookies.txt` local activo (ignorado en `.gitignore`): 3 de 3 canciones públicas resueltas al primer intento en OPUS (`131–133 kbps`), cero reintentos anti-bot y mediana de resolución en `3,87 s`. Registrado en [docs/ERRORES.md](docs/ERRORES.md) y [bitacora.md](bitacora.md).

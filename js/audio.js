@@ -13,13 +13,15 @@ import {
   recordTasteSignal,
   isOfflineSaved,
   isAppOffline,
+  cleanArtistName,
+  matchesArtistStrict,
   normalizeArtistKey,
   offlineTracks,
   updateTrackDuration,
 } from "./store.js";
 import { emit } from "./bus.js";
-import { fetchAudioInfo, fetchYouTubeDiscover, getBackendBase, getLastAudioMeta, prefetchLocalTrack, searchLocal, streamUrlFor } from "./api.js";
-import { getRadioRecommendations, rerankQueueTail, warmUpRelated } from "./recommender.js";
+import { fetchArtistProfile, fetchAudioInfo, getBackendBase, getLastAudioMeta, prefetchLocalTrack, searchLocal, streamUrlFor } from "./api.js";
+import { getDiscoverRecommendations, getRadioRecommendations, rerankQueueTail, warmUpRelated } from "./recommender.js";
 import { getOfflineObjectUrl } from "./offline.js";
 import { SOURCE_LABEL, toast } from "./ui.js";
 
@@ -642,9 +644,12 @@ function buildOfflineMix(seed, excludeUids = new Set(), { mode = "balanced", lim
   }
 
   const seedArtist = normalizeArtistKey(seed?.artist || "");
-  if (mode === "artist" && seedArtist) {
-    const sameArtist = all.filter((t) => normalizeArtistKey(t.artist) === seedArtist);
+  if (mode === "artist" && seed?.artist) {
+    const strict = all.filter((t) => matchesArtistStrict(t, seed.artist));
+    if (strict.length) return strict.slice(0, limit);
+    const sameArtist = seedArtist ? all.filter((t) => normalizeArtistKey(t.artist) === seedArtist) : [];
     if (sameArtist.length) return sameArtist.slice(0, limit);
+    return [];
   }
 
   // Modo equilibrado: prioriza mismo artista descargado al inicio y luego el resto por reproducciones.
@@ -1453,10 +1458,15 @@ export function loadIndex(
     notifySyncHost("track-load");
   };
 
-  if (offline) {
+  if (offline || track.source === "local") {
     getOfflineObjectUrl(track.uid).then((blobUrl) => {
       if (blobUrl) startSource(blobUrl, true);
-      else if (!isAppOffline()) startSource(streamUrlFor(track), false);
+      else if (track.source === "local") {
+        p.playing = false;
+        p.buffering = false;
+        emitPlayerState();
+        toast("Este archivo local ya no está en el dispositivo.", "error", 3600);
+      } else if (!isAppOffline()) startSource(streamUrlFor(track), false);
       else {
         p.playing = false;
         p.buffering = false;
@@ -1820,12 +1830,36 @@ export async function tuneQueue(mode = "balanced") {
     if (isAppOffline()) {
       nextTracks = buildOfflineMix(seed, exclude, { mode, limit: 60 });
     } else if (mode === "artist" && seed.artist) {
-      const cleanArtist = seed.artist.replace(/\s*-\s*Topic$/i, "").trim();
-      const found = await searchLocal("youtube", cleanArtist, { limit: 18 });
-      nextTracks = found.filter((t) => t?.uid && !exclude.has(t.uid));
+      const cleanArtist = cleanArtistName(seed.artist);
+      const collected = [];
+      const seen = new Set(exclude);
+      const pushStrict = (list) => {
+        for (const t of list || []) {
+          if (!t?.uid || seen.has(t.uid)) continue;
+          if (!matchesArtistStrict(t, cleanArtist)) continue;
+          seen.add(t.uid);
+          collected.push(t);
+        }
+      };
+      // 1. Perfil oficial del artista (/api/artist, ya filtrado en servidor)
+      try {
+        const profile = await fetchArtistProfile(cleanArtist);
+        pushStrict(profile?.songs || []);
+      } catch {
+        /* fallback a búsqueda directa */
+      }
+      // 2. Complemento con búsqueda directa filtrada estrictamente por el mismo artista
+      if (collected.length < 14) {
+        try {
+          const found = await searchLocal("youtube", cleanArtist, { limit: 24 });
+          pushStrict(found);
+        } catch {
+          /* noop */
+        }
+      }
+      nextTracks = collected;
     } else if (mode === "discover") {
-      const fresh = await fetchYouTubeDiscover({ time: "week", limit: 20 });
-      nextTracks = fresh.filter((t) => t?.uid && !exclude.has(t.uid));
+      nextTracks = await getDiscoverRecommendations(seed, exclude, { limit: 18 });
     } else {
       nextTracks = await getRadioRecommendations(seed, exclude, { limit: 18 });
     }

@@ -30,6 +30,7 @@ import subprocess
 import sys
 import threading
 import time
+import unicodedata
 import webbrowser
 import xml.etree.ElementTree as ET
 from concurrent.futures import ThreadPoolExecutor
@@ -66,7 +67,7 @@ CACHE_DIR = DATA_DIR / "cache"
 AUDIO_CACHE_DIR = CACHE_DIR / "audio"
 YTDLP_CACHE_DIR = CACHE_DIR / "ytdlp"
 
-APP_VERSION = "1.1.2"
+APP_VERSION = "1.1.3"
 SOURCES = ("youtube",)
 YT_ID_RE = re.compile(r"^[A-Za-z0-9_-]{6,20}$")
 ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
@@ -2439,36 +2440,67 @@ _artist_cache: dict[str, tuple[float, dict[str, Any]]] = {}
 ARTIST_CACHE_TTL = 1800.0
 ARTIST_CACHE_MAX = 80
 _SINGLE_EP_RE = re.compile(r"\b(sencillo|single|ep)\b", re.IGNORECASE)
+_NON_MUSIC_NOISE_RE = re.compile(
+    r"\b(how\s+to\s+play|guitar\s+lesson|piano\s+lesson|drum\s+lesson|bass\s+lesson|"
+    r"tutorial|lecci[oó]n|guitar\s+cover|drum\s+cover|bass\s+cover|piano\s+cover|"
+    r"vocal\s+cover|fingerstyle\s+cover|karaoke|reaction|reacci[oó]n|tribute\s+band|"
+    r"tributo|backing\s+track|playthrough|guitar\s+tabs?|chords?\s+lesson|acordes|c[oó]mo\s+tocar)\b",
+    re.IGNORECASE,
+)
+
+
+def _norm_artist_token(text: str) -> str:
+    raw = unicodedata.normalize("NFD", str(text or ""))
+    no_acc = "".join(ch for ch in raw if unicodedata.category(ch) != "Mn")
+    cleaned = re.sub(r"\s*[-–—]\s*topic$", "", no_acc, flags=re.IGNORECASE)
+    cleaned = re.sub(r"\s*(?:vevo|official|oficial)$", "", cleaned, flags=re.IGNORECASE)
+    cleaned = re.sub(r"[^a-z0-9\s&+]+", " ", cleaned.lower())
+    return re.sub(r"\s+", " ", cleaned).strip()
 
 
 def _ytm_browse_artist(artist_name: str) -> dict[str, Any]:
     clean = re.sub(r"\s*-\s*Topic$", "", (artist_name or "").strip(), flags=re.IGNORECASE).strip()[:120]
     if not clean:
         raise ValueError("Falta el nombre del artista.")
-    needle = clean.lower()
+    needle = _norm_artist_token(clean)
+    needle_re = re.compile(rf"(?:^|\s){re.escape(needle)}(?:\s|$)") if needle else None
 
-    songs_data = _ytm_search(clean, filter_name="songs", limit=20)
+    songs_data = _ytm_search(clean, filter_name="songs", limit=24)
     albums_data = _ytm_search(clean, filter_name="albums", limit=24)
 
     raw_songs = [t for t in (songs_data.get("results") or []) if isinstance(t, dict) and t.get("id")]
     raw_albums = [c for c in (albums_data.get("collections") or []) if isinstance(c, dict) and c.get("id")]
 
-    # Prioriza canciones y álbumes cuyo artista coincide con el nombre buscado.
-    def _artist_match(item: dict[str, Any]) -> int:
-        a = str(item.get("artist") or item.get("subtitle") or "").lower()
-        if not a:
-            return 0
-        if needle in a:
-            return 2
-        first_word = needle.split(" ")[0]
-        return 1 if len(first_word) >= 3 and first_word in a else 0
+    def _is_noise(item: dict[str, Any]) -> bool:
+        hay = f"{item.get('title') or ''} {item.get('artist') or ''}"
+        return bool(_NON_MUSIC_NOISE_RE.search(hay)) and not bool(_NON_MUSIC_NOISE_RE.search(clean))
 
-    raw_songs.sort(key=lambda t: (_artist_match(t), int(t.get("playCount") or 0)), reverse=True)
-    raw_albums.sort(key=lambda c: _artist_match(c), reverse=True)
+    # Puntuación estricta: 3 = exacto, 2 = frase completa en artista/subtítulo, 1 = parcial, 0 = ajeno.
+    def _artist_match(item: dict[str, Any]) -> int:
+        if _is_noise(item):
+            return -1
+        a = _norm_artist_token(str(item.get("artist") or item.get("subtitle") or ""))
+        if not a or not needle:
+            return 0
+        if a == needle:
+            return 3
+        if needle_re and needle_re.search(a):
+            return 2
+        if len(needle) >= 5 and needle in a:
+            return 2
+        return 0
+
+    strict_songs = [t for t in raw_songs if _artist_match(t) >= 2]
+    pool_songs = strict_songs if strict_songs else [t for t in raw_songs if _artist_match(t) >= 0]
+    pool_songs.sort(key=lambda t: (_artist_match(t), int(t.get("playCount") or 0)), reverse=True)
+
+    strict_albums = [c for c in raw_albums if _artist_match(c) >= 2]
+    pool_albums = strict_albums if strict_albums else [c for c in raw_albums if _artist_match(c) >= 0]
+    pool_albums.sort(key=lambda c: _artist_match(c), reverse=True)
 
     seen_song: set[str] = set()
     songs: list[dict[str, Any]] = []
-    for t in raw_songs:
+    for t in pool_songs:
         tid = str(t.get("id") or "")
         if tid and tid not in seen_song:
             seen_song.add(tid)
@@ -2479,7 +2511,7 @@ def _ytm_browse_artist(artist_name: str) -> dict[str, Any]:
     albums: list[dict[str, Any]] = []
     singles: list[dict[str, Any]] = []
     seen_col: set[str] = set()
-    for c in raw_albums:
+    for c in pool_albums:
         cid = str(c.get("id") or "")
         if not cid or cid in seen_col:
             continue
