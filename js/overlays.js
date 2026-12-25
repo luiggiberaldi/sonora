@@ -26,8 +26,10 @@ import { navigateTo } from "./views.js";
 import {
   addToQueue,
   applyEQ,
+  clearPlaybackDiagnostics,
   currentTrack,
   cycleRepeat,
+  getPlaybackDiagnosticsReport,
   getRadioTune,
   getSleepTimerState,
   moveQueueItem,
@@ -1733,6 +1735,36 @@ function syncSettingsUI() {
   }
   syncQueueHint();
   syncAudioQualityUI();
+  syncPlaybackLogUI();
+}
+
+function syncPlaybackLogUI() {
+  const statusEl = el("playbackLogStatus");
+  const report = getPlaybackDiagnosticsReport();
+  if (statusEl) {
+    statusEl.textContent =
+      report.alerts > 0
+        ? `${report.count} eventos · ${report.alerts} ${report.alerts === 1 ? "alerta" : "alertas"}`
+        : `${report.count} ${report.count === 1 ? "evento" : "eventos"}`;
+  }
+  const batteryBtn = el("openBatterySettingsBtn");
+  if (batteryBtn) {
+    const hasAndroidBattery = typeof window !== "undefined" && typeof window.SonoraAndroid?.openBatteryOptimizationSettings === "function";
+    batteryBtn.hidden = !hasAndroidBattery;
+  }
+}
+
+function downloadPlaybackLogFile(text) {
+  const dateStr = new Date().toISOString().slice(0, 10);
+  const blob = new Blob([text], { type: "text/plain;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = `sonora-caja-negra-${dateStr}.txt`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1500);
 }
 
 let activeSettingsTab = "general";
@@ -2868,6 +2900,58 @@ export function initOverlays() {
       }
     });
   }
+  el("copyPlaybackLogBtn")?.addEventListener("click", async () => {
+    const report = getPlaybackDiagnosticsReport();
+    syncPlaybackLogUI();
+    try {
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+        await navigator.clipboard.writeText(report.text);
+        toast(`Reporte copiado (${report.count} eventos). Pégalo para revisarlo.`, "ok", 3200);
+        return;
+      }
+    } catch {
+      /* respaldo por textarea/descarga */
+    }
+    try {
+      const ta = document.createElement("textarea");
+      ta.value = report.text;
+      ta.setAttribute("readonly", "");
+      ta.style.position = "fixed";
+      ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      ta.select();
+      const copied = document.execCommand("copy");
+      ta.remove();
+      if (copied) {
+        toast(`Reporte copiado (${report.count} eventos). Pégalo para revisarlo.`, "ok", 3200);
+        return;
+      }
+    } catch {
+      /* respaldo descarga */
+    }
+    downloadPlaybackLogFile(report.text);
+    toast("Reporte descargado como archivo .txt.", "info", 3200);
+  });
+
+  el("downloadPlaybackLogBtn")?.addEventListener("click", () => {
+    const report = getPlaybackDiagnosticsReport();
+    syncPlaybackLogUI();
+    downloadPlaybackLogFile(report.text);
+    toast(`Reporte descargado (${report.count} eventos).`, "ok", 2800);
+  });
+
+  el("clearPlaybackLogBtn")?.addEventListener("click", () => {
+    clearPlaybackDiagnostics();
+    syncPlaybackLogUI();
+    toast("Caja Negra limpia.", "info", 2200);
+  });
+
+  el("openBatterySettingsBtn")?.addEventListener("click", () => {
+    if (typeof window !== "undefined" && typeof window.SonoraAndroid?.openBatteryOptimizationSettings === "function") {
+      window.SonoraAndroid.openBatteryOptimizationSettings();
+    }
+  });
+
   syncSettingsUI();
   syncTransportUI();
   updateCurrentTrackUI(null);

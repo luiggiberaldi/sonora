@@ -1035,19 +1035,16 @@
   }
 
   .pb-title {
-    -webkit-line-clamp: 1;
-    white-space: nowrap;
-    text-overflow: ellipsis;
+    -webkit-line-clamp: 2;
+    white-space: normal;
+    line-height: 1.2;
+    font-size: 0.84rem;
   }
 
   .pb-art {
     width: 44px;
     height: 44px;
     border-radius: 10px;
-  }
-
-  .pb-title {
-    font-size: 0.86rem;
   }
 
   .pb-artist {

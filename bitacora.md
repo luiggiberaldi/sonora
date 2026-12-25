@@ -705,3 +705,15 @@
 **Casos y errores:** [CASO-008](docs/casos/CASO-008-reproduccion-continua-anti-reposo-y-apk.md), `ERR-019`, `ERR-020`, `ERR-021`.
 **Verificación:** `python3 tools/bump_version.py --check`, `python3 -m py_compile server/app.py desktop.py`, `npm test` y `npm run docs:check`. *No verificado:* prueba física en teléfono Android con pantalla apagada 20–30 min e instalación física de `v1.1.0` (pendiente compilar/publicar).
 
+## 2026-12-25 — Caja Negra de reproducción, títulos legibles en móvil y lanzamiento `v1.1.1`
+
+**Contexto:** el dueño pidió añadir una «Caja Negra» ligera en el dispositivo para auditar horas reales de reproducción en Android, Windows y Web, y corregir en móvil los títulos cortados a 1 línea y el asome de botones `♡ ⋮` a la izquierda en *Canciones del momento para ti*.
+**Cambios:**
+- Motor de audio ([js/audio.js](js/audio.js)): búfer circular local (`sonora:v1:playback_log`, máx. 200 eventos) que anota cargas, transiciones, pausas manuales vs inesperadas, esperas/cortes (`waiting`/`stalled`), rescates del vigilante de 12 s, suspensiones de `AudioContext` y cambios de visibilidad (`getPlaybackDiagnosticsReport`, `clearPlaybackDiagnostics`).
+- Ajustes ([index.html](index.html), [js/overlays.js](js/overlays.js)): nueva tarjeta **Caja Negra de reproducción** en **Ajustes → Sonido** con contador de eventos/alertas y botones **Copiar reporte**, **Descargar .txt**, **Limpiar** y acceso rápido a **Batería sin restricciones** en Android.
+- UI móvil ([css/components.css](css/components.css), [css/player.css](css/player.css)): títulos en **2 líneas completas** en `.ytm-pick-title` y mini-reproductor `.pb-title`, y columnas al `100%` con `scroll-snap-stop: always` en `.ytm-shelf` móvil para evitar el asome de botones vecinos a la izquierda.
+- Versión `v1.1.1` (`versionCode = 10101`): alineada con `tools/bump_version.py 1.1.1` y publicada en GitHub Releases.
+**Casos y errores:** [CASO-008](docs/casos/CASO-008-reproduccion-continua-anti-reposo-y-apk.md).
+**Verificación:** `python3 tools/bump_version.py --check`, `node --check js/audio.js js/overlays.js`, `npm test` (`28/28`) y `npm run docs:check`.
+
+

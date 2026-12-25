@@ -3369,9 +3369,11 @@ dialog::backdrop {
   font-size: 0.92rem;
   font-weight: 700;
   line-height: 1.25;
-  white-space: nowrap;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
   overflow: hidden;
-  text-overflow: ellipsis;
+  overflow-wrap: anywhere;
 }
 
 .ytm-pick-sub {
@@ -3569,7 +3571,7 @@ dialog::backdrop {
 
 @media (max-width: 760px) {
   .ytm-shelf {
-    grid-auto-columns: minmax(280px, 88%);
+    grid-auto-columns: 100%;
     gap: 4px 12px;
     scrollbar-width: none;
     -webkit-overflow-scrolling: touch;
@@ -3580,8 +3582,9 @@ dialog::backdrop {
   }
 
   .ytm-pick-row {
-    padding: 5px 4px;
+    padding: 6px 4px;
     gap: 10px;
+    scroll-snap-stop: always;
   }
 
   .ytm-carousel {

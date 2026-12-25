@@ -3,7 +3,7 @@
 // limitador de picos, modo puro, curva de volumen logaritmica), radio infinita
 // e integracion con Media Session.
 
-import { EQ_BANDS, isLocalSource } from "./config.js";
+import { APP_VERSION, EQ_BANDS, isLocalSource } from "./config.js";
 import { clamp } from "./utils.js";
 import {
   state,
@@ -192,6 +192,151 @@ let currentLoudnessDb = null;
 let stallWatchdog = { timer: null, trackUid: "", lastTime: -1, retries: 0 };
 let lastDesktopPlaybackActive = null;
 
+/* ------------------------- Caja Negra de reproducción -------------------------- */
+
+const PLAYBACK_LOG_KEY = "sonora:v1:playback_log";
+const PLAYBACK_LOG_MAX = 200;
+let playbackLogEntries = [];
+let playbackLogSaveTimer = null;
+let manualPauseAtMs = 0;
+let lastLoadStartedAtMs = 0;
+
+try {
+  if (typeof localStorage !== "undefined") {
+    const raw = localStorage.getItem(PLAYBACK_LOG_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) {
+        playbackLogEntries = parsed.slice(-PLAYBACK_LOG_MAX);
+      }
+    }
+  }
+} catch {
+  playbackLogEntries = [];
+}
+
+function flushPlaybackLogToStorage() {
+  if (playbackLogSaveTimer) {
+    clearTimeout(playbackLogSaveTimer);
+    playbackLogSaveTimer = null;
+  }
+  try {
+    if (typeof localStorage !== "undefined") {
+      localStorage.setItem(PLAYBACK_LOG_KEY, JSON.stringify(playbackLogEntries));
+    }
+  } catch {
+    /* sin espacio o storage bloqueado */
+  }
+}
+
+function markManualPause() {
+  manualPauseAtMs = Date.now();
+}
+
+function logPlaybackEvent(ev, extra = {}, { flushNow = false } = {}) {
+  try {
+    const cur = currentTrack();
+    const pos = Number.isFinite(activeDeck?.currentTime) ? Math.round(activeDeck.currentTime) : Math.round(state.player.currentTime || 0);
+    const dur = Number.isFinite(activeDeck?.duration) && activeDeck.duration > 0 ? Math.round(activeDeck.duration) : Math.round(state.player.duration || 0);
+    const entry = {
+      ts: Date.now(),
+      ev: String(ev || ""),
+      tr: cur?.title ? String(cur.title).slice(0, 42) : "",
+      pos,
+      dur,
+      net: isAppOffline() ? 0 : 1,
+      vis: typeof document !== "undefined" && document.visibilityState === "hidden" ? "bg" : "fg",
+      ctx: audioContext ? String(audioContext.state || "unknown") : "none",
+    };
+    for (const [k, v] of Object.entries(extra || {})) {
+      if (v !== undefined && v !== null && v !== "") {
+        entry[k] = v;
+      }
+    }
+    playbackLogEntries.push(entry);
+    if (playbackLogEntries.length > PLAYBACK_LOG_MAX) {
+      playbackLogEntries.splice(0, playbackLogEntries.length - PLAYBACK_LOG_MAX);
+    }
+    if (flushNow) {
+      flushPlaybackLogToStorage();
+    } else if (!playbackLogSaveTimer) {
+      playbackLogSaveTimer = setTimeout(flushPlaybackLogToStorage, 1500);
+    }
+  } catch {
+    /* el diagnóstico nunca interrumpe el audio */
+  }
+}
+
+function detectPlatformLabel() {
+  if (typeof window !== "undefined") {
+    if (window.SonoraAndroid) return "Android APK";
+    if (window.pywebview?.api) return "Windows .exe";
+  }
+  return "Web / PWA";
+}
+
+function formatLogClock(ts) {
+  try {
+    const d = new Date(ts);
+    const pad = (n) => String(n).padStart(2, "0");
+    return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+  } catch {
+    return "--:--:--";
+  }
+}
+
+export function getPlaybackDiagnosticsReport() {
+  const list = playbackLogEntries;
+  const counts = {
+    total: list.length,
+    loads: 0,
+    swaps: 0,
+    ended: 0,
+    stalls: 0,
+    recoveries: 0,
+    skips: 0,
+    unexpectedPauses: 0,
+    errors: 0,
+    ctxSuspends: 0,
+  };
+  for (const e of list) {
+    if (e.ev === "load") counts.loads += 1;
+    else if (e.ev === "swap") counts.swaps += 1;
+    else if (e.ev === "ended") counts.ended += 1;
+    else if (e.ev === "waiting" || e.ev === "stalled") counts.stalls += 1;
+    else if (e.ev === "watchdog-retry") counts.recoveries += 1;
+    else if (e.ev === "watchdog-skip") counts.skips += 1;
+    else if (e.ev === "pause-unexpected") counts.unexpectedPauses += 1;
+    else if (e.ev === "track-error" || e.ev === "play-rejected") counts.errors += 1;
+    else if (e.ev === "ctx-suspended") counts.ctxSuspends += 1;
+  }
+  const alerts = counts.unexpectedPauses + counts.recoveries + counts.skips + counts.errors + counts.ctxSuspends;
+  const lines = [
+    `=== Sonora Caja Negra · v${APP_VERSION} (${detectPlatformLabel()}) ===`,
+    `Fecha: ${new Date().toISOString()}`,
+    `Eventos: ${counts.total} | Cambios: ${counts.loads + counts.swaps} | Finalizadas: ${counts.ended} | Esperas/cortes: ${counts.stalls}`,
+    `Alertas: ${alerts} (pausas inesperadas: ${counts.unexpectedPauses}, rescates 12s: ${counts.recoveries}, saltos 12s: ${counts.skips}, errores: ${counts.errors}, audio dormido: ${counts.ctxSuspends})`,
+    `Cola actual: ${state.player.queue.length} pistas (índice ${state.player.index}) | Radio infinita: ${state.settings.infiniteAutoplay ? "sí" : "no"} | Crossfade: ${state.settings.crossfadeSec || 0}s`,
+    "",
+  ];
+  for (const e of list) {
+    const extras = Object.entries(e)
+      .filter(([k]) => !["ts", "ev", "tr", "pos", "dur", "net", "vis", "ctx"].includes(k))
+      .map(([k, v]) => `${k}=${v}`)
+      .join(" ");
+    const posStr = e.dur > 0 ? `${e.pos}/${e.dur}s` : `${e.pos}s`;
+    lines.push(
+      `[${formatLogClock(e.ts)}] ${e.ev} | ${e.vis} | net:${e.net} | ctx:${e.ctx} | ${posStr}${e.tr ? ` | ${e.tr}` : ""}${extras ? ` | ${extras}` : ""}`
+    );
+  }
+  return { count: list.length, alerts, counts, text: lines.join("\n") };
+}
+
+export function clearPlaybackDiagnostics() {
+  playbackLogEntries = [];
+  flushPlaybackLogToStorage();
+}
+
 let listenSession = {
   uid: "",
   track: null,
@@ -297,6 +442,7 @@ function armStallWatchdog(reason = "buffering") {
     if (stallWatchdog.retries < 1) {
       stallWatchdog.retries += 1;
       console.warn(`[audio] Recuperando pista atascada (${reason}) en ${nowPos.toFixed(1)}s:`, cur.title);
+      logPlaybackEvent("watchdog-retry", { reason }, { flushNow: true });
       loadIndex(state.player.index, {
         autoplay: true,
         fromRecovery: true,
@@ -306,6 +452,7 @@ function armStallWatchdog(reason = "buffering") {
     }
 
     console.warn(`[audio] Pista atascada tras reintento (${reason}); saltando:`, cur.title);
+    logPlaybackEvent("watchdog-skip", { reason }, { flushNow: true });
     clearStallWatchdog({ resetRetries: true });
     scheduleTrackError();
   }, STALL_WATCHDOG_MS);
@@ -685,6 +832,7 @@ function ensureAudioGraph() {
           !activeDeck.paused &&
           !activeDeck.ended
         ) {
+          logPlaybackEvent("ctx-suspended", { state: audioContext.state }, { flushNow: true });
           audioContext.resume().catch(() => {});
         }
       });
@@ -1060,6 +1208,7 @@ function playDeck(deck, { onRejected = null } = {}) {
       promise.catch((error) => {
         if (error?.name === "AbortError") return;
         console.warn("[audio] play() rechazado:", error);
+        logPlaybackEvent("play-rejected", { name: error?.name || "Error" }, { flushNow: true });
         if (typeof onRejected === "function") {
           onRejected(error);
           return;
@@ -1105,8 +1254,10 @@ function performDeckSwapTransition(nextIndex, fadeSec) {
   p.buffering = incoming.readyState < 3;
   p.playing = true;
   errorStreak = 0;
+  lastLoadStartedAtMs = Date.now();
   const swapToken = ++loadToken;
   clearStallWatchdog({ resetRetries: true });
+  logPlaybackEvent("swap", { fade: fadeSec || 0 });
 
   emit("trackchange", { track: nextTrack, index: nextIndex });
   addHistory(nextTrack);
@@ -1229,6 +1380,12 @@ export function loadIndex(
 
   const offline = isOfflineSaved(track.uid);
   const fromStandby = Boolean(autoplay && !fromRecovery && resumeAt <= 0 && isStandbyReadyFor(track));
+  lastLoadStartedAtMs = Date.now();
+  logPlaybackEvent("load", {
+    standby: fromStandby ? 1 : 0,
+    recovery: fromRecovery ? 1 : 0,
+    offline: offline ? 1 : 0,
+  });
   perfStartRun(track, { offline, fromStandby });
   loadTrackAudioInfo(track, { offline });
 
@@ -1604,11 +1761,13 @@ function triggerSleepPause() {
       /* noop */
     }
     setTimeout(() => {
+      markManualPause();
       activeDeck.pause();
       applyMasterVolume({ immediate: true });
       toast("Temporizador finalizado · Reproducción pausada", "info", 3200);
     }, 2550);
   } else {
+    markManualPause();
     activeDeck.pause();
     toast("Temporizador finalizado · Reproducción pausada", "info", 3200);
   }
@@ -1704,6 +1863,7 @@ export function togglePlay() {
     playAudio();
   } else {
     cancelCrossfade();
+    markManualPause();
     activeDeck.pause();
   }
 }
@@ -1961,6 +2121,7 @@ export function prev() {
 function handleEnded(deck) {
   if (deck !== activeDeck) return;
   clearStallWatchdog({ resetRetries: true });
+  logPlaybackEvent("ended", {}, { flushNow: true });
   flushListenSession({ completed: true });
   const p = state.player;
   if (!p.queue.length) return;
@@ -2020,6 +2181,7 @@ function scheduleTrackError() {
   if (!track) return;
   const len = p.queue.length;
   errorStreak += 1;
+  logPlaybackEvent("track-error", { streak: errorStreak }, { flushNow: true });
   const maxStreak = Math.min(len, 3);
   if (len <= 1 || errorStreak >= maxStreak) {
     finishQueue({ error: true });
@@ -2065,6 +2227,14 @@ function bindDeckEvents(deck) {
   deck.addEventListener("pause", () => {
     if (deck !== activeDeck) return;
     clearStallWatchdog({ resetRetries: false });
+    if (!deck.ended) {
+      const isManual = Date.now() - manualPauseAtMs <= 1200;
+      if (isManual) {
+        logPlaybackEvent("pause-manual");
+      } else {
+        logPlaybackEvent("pause-unexpected", { reason: "system-or-focus" }, { flushNow: true });
+      }
+    }
     const p = state.player;
     p.playing = false;
     p.buffering = false;
@@ -2076,6 +2246,9 @@ function bindDeckEvents(deck) {
     if (deck !== activeDeck) return;
     perfMark("playingMs");
     clearStallWatchdog({ resetRetries: false });
+    const waitMs = lastLoadStartedAtMs > 0 ? Math.max(0, Date.now() - lastLoadStartedAtMs) : 0;
+    lastLoadStartedAtMs = 0;
+    logPlaybackEvent("playing", waitMs > 0 ? { waitMs } : {});
     const p = state.player;
     p.playing = true;
     p.buffering = false;
@@ -2087,6 +2260,7 @@ function bindDeckEvents(deck) {
   deck.addEventListener("waiting", () => {
     if (deck !== activeDeck) return;
     perfIncStall();
+    logPlaybackEvent("waiting");
     const p = state.player;
     if (!p.buffering) {
       p.buffering = true;
@@ -2106,6 +2280,7 @@ function bindDeckEvents(deck) {
     const p = state.player;
     if ((!p.playing && !p.buffering) || deck.ended) return;
     perfIncStall();
+    logPlaybackEvent("stalled", {}, { flushNow: true });
     if (!p.buffering) {
       p.buffering = true;
       emitPlayerState();
@@ -2267,6 +2442,7 @@ export function initAudio() {
   if (typeof document !== "undefined") {
     document.addEventListener("visibilitychange", () => {
       if (!state.player.playing) return;
+      logPlaybackEvent("visibility", { state: document.visibilityState }, { flushNow: document.visibilityState === "hidden" });
       resumeAudioContextIfNeeded();
       if (document.visibilityState === "visible" && activeDeck.paused && !activeDeck.ended && currentTrack()) {
         playDeck(activeDeck);
@@ -2284,10 +2460,16 @@ export function initAudio() {
       }
     };
     safe("play", () => playAudio());
-    safe("pause", () => activeDeck.pause());
+    safe("pause", () => {
+      markManualPause();
+      activeDeck.pause();
+    });
     safe("previoustrack", () => prev());
     safe("nexttrack", () => next({ auto: false }));
-    safe("stop", () => activeDeck.pause());
+    safe("stop", () => {
+      markManualPause();
+      activeDeck.pause();
+    });
     safe("seekto", (details) => {
       if (details && typeof details.seekTime === "number") seekTo(details.seekTime);
     });
@@ -2321,7 +2503,10 @@ export function initAudio() {
           if (activeDeck.paused) togglePlay();
           break;
         case "pause":
-          if (!activeDeck.paused) activeDeck.pause();
+          if (!activeDeck.paused) {
+            markManualPause();
+            activeDeck.pause();
+          }
           break;
         case "toggle":
           togglePlay();
