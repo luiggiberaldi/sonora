@@ -469,12 +469,51 @@
   }
 
   .mobile-topbar {
-    padding-left: 14px;
-    padding-right: 14px;
+    padding-left: 12px;
+    padding-right: 12px;
+    gap: 6px;
   }
 
   .view-head-actions .btn {
     width: 100%;
     justify-content: center;
+  }
+}
+
+@media (max-width: 440px) {
+  .mobile-topbar {
+    padding-left: 10px;
+    padding-right: 10px;
+    gap: 6px;
+  }
+
+  .brand--compact {
+    gap: 7px;
+    min-width: 0;
+    flex-shrink: 1;
+  }
+
+  .brand--compact .brand-mark {
+    width: 28px;
+    height: 28px;
+  }
+
+  .brand--compact .brand-name {
+    font-size: 1.08rem;
+  }
+
+  .brand--compact .brand-tag {
+    display: none;
+  }
+
+  .mobile-topbar .mobile-topbar-actions {
+    gap: 2px;
+    flex-shrink: 0;
+  }
+
+  .mobile-topbar .mobile-topbar-actions .icon-btn,
+  .mobile-topbar .mobile-settings {
+    width: 34px;
+    height: 34px;
   }
 }

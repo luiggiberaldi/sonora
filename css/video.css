@@ -1851,3 +1851,18 @@ body[data-zone="video"] .v-mini-bar {
     font-size: 0.74rem;
   }
 }
+
+@media (max-width: 440px) {
+  .zone-switch--mobile {
+    margin-left: auto;
+    margin-right: 0;
+    padding: 3px;
+    gap: 2px;
+    flex-shrink: 0;
+  }
+
+  .zone-switch--mobile .zone-switch-btn {
+    padding: 5px 8px;
+    font-size: 0.72rem;
+  }
+}
