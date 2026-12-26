@@ -278,7 +278,7 @@ class SonoraService : Service() {
         }
         try {
             SonoraExtractor.ensureInitialized()
-            val srv = LocalSonoraServer(applicationContext.assets, LocalSonoraServer.PORT)
+            val srv = LocalSonoraServer(applicationContext.assets, LocalSonoraServer.PORT, applicationContext)
             srv.start(15_000, false)
             server = srv
             isRunning = true

@@ -770,3 +770,15 @@
 - [instalador-windows.iss](instalador-windows.iss): añadido `[InstallDelete]` para limpiar `{app}\_internal` en cada actualización (sin tocar los datos del usuario en `%LOCALAPPDATA%\Sonora`).
 - [.github/workflows/release.yml](.github/workflows/release.yml): excluye `websockets`, incluye los hidden imports exactos (`uvicorn.loops.asyncio`, `uvicorn.protocols.http.h11_impl`) y añade **smoke test real** de `dist\Sonora\Sonora.exe` contra `http://127.0.0.1:8787/api/health` antes de publicar.
 **Verificación:** `uvicorn.Config(..., loop="asyncio", http="h11", ws="none").load()` OK en Python local, `python tools/bump_version.py --check` (`1.1.6`) y smoke test + publicación en GitHub Actions `v1.1.6`.
+
+## 2026-12-26 — Descargas permanentes en `Música/Sonora` (PC + Android) y «Ir a Descargas» solo en PC (`v1.1.7`)
+
+**Contexto:** el dueño reportó que pulsar **Ir a Descargas** en el menú `⋮` de una canción no hacía nada, pidió que esa opción aparezca **solo en PC** abriendo la carpeta real de descargas, y decidió que las descargas se guarden permanentemente como archivos reales tanto en PC como en Android.
+**Causa:** el botón en `#trackMenuDialog` usaba `data-action="quick-open-offline"`, que solo escuchaba `js/views.js` dentro de `<main>` (no dentro de `<dialog>`), y las descargas offline solo se guardaban en caché interna sin copia legible en `Música/Sonora`.
+**Cambios:**
+- [server/app.py](server/app.py): definida `DOWNLOADS_DIR` (`Música/Sonora`, configurable vía `SONORA_DOWNLOADS_DIR`) y añadidos `POST /api/offline/save-file` (guarda copias legibles `Artista - Título.ext`) y `POST /api/open-downloads` (abre la carpeta en el Explorador de Windows y resalta el archivo exacto con `explorer /select,<ruta>`).
+- Android ([LocalSonoraServer.kt](android/app/src/main/java/app/sonora/android/LocalSonoraServer.kt), [SonoraService.kt](android/app/src/main/java/app/sonora/android/SonoraService.kt)): añadido `POST /api/offline/save-file` que guarda cada canción descargada en la carpeta pública **`Música/Sonora`** vía `MediaStore` en Android 10+ (sin permisos invasivos; respaldo a almacenamiento externo de la app en Android 7–9).
+- [js/offline.js](js/offline.js): añadidos `getOfflineAudioBlob` y `mirrorOfflineTrackToPcFolder` para espejar automáticamente a `Música/Sonora` cada descarga hecha tanto en PC como en Android.
+- [js/overlays.js](js/overlays.js): **Ir a Descargas** ahora solo se muestra en PC (`!isAndroidRuntime()`), usa `data-sheet-action="open-downloads-folder"`, espeja la canción si ya estaba descargada antes y abre el Explorador directo en `Música/Sonora`.
+**Verificación:** `python3 tools/bump_version.py --check` (`1.1.7`), `python3 -m py_compile server/app.py`, `node --check js/offline.js js/overlays.js`, `npm test` (`29/29`) y `npm run docs:check` con `android/app/src/main/assets/www/` sincronizado. *No verificado:* prueba física en Windows y Android tras instalar `v1.1.7`.
+

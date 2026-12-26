@@ -67,7 +67,21 @@ CACHE_DIR = DATA_DIR / "cache"
 AUDIO_CACHE_DIR = CACHE_DIR / "audio"
 YTDLP_CACHE_DIR = CACHE_DIR / "ytdlp"
 
-APP_VERSION = "1.1.6"
+
+def _resolve_downloads_dir() -> Path:
+    override = (os.environ.get("SONORA_DOWNLOADS_DIR") or "").strip()
+    if override:
+        return Path(override).expanduser()
+    try:
+        music_dir = Path.home() / "Music" / "Sonora"
+        return music_dir
+    except Exception:  # noqa: BLE001
+        return DATA_DIR / "Descargas"
+
+
+DOWNLOADS_DIR = _resolve_downloads_dir()
+
+APP_VERSION = "1.1.7"
 SOURCES = ("youtube",)
 YT_ID_RE = re.compile(r"^[A-Za-z0-9_-]{6,20}$")
 ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
@@ -4354,6 +4368,110 @@ async def api_updater_install(request: Request) -> dict[str, Any]:
         daemon=True,
     ).start()
     return {"ok": True, "status": "downloading", "percent": 0}
+
+
+_WIN_BAD_CHARS_RE = re.compile(r'[<>:"/\\|?*\x00-\x1f]+')
+_EXT_FROM_MIME = {
+    "audio/webm": "webm",
+    "audio/mp4": "m4a",
+    "audio/m4a": "m4a",
+    "audio/x-m4a": "m4a",
+    "audio/mpeg": "mp3",
+    "audio/mp3": "mp3",
+    "audio/flac": "flac",
+    "audio/ogg": "ogg",
+    "audio/opus": "opus",
+    "audio/wav": "wav",
+    "audio/x-wav": "wav",
+    "audio/aac": "aac",
+}
+
+
+def _safe_download_filename(title: str, artist: str, mime: str = "", ext: str = "") -> str:
+    clean_artist = _WIN_BAD_CHARS_RE.sub(" ", str(artist or "").replace(" - Topic", "")).strip(" .")
+    clean_title = _WIN_BAD_CHARS_RE.sub(" ", str(title or "")).strip(" .")
+    if clean_artist and clean_title and clean_artist.lower() not in clean_title.lower():
+        base = f"{clean_artist} - {clean_title}"
+    else:
+        base = clean_title or clean_artist or "cancion"
+    base = re.sub(r"\s+", " ", base).strip()[:120] or "cancion"
+    raw_ext = re.sub(r"[^a-z0-9]", "", str(ext or "").lower())
+    if not raw_ext:
+        mime_clean = str(mime or "").split(";")[0].strip().lower()
+        raw_ext = _EXT_FROM_MIME.get(mime_clean, "m4a")
+    return f"{base}.{raw_ext}"
+
+
+@app.post("/api/offline/save-file")
+async def api_offline_save_file(
+    request: Request,
+    title: str = Query(""),
+    artist: str = Query(""),
+    mime: str = Query(""),
+    ext: str = Query(""),
+) -> dict[str, Any]:
+    body = await request.body()
+    if not body or len(body) < 1024:
+        raise HTTPException(status_code=400, detail="Archivo de audio vacío o incompleto.")
+    if len(body) > 200 * 1024 * 1024:
+        raise HTTPException(status_code=413, detail="Archivo demasiado grande.")
+    DOWNLOADS_DIR.mkdir(parents=True, exist_ok=True)
+    filename = _safe_download_filename(title, artist, mime or request.headers.get("content-type", ""), ext)
+    target = (DOWNLOADS_DIR / filename).resolve()
+    if target.parent != DOWNLOADS_DIR.resolve():
+        raise HTTPException(status_code=400, detail="Nombre de archivo no válido.")
+    tmp = target.with_suffix(target.suffix + ".tmp")
+    try:
+        tmp.write_bytes(body)
+        tmp.replace(target)
+    except OSError as exc:
+        with contextlib.suppress(OSError):
+            if tmp.exists():
+                tmp.unlink()
+        raise HTTPException(status_code=500, detail=f"No se pudo guardar el archivo: {exc}") from exc
+    return {"ok": True, "filename": target.name, "path": str(target), "dir": str(DOWNLOADS_DIR)}
+
+
+@app.post("/api/open-downloads")
+async def api_open_downloads(request: Request) -> dict[str, Any]:
+    filename = ""
+    try:
+        payload = await request.json()
+        if isinstance(payload, dict):
+            filename = str(payload.get("filename") or "").strip()
+    except Exception:  # noqa: BLE001
+        filename = ""
+
+    DOWNLOADS_DIR.mkdir(parents=True, exist_ok=True)
+    base_resolved = DOWNLOADS_DIR.resolve()
+    selected_file: Optional[Path] = None
+    if filename:
+        candidate = (base_resolved / Path(filename).name).resolve()
+        if candidate.parent == base_resolved and candidate.is_file():
+            selected_file = candidate
+
+    try:
+        if sys.platform == "win32":
+            if selected_file is not None:
+                subprocess.Popen(["explorer", f"/select,{selected_file}"])  # noqa: S603,S607
+            elif hasattr(os, "startfile"):
+                os.startfile(str(base_resolved))  # type: ignore[attr-defined]
+            else:
+                subprocess.Popen(["explorer", str(base_resolved)])  # noqa: S603,S607
+        elif sys.platform == "darwin":
+            cmd = ["open", "-R", str(selected_file)] if selected_file is not None else ["open", str(base_resolved)]
+            subprocess.Popen(cmd)  # noqa: S603
+        else:
+            subprocess.Popen(["xdg-open", str(base_resolved)])  # noqa: S603,S607
+    except Exception as exc:  # noqa: BLE001
+        log.warning("No se pudo abrir la carpeta de descargas %s: %s", base_resolved, exc)
+        raise HTTPException(status_code=500, detail=f"No se pudo abrir la carpeta de descargas: {exc}") from exc
+
+    return {
+        "ok": True,
+        "dir": str(base_resolved),
+        "selected": selected_file.name if selected_file else "",
+    }
 
 
 def _run_ytdlp_self_update() -> None:

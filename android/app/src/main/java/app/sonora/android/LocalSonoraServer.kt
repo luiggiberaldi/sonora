@@ -1,6 +1,11 @@
 package app.sonora.android
 
+import android.content.ContentValues
+import android.content.Context
 import android.content.res.AssetManager
+import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
 import android.util.Log
 import fi.iki.elonen.NanoHTTPD
 import okhttp3.MediaType.Companion.toMediaType
@@ -9,6 +14,8 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayInputStream
+import java.io.File
+import java.io.FileOutputStream
 import java.io.IOException
 import java.io.InputStream
 import java.net.Inet4Address
@@ -21,7 +28,8 @@ import java.util.concurrent.Future
 
 class LocalSonoraServer(
     private val assets: AssetManager?,
-    port: Int = PORT
+    port: Int = PORT,
+    private val appContext: Context? = null
 ) : NanoHTTPD(port) {
 
     override fun serve(session: IHTTPSession): Response {
@@ -43,6 +51,7 @@ class LocalSonoraServer(
                 uri == "/api/related" -> handleRelated(session)
                 uri == "/api/prefetch" -> handleAudioInfo(session)
                 uri == "/api/audio-info" -> handleAudioInfo(session)
+                uri == "/api/offline/save-file" && method == Method.POST -> handleOfflineSaveFile(session)
                 uri == "/api/backup" && method == Method.POST -> handleBackupCreate(session)
                 uri.startsWith("/api/backup/") && method == Method.GET -> handleBackupGet(uri.removePrefix("/api/backup/"))
                 uri.startsWith("/api/transfer/relay/") && method == Method.POST -> handleTransferRelayUpload(session, uri.removePrefix("/api/transfer/relay/"))
@@ -305,6 +314,139 @@ class LocalSonoraServer(
                 put("ok", false)
                 if (botBlock) put("botBlock", true)
             })
+        }
+    }
+
+    private fun safeDownloadFilename(title: String, artist: String, mime: String): String {
+        val badChars = Regex("[<>:\"/\\\\|?*\\x00-\\x1f]+")
+        val cleanArtist = badChars.replace(artist.replace(Regex("\\s*-\\s*Topic$", RegexOption.IGNORE_CASE), ""), " ").trim(' ', '.')
+        val cleanTitle = badChars.replace(title, " ").trim(' ', '.')
+        val baseRaw = if (cleanArtist.isNotEmpty() && cleanTitle.isNotEmpty() && !cleanTitle.contains(cleanArtist, ignoreCase = true)) {
+            "$cleanArtist - $cleanTitle"
+        } else {
+            cleanTitle.ifEmpty { cleanArtist.ifEmpty { "cancion" } }
+        }
+        val base = baseRaw.replace(Regex("\\s+"), " ").trim().take(120).ifEmpty { "cancion" }
+        val mimeClean = mime.substringBefore(";").trim().lowercase()
+        val ext = when (mimeClean) {
+            "audio/webm" -> "webm"
+            "audio/mp4", "audio/m4a", "audio/x-m4a" -> "m4a"
+            "audio/mpeg", "audio/mp3" -> "mp3"
+            "audio/flac" -> "flac"
+            "audio/ogg" -> "ogg"
+            "audio/opus" -> "opus"
+            "audio/wav", "audio/x-wav" -> "wav"
+            "audio/aac" -> "aac"
+            else -> "m4a"
+        }
+        return "$base.$ext"
+    }
+
+    private fun copyExactBytes(input: InputStream, out: java.io.OutputStream, totalBytes: Long): Long {
+        val buf = ByteArray(16 * 1024)
+        var remaining = totalBytes
+        var written = 0L
+        while (remaining > 0L) {
+            val toRead = minOf(buf.size.toLong(), remaining).toInt()
+            val n = input.read(buf, 0, toRead)
+            if (n <= 0) break
+            out.write(buf, 0, n)
+            written += n
+            remaining -= n
+        }
+        out.flush()
+        return written
+    }
+
+    private fun handleOfflineSaveFile(session: IHTTPSession): Response {
+        val ctx = appContext ?: return jsonError(Response.Status.INTERNAL_ERROR, "Contexto Android no disponible.")
+        val contentLength = session.headers["content-length"]?.toLongOrNull() ?: -1L
+        if (contentLength < 1024L) {
+            return jsonError(Response.Status.BAD_REQUEST, "Archivo de audio vacío o incompleto.")
+        }
+        if (contentLength > 150L * 1024L * 1024L) {
+            return jsonError(Response.Status.BAD_REQUEST, "Archivo demasiado grande.")
+        }
+        val title = session.parameters["title"]?.firstOrNull().orEmpty()
+        val artist = session.parameters["artist"]?.firstOrNull().orEmpty()
+        val mimeParam = session.parameters["mime"]?.firstOrNull().orEmpty()
+        val mime = mimeParam.ifEmpty { session.headers["content-type"].orEmpty() }
+            .substringBefore(";")
+            .trim()
+            .ifEmpty { "audio/mp4" }
+        val filename = safeDownloadFilename(title, artist, mime)
+
+        return try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val resolver = ctx.contentResolver
+                val relPath = "${Environment.DIRECTORY_MUSIC}/Sonora/"
+                val collection = MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
+                // Elimina copia anterior con el mismo nombre en Music/Sonora para evitar duplicados.
+                try {
+                    resolver.delete(
+                        collection,
+                        "${MediaStore.Audio.Media.DISPLAY_NAME}=? AND ${MediaStore.Audio.Media.RELATIVE_PATH}=?",
+                        arrayOf(filename, relPath)
+                    )
+                } catch (_: Exception) {
+                    // Ignorar si no existía
+                }
+                val values = ContentValues().apply {
+                    put(MediaStore.Audio.Media.DISPLAY_NAME, filename)
+                    put(MediaStore.Audio.Media.MIME_TYPE, mime)
+                    put(MediaStore.Audio.Media.RELATIVE_PATH, relPath)
+                    put(MediaStore.Audio.Media.IS_PENDING, 1)
+                }
+                val itemUri = resolver.insert(collection, values)
+                    ?: return jsonError(Response.Status.INTERNAL_ERROR, "No se pudo crear el archivo en Música/Sonora.")
+                var written = 0L
+                try {
+                    resolver.openOutputStream(itemUri)?.use { out ->
+                        written = copyExactBytes(session.inputStream, out, contentLength)
+                    } ?: throw IOException("No se pudo abrir el flujo de escritura.")
+                    if (written < 1024L) {
+                        resolver.delete(itemUri, null, null)
+                        return jsonError(Response.Status.BAD_REQUEST, "Archivo incompleto.")
+                    }
+                    val done = ContentValues().apply { put(MediaStore.Audio.Media.IS_PENDING, 0) }
+                    resolver.update(itemUri, done, null, null)
+                } catch (e: Exception) {
+                    try {
+                        resolver.delete(itemUri, null, null)
+                    } catch (_: Exception) {
+                    }
+                    throw e
+                }
+                jsonOk(JSONObject().apply {
+                    put("ok", true)
+                    put("filename", filename)
+                    put("dir", relPath)
+                    put("bytes", written)
+                })
+            } else {
+                val baseDir = File(ctx.getExternalFilesDir(Environment.DIRECTORY_MUSIC) ?: ctx.filesDir, "Sonora")
+                if (!baseDir.exists()) baseDir.mkdirs()
+                val target = File(baseDir, filename)
+                val tmp = File(baseDir, "$filename.tmp")
+                val written = FileOutputStream(tmp).use { out ->
+                    copyExactBytes(session.inputStream, out, contentLength)
+                }
+                if (written < 1024L) {
+                    tmp.delete()
+                    return jsonError(Response.Status.BAD_REQUEST, "Archivo incompleto.")
+                }
+                if (target.exists()) target.delete()
+                tmp.renameTo(target)
+                jsonOk(JSONObject().apply {
+                    put("ok", true)
+                    put("filename", filename)
+                    put("dir", baseDir.absolutePath)
+                    put("bytes", written)
+                })
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "No se pudo guardar archivo offline en Música/Sonora", e)
+            jsonError(Response.Status.INTERNAL_ERROR, "No se pudo guardar en Música/Sonora: ${e.message}")
         }
     }
 

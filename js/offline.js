@@ -2,7 +2,7 @@
 // con seguimiento en tiempo real de peso, progreso y velocidad de descarga.
 
 import { favoriteTracks, isAppOffline, isOfflineBusy, isOfflineSaved, saveOfflineMeta, state, updateTrackDuration } from "./store.js";
-import { fetchLyrics, streamUrlFor } from "./api.js";
+import { fetchLyrics, getBackendBase, streamUrlFor } from "./api.js";
 import { emit } from "./bus.js";
 
 export const OFFLINE_CACHE_NAME = "sonora-offline-audio-v1";
@@ -481,6 +481,8 @@ export async function downloadTrackOffline(track) {
     if (typeof document !== "undefined" && track?.title) {
       fetchLyrics(track).catch(() => {});
     }
+    // En PC, guarda también una copia legible en la carpeta Música/Sonora.
+    mirrorOfflineTrackToPcFolder(track, blob, mime).catch(() => {});
     return { ok: true, sizeBytes: blob.size };
   } catch (error) {
     if (error?.name === "AbortError" || controller.signal.aborted) {
@@ -606,6 +608,61 @@ export async function getOfflineObjectUrl(uid) {
     return "";
   } catch {
     return "";
+  }
+}
+
+/**
+ * Devuelve el Blob + MIME de una pista guardada sin conexión (Cache API o IndexedDB).
+ */
+export async function getOfflineAudioBlob(uid) {
+  if (!uid || !isOfflineSaved(uid)) return null;
+  try {
+    if (isOfflineSupported()) {
+      const cache = await caches.open(OFFLINE_CACHE_NAME);
+      const match = await cache.match(cacheUrlFor(uid));
+      if (match) {
+        const blob = await match.blob();
+        if (blob && blob.size >= 1024) {
+          return { blob, mime: match.headers.get("Content-Type") || blob.type || "audio/mp4" };
+        }
+      }
+    }
+    const backup = await idbGetAudio(uid);
+    if (backup?.blob && backup.blob.size >= 1024) {
+      return { blob: backup.blob, mime: backup.mime || backup.blob.type || "audio/mp4" };
+    }
+  } catch {
+    /* noop */
+  }
+  return null;
+}
+
+/**
+ * Guarda una copia legible y permanente del audio descargado en la carpeta
+ * real de Música/Sonora del dispositivo (Windows/PC vía server/app.py y
+ * Android vía LocalSonoraServer.kt + MediaStore).
+ */
+export async function mirrorOfflineTrackToPcFolder(track, blob, mime = "") {
+  if (typeof window === "undefined") return null;
+  if (!track || !blob || blob.size < 1024) return null;
+  const base = getBackendBase();
+  if (!base) return null;
+  const params = new URLSearchParams({
+    title: String(track.title || ""),
+    artist: String(track.artist || ""),
+    mime: String(mime || blob.type || ""),
+  });
+  try {
+    const resp = await fetch(`${base}/api/offline/save-file?${params.toString()}`, {
+      method: "POST",
+      headers: { "Content-Type": mime || blob.type || "application/octet-stream" },
+      body: blob,
+    });
+    if (!resp.ok) return null;
+    const data = await resp.json().catch(() => null);
+    return data && data.ok ? data : null;
+  } catch {
+    return null;
   }
 }
 

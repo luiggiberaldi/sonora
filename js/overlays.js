@@ -20,7 +20,7 @@ import {
   resetTasteOnly,
   saveSettings,
 } from "./store.js";
-import { clearAllOffline, downloadTracksBatch, formatBytes, runSmartDownloads, totalOfflineBytes } from "./offline.js";
+import { clearAllOffline, downloadTracksBatch, formatBytes, getOfflineAudioBlob, mirrorOfflineTrackToPcFolder, runSmartDownloads, totalOfflineBytes } from "./offline.js";
 import { exportVideoBackupSlice, importVideoBackupSlice } from "./video-store.js";
 import { navigateTo, openArtistPage } from "./views.js";
 import {
@@ -259,6 +259,8 @@ function bindDialogs() {
       } else if (act === "add-to-queue") {
         addToQueue(track);
         toast(`Añadida a la cola: «${track.title}»`, "success", 2400);
+      } else if (act === "open-downloads-folder") {
+        openPcDownloadsFolder(track);
       }
       return;
     }
@@ -1478,6 +1480,9 @@ export function openTrackMenu(track) {
   const artistBtnHtml = rawArtist && rawArtist.toLowerCase() !== "youtube"
     ? `<button class="sheet-item" type="button" data-action="open-artist" data-artist="${escapeHtml(rawArtist)}" data-close-dialog="trackMenuDialog">${icon("users")}<span>Ir al artista · ${escapeHtml(rawArtist)}</span></button>`
     : "";
+  const pcDownloadsHtml = !isAndroidRuntime()
+    ? `<button class="sheet-item" type="button" data-sheet-action="open-downloads-folder">${icon("folder")}<span>Ir a Descargas</span></button>`
+    : "";
 
   if (dom.trackMenuActions) {
     dom.trackMenuActions.innerHTML = `
@@ -1488,9 +1493,46 @@ export function openTrackMenu(track) {
       <button class="sheet-item" type="button" data-action="offline-toggle" data-uid="${uid}" data-close-dialog="trackMenuDialog">${icon(saved ? "check" : "download")}<span>${saved ? "Quitar descarga sin conexión" : "Descargar sin conexión"}</span></button>
       <button class="sheet-item" type="button" data-action="add-to-playlist" data-uid="${uid}" data-close-dialog="trackMenuDialog">${icon("playlistAdd")}<span>Añadir a una lista</span></button>
       <button class="sheet-item" type="button" data-action="like" data-uid="${uid}" data-close-dialog="trackMenuDialog">${icon("heart")}<span>${liked ? "Quitar de favoritos" : "Añadir a favoritos"}</span></button>
-      <button class="sheet-item" type="button" data-action="quick-open-offline" data-close-dialog="trackMenuDialog">${icon("folder")}<span>Ir a Descargas</span></button>`;
+      ${pcDownloadsHtml}`;
   }
   openDialog(dom.trackMenuDialog);
+}
+
+async function openPcDownloadsFolder(track) {
+  if (isAndroidRuntime()) return;
+  const base = getBackendBase();
+  if (!base) {
+    toast("No se pudo conectar con Sonora en este PC para abrir la carpeta.", "error", 3200);
+    return;
+  }
+  let filename = "";
+  if (track?.uid && isOfflineSaved(track.uid)) {
+    const cached = await getOfflineAudioBlob(track.uid);
+    if (cached?.blob) {
+      const mirrored = await mirrorOfflineTrackToPcFolder(track, cached.blob, cached.mime);
+      if (mirrored?.filename) filename = mirrored.filename;
+    }
+  }
+  try {
+    const resp = await fetch(`${base}/api/open-downloads`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ filename }),
+    });
+    const data = await resp.json().catch(() => null);
+    if (!resp.ok || !data?.ok) {
+      throw new Error(data?.detail || "No se pudo abrir la carpeta de descargas.");
+    }
+    toast(
+      data.selected
+        ? `Abriendo carpeta de descargas (${data.selected})`
+        : "Abriendo carpeta de descargas (Música/Sonora)",
+      "success",
+      2800
+    );
+  } catch (err) {
+    toast(err?.message || "No se pudo abrir la carpeta de descargas.", "error", 3600);
+  }
 }
 
 export function openSleepTimerDialog() {
