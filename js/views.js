@@ -2746,6 +2746,8 @@ function handleClick(event) {
       break;
     }
     case "quick-open-offline": {
+      const np = document.getElementById("nowPlaying");
+      if (np && np.open) np.close();
       libraryTab = "downloads";
       navigateTo("library");
       break;

@@ -273,6 +273,30 @@ check(
   "21 Updater hace respaldo a GitHub API si latest.json no existe",
   rel21.status === "ok" && rel21.source === "github_api" && rel21.latest === "1.0.12"
 );
+const noWinUrl = updaterMod.pickManifestDownloadUrl(
+  {
+    version: "1.1.4",
+    tag: "v1.1.4",
+    assets: { apk: "https://github.com/luiggiberaldi/sonora/releases/download/v1.1.4/Sonora-v1.1.4.apk" },
+  },
+  "windows"
+);
+const withWinUrl = updaterMod.pickManifestDownloadUrl(
+  {
+    version: "1.1.4",
+    tag: "v1.1.4",
+    assets: {
+      apk: "https://github.com/luiggiberaldi/sonora/releases/download/v1.1.4/Sonora-v1.1.4.apk",
+      windowsExe: "https://github.com/luiggiberaldi/sonora/releases/download/v1.1.4/Sonora-Setup-1.1.4.exe",
+    },
+  },
+  "windows"
+);
+check(
+  "21b Updater no inventa URL .exe si falta en latest.json",
+  noWinUrl === null && withWinUrl?.endsWith("Sonora-Setup-1.1.4.exe") === true,
+  JSON.stringify({ noWinUrl, withWinUrl })
+);
 
 // 22: Letras con respaldo lyrics.ovh cuando LRCLIB falla + caché persistente sin red
 let lyricsNetCalls = 0;

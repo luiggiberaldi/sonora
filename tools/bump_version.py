@@ -30,6 +30,10 @@ def read_versions() -> dict[str, str]:
     if gradle_path.exists():
         m = re.search(r'versionName\s*=\s*"([^"]+)"', gradle_path.read_text(encoding="utf-8"))
         versions["android/app/build.gradle.kts"] = m.group(1) if m else ""
+    iss_path = ROOT / "instalador-windows.iss"
+    if iss_path.exists():
+        m = re.search(r'#define\s+MyAppVersion\s+"([^"]+)"', iss_path.read_text(encoding="utf-8"))
+        versions["instalador-windows.iss"] = m.group(1) if m else ""
     return versions
 
 
@@ -110,8 +114,24 @@ def main() -> int:
         gradle_path.write_text(gradle, encoding="utf-8")
         print(f"[ok] android/app/build.gradle.kts -> versionName={version}, versionCode={next_code}")
 
+    # 5. instalador-windows.iss
+    iss_path = ROOT / "instalador-windows.iss"
+    if iss_path.exists():
+        iss = iss_path.read_text(encoding="utf-8")
+        new_iss, count = re.subn(
+            r'(#define\s+MyAppVersion\s+")[^"]+(")',
+            rf"\g<1>{version}\g<2>",
+            iss,
+            count=1,
+        )
+        if count != 1:
+            print("[warn] No se encontró MyAppVersion en instalador-windows.iss")
+        else:
+            iss_path.write_text(new_iss, encoding="utf-8")
+            print(f"[ok] instalador-windows.iss -> {version}")
+
     print("\nSiguientes comandos para publicar la nueva versión (APK + Windows):")
-    print("  git add package.json js/config.js server/app.py android/app/build.gradle.kts")
+    print("  git add package.json js/config.js server/app.py android/app/build.gradle.kts instalador-windows.iss")
     print(f'  git commit -m "chore(release): v{version}"')
     print(f"  git tag v{version}")
     print("  git push origin main --tags")

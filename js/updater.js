@@ -19,6 +19,7 @@ export const CHECK_COOLDOWN_MS = 2 * 60 * 60 * 1000;
 const AUTO_MANIFEST_COOLDOWN_MS = 5 * 60 * 1000;
 const AUTO_POLL_INTERVAL_MS = 15 * 60 * 1000;
 const KEY_LAST_CHECK = `${STORAGE_PREFIX}updater:lastCheck`;
+const KEY_LAST_SOURCE = `${STORAGE_PREFIX}updater:lastSource`;
 const KEY_DISMISSED = `${STORAGE_PREFIX}updater:dismissedVersion`;
 
 const updaterState = {
@@ -29,7 +30,7 @@ const updaterState = {
   releaseUrl: RELEASES_PAGE_URL,
   downloadUrl: null,
   releaseNotes: "",
-  status: "idle", // idle | checking | up-to-date | available | downloading | downloaded | installing | permission-required | error
+  status: "idle", // idle | checking | up-to-date | available | pending-platform | downloading | downloaded | installing | permission-required | error
   percent: 0,
   message: "",
 };
@@ -232,17 +233,26 @@ function renderUpdaterUI() {
       statusText = `Tienes la última versión instalada (v${updaterState.currentVersion}).`;
       break;
     case "available":
-      statusText = `Hay una nueva versión disponible: v${updaterState.latestVersion}.`;
-      showInstall = true;
-      installLabel =
-        updaterState.platform === "android" ||
-        updaterState.platform === "electron" ||
-        updaterState.platform === "windows" ||
-        updaterState.canWinSelfUpdate
-          ? `Actualizar a v${updaterState.latestVersion}`
-          : updaterState.downloadUrl
-            ? `Descargar v${updaterState.latestVersion}`
-            : "Actualizar ahora";
+      if (updaterState.downloadUrl || window.sonoraElectron?.updater) {
+        statusText = `Hay una nueva versión disponible: v${updaterState.latestVersion}.`;
+        showInstall = true;
+        installLabel =
+          updaterState.platform === "android" ||
+          updaterState.platform === "electron" ||
+          updaterState.platform === "windows" ||
+          updaterState.canWinSelfUpdate
+            ? `Actualizar a v${updaterState.latestVersion}`
+            : `Descargar v${updaterState.latestVersion}`;
+      } else {
+        statusText = `La versión v${updaterState.latestVersion} ya salió, pero el instalador para ${platformLabel(updaterState.platform)} aún no está disponible.`;
+        showInstall = false;
+      }
+      break;
+    case "pending-platform":
+      statusText =
+        updaterState.message ||
+        `La versión v${updaterState.latestVersion} ya salió, pero el instalador para ${platformLabel(updaterState.platform)} aún no está disponible.`;
+      showInstall = false;
       break;
     case "downloading":
       statusText = `Descargando actualización… ${Math.round(updaterState.percent)}%`;
@@ -308,7 +318,9 @@ function renderUpdaterUI() {
     dialogStatus.hidden = updaterState.status === "available";
   }
   if (dialogAction) {
-    dialogAction.disabled = updaterState.status === "downloading" || updaterState.status === "installing";
+    const canAct = Boolean(updaterState.downloadUrl || window.sonoraElectron?.updater);
+    dialogAction.hidden = !canAct && updaterState.status !== "downloading" && updaterState.status !== "installing";
+    dialogAction.disabled = !canAct || updaterState.status === "downloading" || updaterState.status === "installing";
     dialogAction.textContent = installLabel;
   }
 }
@@ -328,18 +340,12 @@ export function pickManifestDownloadUrl(manifest, platform = updaterState.platfo
       return assets.apk || null;
     }
     if (/Windows/i.test(ua) || platform === "windows" || platform === "electron") {
-      if (assets.windowsExe || assets.exe) return assets.windowsExe || assets.exe;
-      const ver = cleanVersion(manifest.version || manifest.tag || "");
-      const tag = manifest.tag || (ver ? `v${ver}` : "");
-      if (ver && tag) {
-        return `https://github.com/luiggiberaldi/sonora/releases/download/${tag}/Sonora-Setup-${ver}.exe`;
-      }
-      return null;
+      return assets.windowsExe || assets.exe || null;
     }
     if (/Mac/i.test(ua)) {
       return assets.mac || null;
     }
-    return assets.linux || assets.windowsExe || assets.apk || null;
+    return assets.linux || null;
   }
   return null;
 }
@@ -425,7 +431,9 @@ export async function checkForUpdates({ manual = false, onStartup = false } = {}
   // - En segundo plano / al volver a la app usa un margen corto de 5 min.
   if (!manual && !onStartup) {
     const last = Number(localStorage.getItem(KEY_LAST_CHECK) || "0");
-    if (last && Date.now() - last < AUTO_MANIFEST_COOLDOWN_MS) return;
+    const lastSource = localStorage.getItem(KEY_LAST_SOURCE) || "";
+    const cooldown = lastSource === "github_api" ? CHECK_COOLDOWN_MS : AUTO_MANIFEST_COOLDOWN_MS;
+    if (last && Date.now() - last < cooldown) return;
   }
 
   updaterState.status = "checking";
@@ -435,6 +443,7 @@ export async function checkForUpdates({ manual = false, onStartup = false } = {}
   try {
     const info = await fetchLatestReleaseInfo(updaterState.platform);
     localStorage.setItem(KEY_LAST_CHECK, String(Date.now()));
+    localStorage.setItem(KEY_LAST_SOURCE, String(info.source || ""));
 
     if (info.status === "not_found" || info.status === "empty") {
       updaterState.status = "up-to-date";
@@ -450,6 +459,14 @@ export async function checkForUpdates({ manual = false, onStartup = false } = {}
     updaterState.releaseNotes = info.releaseNotes || "";
 
     if (compareVersions(latest, updaterState.currentVersion) > 0) {
+      if (!updaterState.downloadUrl) {
+        updaterState.status = "pending-platform";
+        updaterState.message = `La versión v${latest} ya está publicada, pero el instalador para ${platformLabel(updaterState.platform)} aún no está listo.`;
+        renderUpdaterUI();
+        if (manual) toast(updaterState.message, "info", 3800);
+        return;
+      }
+
       updaterState.status = "available";
       renderUpdaterUI();
 

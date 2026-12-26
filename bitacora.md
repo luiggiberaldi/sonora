@@ -753,3 +753,11 @@
 **Casos y errores:** ninguno nuevo.
 **Verificación:** `node --check` en todos los módulos tocados, `npm test` (`28/28`) y `npm run docs:check` con `android/app/src/main/assets/www/` sincronizado. *No verificado:* prueba visual interactiva en los 4 tamaños y dispositivo físico Android/Windows.
 
+
+## 2026-12-26 — Acceso a Descargas en menú contextual, fix del actualizador y release automático Windows + Android (`v1.1.5`)
+
+**Contexto:** el dueño pidió quitar «Abrir en YouTube» del menú de canciones y añadir un acceso directo para ir a **Descargas** (`Biblioteca → Descargas`), además de evitar el aviso falso de actualizador sin instalador y automatizar el `.exe` en cada release.
+**Cambios:**
+- Menú de canción ([js/icons.js](js/icons.js), [js/overlays.js](js/overlays.js), [js/views.js](js/views.js), [sw.js](sw.js)): añadido icono `folder`, reemplazado «Abrir en YouTube» por **«Ir a Descargas»** (`data-action="quick-open-offline"`), cerrando `#nowPlaying` si estaba abierto.
+- Actualizador y release unificado ([js/updater.js](js/updater.js), [.github/workflows/release.yml](.github/workflows/release.yml), [tools/bump_version.py](tools/bump_version.py), [scripts/test-core.mjs](scripts/test-core.mjs)): `pickManifestDownloadUrl` ya no inventa URLs `.exe`, no abre el botón «Actualizar» si falta el instalador para la plataforma, respeta cooldown de 2 h en respaldo GitHub API, `bump_version.py` sincroniza `instalador-windows.iss` y `release.yml` compila y publica APK + `Sonora-Setup-X.Y.Z.exe` + `latest.json` completo.
+**Verificación:** `python tools/bump_version.py --check`, `node scripts/test-core.mjs` (`23/23`), `node scripts/test-video.mjs` (`V01–V05` en verde; `assets/www` se genera automáticamente con Gradle `syncWebAssets`).

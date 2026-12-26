@@ -1473,9 +1473,6 @@ export function openTrackMenu(track) {
   const uid = escapeHtml(track.uid);
   const liked = isFavorite(track.uid);
   const saved = isOfflineSaved(track.uid);
-  const extHtml = track.pageUrl
-    ? `<a class="sheet-item" href="${escapeHtml(track.pageUrl)}" target="_blank" rel="noopener noreferrer" data-close-dialog="trackMenuDialog">${icon("external")}<span>Abrir en YouTube</span></a>`
-    : "";
 
   const rawArtist = String(track.artist || "").replace(/\s*-\s*Topic$/i, "").trim();
   const artistBtnHtml = rawArtist && rawArtist.toLowerCase() !== "youtube"
@@ -1491,7 +1488,7 @@ export function openTrackMenu(track) {
       <button class="sheet-item" type="button" data-action="offline-toggle" data-uid="${uid}" data-close-dialog="trackMenuDialog">${icon(saved ? "check" : "download")}<span>${saved ? "Quitar descarga sin conexión" : "Descargar sin conexión"}</span></button>
       <button class="sheet-item" type="button" data-action="add-to-playlist" data-uid="${uid}" data-close-dialog="trackMenuDialog">${icon("playlistAdd")}<span>Añadir a una lista</span></button>
       <button class="sheet-item" type="button" data-action="like" data-uid="${uid}" data-close-dialog="trackMenuDialog">${icon("heart")}<span>${liked ? "Quitar de favoritos" : "Añadir a favoritos"}</span></button>
-      ${extHtml}`;
+      <button class="sheet-item" type="button" data-action="quick-open-offline" data-close-dialog="trackMenuDialog">${icon("folder")}<span>Ir a Descargas</span></button>`;
   }
   openDialog(dom.trackMenuDialog);
 }

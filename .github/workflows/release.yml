@@ -1,4 +1,4 @@
-name: Release Sonora (APK + Electron)
+name: Release Sonora (APK + Windows + Electron)
 
 on:
   push:
@@ -18,6 +18,10 @@ jobs:
   build-android:
     name: Build Android APK
     runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.apk.outputs.tag }}
+      version: ${{ steps.apk.outputs.version }}
+      apk_name: ${{ steps.apk.outputs.apk_name }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -33,15 +37,6 @@ jobs:
         with:
           gradle-version: "8.14.3"
 
-      - name: Decode Android Keystore (if configured)
-        env:
-          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
-        run: |
-          if [ -n "$ANDROID_KEYSTORE_BASE64" ]; then
-            echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/sonora-release.keystore"
-            echo "ANDROID_KEYSTORE_PATH=$RUNNER_TEMP/sonora-release.keystore" >> "$GITHUB_ENV"
-          fi
-
       - name: Verify version matches release tag
         run: |
           TAG="${{ inputs.tag || github.ref_name }}"
@@ -53,6 +48,15 @@ jobs:
             exit 1
           fi
 
+      - name: Decode Android Keystore (if configured)
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ]; then
+            echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/sonora-release.keystore"
+            echo "ANDROID_KEYSTORE_PATH=$RUNNER_TEMP/sonora-release.keystore" >> "$GITHUB_ENV"
+          fi
+
       - name: Build Release APK
         working-directory: android
         env:
@@ -61,26 +65,157 @@ jobs:
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: gradle assembleRelease --no-daemon
 
-      - name: Prepare APK artifact & latest.json manifest
+      - name: Prepare APK artifact
         id: apk
         run: |
           TAG="${{ inputs.tag || github.ref_name }}"
+          VERSION="${TAG#v}"
           APK_SRC=$(find android/app/build/outputs/apk/release -name "*.apk" | head -n 1)
           APK_OUT="Sonora-${TAG}.apk"
           cp "$APK_SRC" "$APK_OUT"
-          python3 tools/generate_latest_manifest.py --tag "$TAG" --apk "$APK_OUT" --out latest.json
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
-          echo "apk_path=$APK_OUT" >> "$GITHUB_OUTPUT"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "apk_name=$APK_OUT" >> "$GITHUB_OUTPUT"
 
-      - name: Publish APK & latest.json to GitHub Release
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: sonora-android
+          path: ${{ steps.apk.outputs.apk_name }}
+          if-no-files-found: error
+
+  build-windows:
+    name: Build Windows Installer (.exe)
+    runs-on: windows-latest
+    outputs:
+      exe_name: ${{ steps.win.outputs.exe_name }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install build dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r server/requirements.txt pyinstaller pywebview
+
+      - name: Sync installer version with tag
+        shell: pwsh
+        run: |
+          $tag = "${{ inputs.tag || github.ref_name }}"
+          $ver = $tag.TrimStart('v', 'V')
+          $iss = "instalador-windows.iss"
+          (Get-Content $iss -Raw) -replace '#define MyAppVersion "[^"]+"', "#define MyAppVersion `"$ver`"" | Set-Content $iss -NoNewline
+
+      - name: Build Sonora.exe with PyInstaller
+        run: >
+          python -m PyInstaller
+          --noconfirm
+          --clean
+          --onedir
+          --windowed
+          --name "Sonora"
+          --icon "icons\sonora.ico"
+          --add-data "index.html;."
+          --add-data "manifest.webmanifest;."
+          --add-data "sw.js;."
+          --add-data "css;css"
+          --add-data "js;js"
+          --add-data "icons;icons"
+          --hidden-import "uvicorn.logging"
+          --hidden-import "uvicorn.loops.auto"
+          --hidden-import "uvicorn.protocols.http.auto"
+          --hidden-import "uvicorn.protocols.websockets.auto"
+          --hidden-import "uvicorn.lifespan.on"
+          --hidden-import "server.app"
+          --collect-submodules "segno"
+          --exclude-module "PIL"
+          --exclude-module "numpy"
+          --exclude-module "pytest"
+          --exclude-module "scipy"
+          --exclude-module "matplotlib"
+          --exclude-module "tkinter"
+          desktop.py
+
+      - name: Build installer with Inno Setup
+        id: win
+        shell: pwsh
+        run: |
+          $tag = "${{ inputs.tag || github.ref_name }}"
+          $ver = $tag.TrimStart('v', 'V')
+          $iscc = Get-Command iscc -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source
+          if (-not $iscc) {
+            foreach ($cand in @(
+              "C:\Program Files (x86)\Inno Setup 6\ISCC.exe",
+              "C:\Program Files\Inno Setup 6\ISCC.exe",
+              "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe"
+            )) {
+              if (Test-Path $cand) { $iscc = $cand; break }
+            }
+          }
+          if (-not $iscc) {
+            choco install innosetup -y --no-progress
+            $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          }
+          & $iscc "instalador-windows.iss"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $exeName = "Sonora-Setup-$ver.exe"
+          if (-not (Test-Path "dist\$exeName")) {
+            Write-Error "No se generó dist\$exeName"
+            exit 1
+          }
+          "exe_name=$exeName" >> $env:GITHUB_OUTPUT
+
+      - name: Upload Windows installer artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: sonora-windows
+          path: dist/${{ steps.win.outputs.exe_name }}
+          if-no-files-found: error
+
+  publish-release:
+    name: Publish GitHub Release (APK + EXE + latest.json)
+    needs: [build-android, build-windows]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Download Android artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: sonora-android
+          path: release-assets
+
+      - name: Download Windows artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: sonora-windows
+          path: release-assets
+
+      - name: Generate latest.json manifest
+        run: |
+          TAG="${{ needs.build-android.outputs.tag }}"
+          APK_NAME="${{ needs.build-android.outputs.apk_name }}"
+          EXE_NAME="${{ needs.build-windows.outputs.exe_name }}"
+          python3 tools/generate_latest_manifest.py \
+            --tag "$TAG" \
+            --apk "$APK_NAME" \
+            --exe "$EXE_NAME" \
+            --out release-assets/latest.json
+
+      - name: Publish APK, EXE & latest.json to GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ steps.apk.outputs.tag }}
-          name: "Sonora ${{ steps.apk.outputs.tag }}"
+          tag_name: ${{ needs.build-android.outputs.tag }}
+          name: "Sonora ${{ needs.build-android.outputs.tag }}"
           generate_release_notes: false
           files: |
-            ${{ steps.apk.outputs.apk_path }}
-            latest.json
+            release-assets/*
 
       - name: Prune old GitHub releases (keep current + previous)
         env:
@@ -104,7 +239,7 @@ jobs:
 
   build-electron-windows:
     name: Build Electron (Windows)
-    needs: [build-android, check-electron]
+    needs: [publish-release, check-electron]
     if: needs.check-electron.outputs.enabled == 'true'
     runs-on: windows-latest
     steps:

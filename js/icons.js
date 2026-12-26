@@ -20,6 +20,7 @@ const PATHS = {
   plus: { body: `<path d="M12 5v14"/><path d="M5 12h14"/>` },
   playlistAdd: { body: `<path d="M3 6h11"/><path d="M3 12h8"/><path d="M3 18h6"/><path d="M17 11v8"/><path d="M13 15h8"/>` },
   download: { body: `<path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M4 20h16"/>` },
+  folder: { body: `<path d="M3 6.5A2 2 0 0 1 5 4.5h4.2l2 2H19a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/>` },
   search: { body: `<circle cx="11" cy="11" r="7"/><path d="m20 20-3.6-3.6"/>` },
   settings: { body: `<path d="M4 6h9"/><path d="M17 6h3"/><circle cx="15" cy="6" r="2"/><path d="M4 12h3"/><path d="M11 12h9"/><circle cx="9" cy="12" r="2"/><path d="M4 18h8"/><path d="M16 18h4"/><circle cx="14" cy="18" r="2"/>` },
   close: { body: `<path d="M6 6l12 12"/><path d="M18 6 6 18"/>` },
