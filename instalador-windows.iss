@@ -1,6 +1,6 @@
 ; Instalador oficial de Sonora para Windows (Inno Setup 6)
 #define MyAppName "Sonora"
-#define MyAppVersion "1.1.5"
+#define MyAppVersion "1.1.6"
 #define MyAppPublisher "Sonora"
 #define MyAppURL "https://github.com/luiggiberaldi/sonora"
 #define MyAppExeName "Sonora.exe"
@@ -32,6 +32,9 @@ Name: "spanish"; MessagesFile: "compiler:Languages\Spanish.isl"
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"
+
+[InstallDelete]
+Type: filesandordirs; Name: "{app}\_internal"
 
 [Files]
 Source: "dist\Sonora\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs

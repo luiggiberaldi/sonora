@@ -761,3 +761,12 @@
 - Menú de canción ([js/icons.js](js/icons.js), [js/overlays.js](js/overlays.js), [js/views.js](js/views.js), [sw.js](sw.js)): añadido icono `folder`, reemplazado «Abrir en YouTube» por **«Ir a Descargas»** (`data-action="quick-open-offline"`), cerrando `#nowPlaying` si estaba abierto.
 - Actualizador y release unificado ([js/updater.js](js/updater.js), [.github/workflows/release.yml](.github/workflows/release.yml), [tools/bump_version.py](tools/bump_version.py), [scripts/test-core.mjs](scripts/test-core.mjs)): `pickManifestDownloadUrl` ya no inventa URLs `.exe`, no abre el botón «Actualizar» si falta el instalador para la plataforma, respeta cooldown de 2 h en respaldo GitHub API, `bump_version.py` sincroniza `instalador-windows.iss` y `release.yml` compila y publica APK + `Sonora-Setup-X.Y.Z.exe` + `latest.json` completo.
 **Verificación:** `python tools/bump_version.py --check`, `node scripts/test-core.mjs` (`23/23`), `node scripts/test-video.mjs` (`V01–V05` en verde; `assets/www` se genera automáticamente con Gradle `syncWebAssets`).
+
+## 2026-12-26 — Fix arranque del servidor local en Windows tras actualizar (`ERR_CONNECTION_REFUSED`, `v1.1.6`)
+
+**Contexto:** al actualizar de `v1.0.39` a `v1.1.5` en Windows, `Sonora.exe` mostraba *«127.0.0.1 rechazó la conexión»*. En `%LOCALAPPDATA%\Sonora\logs\sonora.log` aparecía `ImportError: cannot import name '__version__' from 'websockets' (unknown location)` por dos motivos: Inno Setup no borraba `{app}\_internal` al actualizar encima (dejando un `websockets/` residual sin `__init__.py`) y `uvicorn` intentaba cargar `ws="auto"` aunque el backend no usa WebSockets.
+**Cambios:**
+- [desktop.py](desktop.py): `uvicorn.Config` ahora fija `loop="asyncio"`, `http="h11"` y `ws="none"` para no depender nunca de `websockets`/`httptools`/`uvloop`.
+- [instalador-windows.iss](instalador-windows.iss): añadido `[InstallDelete]` para limpiar `{app}\_internal` en cada actualización (sin tocar los datos del usuario en `%LOCALAPPDATA%\Sonora`).
+- [.github/workflows/release.yml](.github/workflows/release.yml): excluye `websockets`, incluye los hidden imports exactos (`uvicorn.loops.asyncio`, `uvicorn.protocols.http.h11_impl`) y añade **smoke test real** de `dist\Sonora\Sonora.exe` contra `http://127.0.0.1:8787/api/health` antes de publicar.
+**Verificación:** `uvicorn.Config(..., loop="asyncio", http="h11", ws="none").load()` OK en Python local, `python tools/bump_version.py --check` (`1.1.6`) y smoke test + publicación en GitHub Actions `v1.1.6`.
