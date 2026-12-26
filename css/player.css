@@ -1414,3 +1414,168 @@
     display: none;
   }
 }
+
+/* --------------------- Pantalla Completa UX (Artista tocable, EQ rápido, Más) --------------------- */
+
+.np-artist-btn {
+  display: inline-block;
+  max-width: 100%;
+  margin: 0;
+  padding: 2px 0;
+  border: 0;
+  background: none;
+  color: var(--text-2);
+  font: inherit;
+  font-size: 0.96rem;
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  transition: color 0.16s ease;
+}
+
+.np-artist-btn:hover,
+.np-artist-btn:focus-visible {
+  color: var(--accent);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.np-popover-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+.np-eq-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 38px;
+  padding: 0 11px;
+  border-radius: 999px;
+  font-size: 0.78rem;
+  font-weight: 700;
+  letter-spacing: 0.01em;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.np-eq-chip.is-active {
+  border-color: rgba(var(--accent-rgb), 0.55);
+  background: rgba(var(--accent-rgb), 0.16);
+  color: var(--accent);
+}
+
+.np-popover {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 10px);
+  z-index: 40;
+  min-width: 220px;
+  padding: 10px;
+  border-radius: 16px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(18, 20, 28, 0.96);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  box-shadow: 0 18px 40px rgba(0, 0, 0, 0.55);
+}
+
+.np-popover--eq {
+  width: min(280px, 84vw);
+}
+
+.np-popover-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+  padding: 0 2px;
+  font-size: 0.8rem;
+  color: var(--text-2);
+}
+
+.np-eq-presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.np-eq-opt {
+  padding: 7px 11px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: rgba(255, 255, 255, 0.05);
+  color: var(--text);
+  font: inherit;
+  font-size: 0.78rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+
+.np-eq-opt:hover {
+  background: rgba(255, 255, 255, 0.12);
+}
+
+.np-eq-opt.is-selected {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-ink);
+}
+
+.np-popover--more {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 215px;
+}
+
+.np-popover--more[hidden],
+.np-popover--eq[hidden] {
+  display: none;
+}
+
+.np-menu-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 40px;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: 11px;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: 0.86rem;
+  font-weight: 500;
+  text-decoration: none;
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.14s ease;
+}
+
+.np-menu-item:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.np-menu-item:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.np-menu-item .ic {
+  width: 18px;
+  height: 18px;
+  flex: none;
+}
+
+.np-menu-item .sleep-badge {
+  position: static;
+  margin-left: auto;
+}

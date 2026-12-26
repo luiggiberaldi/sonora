@@ -603,6 +603,31 @@ export function removeFromPlaylist(id, uid) {
   return true;
 }
 
+export function renamePlaylist(id, newName) {
+  const playlist = getPlaylist(id);
+  const clean = String(newName || "").trim().slice(0, 60);
+  if (!playlist || !clean || clean === playlist.name) return false;
+  playlist.name = clean;
+  savePlaylists();
+  emit("playlistschange", { reason: "rename", playlist });
+  return true;
+}
+
+export function movePlaylistTrack(id, fromIndex, toIndex) {
+  const playlist = getPlaylist(id);
+  if (!playlist) return false;
+  const len = playlist.tracks.length;
+  const from = Math.trunc(Number(fromIndex));
+  const to = Math.trunc(Number(toIndex));
+  if (!Number.isFinite(from) || !Number.isFinite(to)) return false;
+  if (from < 0 || from >= len || to < 0 || to >= len || from === to) return false;
+  const [moved] = playlist.tracks.splice(from, 1);
+  playlist.tracks.splice(to, 0, moved);
+  savePlaylists();
+  emit("playlistschange", { reason: "reorder", playlist, from, to });
+  return true;
+}
+
 /* --------------------------------- Historial -------------------------------- */
 
 export function addHistory(track) {

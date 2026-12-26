@@ -1646,6 +1646,16 @@ export function moveQueueItem(fromIndex, toIndex) {
   return true;
 }
 
+export function clearUpcomingQueue() {
+  const p = state.player;
+  if (!p.queue.length || p.index < 0 || p.queue.length <= p.index + 1) return 0;
+  const removedCount = p.queue.length - (p.index + 1);
+  p.queue = p.queue.slice(0, p.index + 1);
+  resetStandby();
+  emit("queuechange", { reason: "clear-upcoming", removedCount });
+  return removedCount;
+}
+
 export function removeFromQueue(index) {
   if (interceptSync("remove-queue", { index })) return null;
   const p = state.player;

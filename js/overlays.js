@@ -22,11 +22,12 @@ import {
 } from "./store.js";
 import { clearAllOffline, downloadTracksBatch, formatBytes, runSmartDownloads, totalOfflineBytes } from "./offline.js";
 import { exportVideoBackupSlice, importVideoBackupSlice } from "./video-store.js";
-import { navigateTo } from "./views.js";
+import { navigateTo, openArtistPage } from "./views.js";
 import {
   addToQueue,
   applyEQ,
   clearPlaybackDiagnostics,
+  clearUpcomingQueue,
   currentTrack,
   cycleRepeat,
   getPlaybackDiagnosticsReport,
@@ -59,7 +60,7 @@ import {
   receiveP2PBackup,
   startP2PBackupShare,
 } from "./transfer.js";
-import { SOURCE_LABEL, emptyState, haptic, resolveArtworkUrl, sourcePill, toast, trackList } from "./ui.js";
+import { SOURCE_LABEL, emptyState, haptic, resolveArtworkUrl, sonoraConfirm, sourcePill, toast, trackList } from "./ui.js";
 import { emit, on } from "./bus.js";
 import {
   createRoom,
@@ -299,6 +300,93 @@ function bindDialogs() {
         if (removed) toast(`Quitada de la cola: «${removed.title}»`, "info", 2000);
       }
       return;
+    }
+
+    if (target.closest('[data-action="clear-upcoming-queue"]')) {
+      const count = clearUpcomingQueue();
+      if (count > 0) {
+        toast(`Cola limpiada (${count} ${count === 1 ? "canción quitada" : "canciones quitadas"})`, "info", 2400);
+      }
+      return;
+    }
+
+    if (target.closest('[data-action="np-open-artist"]')) {
+      const t = currentTrack();
+      if (t?.artist && t.artist !== "Archivo local") {
+        closeNpPopovers();
+        closeDialog(dom.nowPlaying);
+        openArtistPage(t.artist);
+      }
+      return;
+    }
+
+    if (target.closest("#npEqBtn")) {
+      const menu = el("npEqMenu");
+      const btn = el("npEqBtn");
+      if (menu && btn) {
+        const willOpen = menu.hidden;
+        closeNpPopovers();
+        if (willOpen) {
+          renderQuickEqPresets();
+          menu.hidden = false;
+          btn.setAttribute("aria-expanded", "true");
+        }
+      }
+      return;
+    }
+
+    if (target.closest("#npEqOpenFull")) {
+      closeNpPopovers();
+      closeDialog(dom.nowPlaying);
+      openSettingsDialog({ tab: "audio" });
+      return;
+    }
+
+    const quickEqOpt = target.closest("[data-quick-eq]");
+    if (quickEqOpt) {
+      const val = quickEqOpt.dataset.quickEq || "";
+      if (val === "off") {
+        state.settings.eqEnabled = false;
+      } else {
+        const preset = EQ_PRESETS.find((p) => p.id === val);
+        if (preset) {
+          state.settings.eqEnabled = true;
+          state.settings.eqPreset = preset.id;
+          state.settings.eqBands = [...preset.bands];
+        }
+      }
+      saveSettings();
+      applyEQ();
+      syncQuickEqUI();
+      closeNpPopovers();
+      toast(
+        state.settings.eqEnabled
+          ? `Ecualizador: ${EQ_PRESETS.find((p) => p.id === state.settings.eqPreset)?.label || "Activo"}`
+          : "Ecualizador apagado",
+        "info",
+        2000
+      );
+      return;
+    }
+
+    if (target.closest("#npMoreBtn")) {
+      const menu = el("npMoreMenu");
+      const btn = el("npMoreBtn");
+      if (menu && btn) {
+        const willOpen = menu.hidden;
+        closeNpPopovers();
+        if (willOpen) {
+          menu.hidden = false;
+          btn.setAttribute("aria-expanded", "true");
+        }
+      }
+      return;
+    }
+
+    if (target.closest("#npMoreMenu")) {
+      closeNpPopovers();
+    } else if (!target.closest("#npEqWrap") && !target.closest("#npMoreWrap")) {
+      closeNpPopovers();
     }
 
     const lyricLine = target.closest("[data-lyric-time]");
@@ -1100,12 +1188,28 @@ function renderQueue() {
   if (dom.queueSaveMix) {
     dom.queueSaveMix.hidden = queue.length < 2;
   }
+  const clearBtn = el("queueClearBtn");
+  if (clearBtn) {
+    clearBtn.hidden = !(queue.length > Math.max(0, p.index) + 1);
+  }
   if (dom.queueCount) {
-    dom.queueCount.textContent = p.mixLoading
-      ? "Cargando mix…"
-      : queue.length
-        ? `${queue.length} ${queue.length === 1 ? "canción" : "canciones"}`
-        : "";
+    if (p.mixLoading) {
+      dom.queueCount.textContent = "Cargando mix…";
+    } else if (queue.length) {
+      const remainingSec = queue
+        .slice(Math.max(0, p.index))
+        .reduce((sum, t) => sum + Math.max(0, Number(t?.duration) || 0), 0);
+      const mins = Math.round(remainingSec / 60);
+      const durText =
+        mins >= 60
+          ? ` · ${Math.floor(mins / 60)} h ${mins % 60} min restantes`
+          : mins >= 1
+            ? ` · ${mins} min restantes`
+            : "";
+      dom.queueCount.textContent = `${queue.length} ${queue.length === 1 ? "canción" : "canciones"}${durText}`;
+    } else {
+      dom.queueCount.textContent = "";
+    }
   }
 
   const offlineBarHtml = queueOfflineNoticeHtml(queue);
@@ -1744,6 +1848,47 @@ function syncSettingsUI() {
   syncAudioQualityUI();
   syncPlaybackLogUI();
   syncSmartDownloadsUI();
+  syncQuickEqUI();
+}
+
+function closeNpPopovers() {
+  const eqMenu = el("npEqMenu");
+  const eqBtn = el("npEqBtn");
+  if (eqMenu) eqMenu.hidden = true;
+  if (eqBtn) eqBtn.setAttribute("aria-expanded", "false");
+  const moreMenu = el("npMoreMenu");
+  const moreBtn = el("npMoreBtn");
+  if (moreMenu) moreMenu.hidden = true;
+  if (moreBtn) moreBtn.setAttribute("aria-expanded", "false");
+}
+
+function syncQuickEqUI() {
+  const chip = el("npEqBtn");
+  const label = el("npEqChipLabel");
+  if (!chip || !label) return;
+  const enabled = state.settings.eqEnabled === true;
+  chip.classList.toggle("is-active", enabled);
+  if (enabled) {
+    const preset = EQ_PRESETS.find((p) => p.id === state.settings.eqPreset);
+    label.textContent = preset ? preset.label : "EQ";
+  } else {
+    label.textContent = "EQ";
+  }
+}
+
+function renderQuickEqPresets() {
+  const host = el("npEqPresets");
+  if (!host) return;
+  const enabled = state.settings.eqEnabled === true;
+  const activeId = state.settings.eqPreset || "flat";
+  const items = [
+    `<button class="np-eq-opt${!enabled ? " is-selected" : ""}" type="button" data-quick-eq="off">Apagado</button>`,
+    ...EQ_PRESETS.map(
+      (p) =>
+        `<button class="np-eq-opt${enabled && activeId === p.id ? " is-selected" : ""}" type="button" data-quick-eq="${escapeHtml(p.id)}">${escapeHtml(p.label)}</button>`
+    ),
+  ];
+  host.innerHTML = items.join("");
 }
 
 function setSmartDownloadsLimitValue(value) {
@@ -2458,9 +2603,13 @@ async function handleReceiveBackupUrl(rawInput) {
     const modeDesc = replaceTaste
       ? "Tu algoritmo actual será REEMPLAZADO por este (tus favoritos y listas se conservan)."
       : "Se combinará con tu algoritmo y biblioteca actual sin borrar nada.";
-    const confirmed = window.confirm(
-      `¿Importar este respaldo?\n\n• ${favCount} favoritos\n• ${plCount} listas\n• ${histCount} canciones en historial\n• ${artistCount} artistas en el algoritmo\n• ${dlCount} canciones en lista de descargas\n\n${modeDesc}`
-    );
+    const confirmed = await sonoraConfirm({
+      eyebrow: "Importar respaldo",
+      title: "¿Importar este respaldo?",
+      message: `${favCount} favoritos · ${plCount} listas · ${histCount} en historial · ${artistCount} artistas · ${dlCount} descargas. ${modeDesc}`,
+      confirmText: "Importar",
+      cancelText: "Cancelar",
+    });
     if (!confirmed) {
       toast("Importación cancelada.", "info", 2200);
       return;
@@ -2537,19 +2686,29 @@ async function handleShareQr() {
 async function handleResetAll() {
   const dlCount = state.offline.size;
   const dlSize = dlCount > 0 ? formatBytes(totalOfflineBytes()) : "";
-  const ok = window.confirm(
-    `¿Restablecer los datos de la app (favoritos, listas, historial, búsquedas recientes y ajustes)?\n\nTu algoritmo de gustos NO se borrará.${
+  const ok = await sonoraConfirm({
+    eyebrow: "Zona de peligro",
+    title: "¿Restablecer los datos de Sonora?",
+    message: `Se borrarán favoritos, listas, historial, búsquedas recientes y ajustes. Tu algoritmo de gustos NO se borrará.${
       dlCount > 0
-        ? `\nTu música descargada (${dlCount} ${dlCount === 1 ? "canción" : "canciones"} · ${dlSize}) se conservará salvo que elijas borrarla en el paso siguiente.`
+        ? ` Tu música descargada (${dlCount} ${dlCount === 1 ? "canción" : "canciones"} · ${dlSize}) se conservará salvo que elijas borrarla en el paso siguiente.`
         : ""
-    }`
-  );
+    }`,
+    confirmText: "Continuar",
+    cancelText: "Cancelar",
+    danger: true,
+  });
   if (!ok) return;
   let keepOffline = true;
   if (dlCount > 0) {
-    const deleteDownloads = window.confirm(
-      `¿Quieres borrar también las ${dlCount} ${dlCount === 1 ? "canción descargada" : "canciones descargadas"} sin conexión (${dlSize})?\n\nPulsa Aceptar para borrarlas o Cancelar para conservar tu música descargada.`
-    );
+    const deleteDownloads = await sonoraConfirm({
+      eyebrow: "Música descargada",
+      title: `¿Borrar también ${dlCount} ${dlCount === 1 ? "canción descargada" : "canciones descargadas"}?`,
+      message: `Ocupan ${dlSize} sin conexión. Pulsa «Conservar descargas» si quieres seguir escuchándolas sin internet.`,
+      confirmText: "Borrar descargas",
+      cancelText: "Conservar descargas",
+      danger: true,
+    });
     keepOffline = !deleteDownloads;
   }
   if (!keepOffline) {
@@ -2568,11 +2727,16 @@ async function handleResetAll() {
 
 async function handleResetTaste() {
   const onAndroid = isAndroidRuntime();
-  const ok = window.confirm(
-    onAndroid
-      ? "¿Eliminar definitivamente tu algoritmo de gustos?\n\nSe borrará de este dispositivo. Esta acción no se puede deshacer."
-      : "¿Eliminar definitivamente tu algoritmo de gustos?\n\nSe borrará tanto de este navegador como del respaldo guardado en este PC. Esta acción no se puede deshacer."
-  );
+  const ok = await sonoraConfirm({
+    eyebrow: "Algoritmo",
+    title: "¿Eliminar definitivamente tu algoritmo?",
+    message: onAndroid
+      ? "Se borrará tu perfil de gustos de este dispositivo. Esta acción no se puede deshacer."
+      : "Se borrará tanto de este navegador como del respaldo guardado en este PC. Esta acción no se puede deshacer.",
+    confirmText: "Eliminar algoritmo",
+    cancelText: "Cancelar",
+    danger: true,
+  });
   if (!ok) return;
   resetTasteOnly();
   if (onAndroid) {

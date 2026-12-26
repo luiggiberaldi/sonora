@@ -23,6 +23,7 @@ import {
   isAppOffline,
   isNonMusicNoiseTitle,
   isOfflineSaved,
+  movePlaylistTrack,
   normalizeArtistKey,
   offlineTracks,
   readViewCache,
@@ -30,6 +31,7 @@ import {
   recordSearchIntent,
   removeFromPlaylist,
   removeRecentSearch,
+  renamePlaylist,
   toggleFavorite,
   writeViewCache,
 } from "./store.js";
@@ -62,6 +64,8 @@ import {
   offlineButton,
   playStateIcons,
   skeletonRows,
+  sonoraConfirm,
+  sonoraPrompt,
   toast,
   trackCard,
   trackList,
@@ -196,9 +200,92 @@ function getMixesList(quickPicks) {
   return out;
 }
 
+function renderHomeQuickGrid() {
+  const section = document.getElementById("homeQuickGridSection");
+  const grid = document.getElementById("homeQuickGrid");
+  if (!section || !grid) return;
+  if (state.home.mood) {
+    section.hidden = true;
+    grid.innerHTML = "";
+    return;
+  }
+
+  const cards = [];
+  const favs = favoriteTracks();
+  if (favs.length) {
+    const art = resolveArtworkUrl(favs[0]);
+    cards.push({
+      title: "Tus favoritos",
+      sub: `${favs.length} ${favs.length === 1 ? "canción" : "canciones"}`,
+      art,
+      fallbackIcon: "heart",
+      openAction: "quick-open-favs",
+      playAction: "play-favorites",
+      extraAttr: "",
+    });
+  }
+
+  const off = offlineTracks();
+  if (off.length) {
+    const art = resolveArtworkUrl(off[0]);
+    cards.push({
+      title: "Descargas",
+      sub: `${off.length} sin internet`,
+      art,
+      fallbackIcon: "download",
+      openAction: "quick-open-offline",
+      playAction: "play-offline",
+      extraAttr: "",
+    });
+  }
+
+  const playlists = (state.playlists || []).filter((p) => p?.tracks?.length > 0).slice(0, Math.max(0, 6 - cards.length));
+  for (const pl of playlists) {
+    const art = resolveArtworkUrl(pl.tracks[0]);
+    cards.push({
+      title: pl.name,
+      sub: `${pl.tracks.length} ${pl.tracks.length === 1 ? "canción" : "canciones"}`,
+      art,
+      fallbackIcon: "list",
+      openAction: "open-playlist-from-lib",
+      playAction: "play-playlist",
+      extraAttr: ` data-playlist-id="${escapeHtml(pl.id)}"`,
+    });
+  }
+
+  if (cards.length < 2) {
+    section.hidden = true;
+    grid.innerHTML = "";
+    return;
+  }
+
+  section.hidden = false;
+  grid.innerHTML = cards
+    .slice(0, 6)
+    .map(
+      (c) => `
+      <div class="home-quick-card">
+        <button class="home-quick-main" type="button" data-action="${c.openAction}"${c.extraAttr}>
+          <span class="home-quick-art art-box${c.art ? "" : " no-art"}">
+            ${c.art ? `<img src="${escapeHtml(c.art)}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer">` : `<span class="home-quick-fallback">${icon(c.fallbackIcon)}</span>`}
+          </span>
+          <span class="home-quick-text">
+            <strong class="home-quick-title">${escapeHtml(c.title)}</strong>
+            <span class="home-quick-sub">${escapeHtml(c.sub)}</span>
+          </span>
+        </button>
+        <button class="home-quick-play" type="button" data-action="${c.playAction}"${c.extraAttr} aria-label="Reproducir ${escapeHtml(c.title)}" title="Reproducir">
+          ${icon("play")}
+        </button>
+      </div>`
+    )
+    .join("");
+}
+
 function renderHome() {
   if (!dom.quickPicksGrid) return;
   renderHomeMoods();
+  renderHomeQuickGrid();
 
   const activeMood = HOME_MOODS.find((m) => m.id === state.home.mood) || null;
   const quickPicks = getQuickPicksList();
@@ -1486,9 +1573,13 @@ async function runFavoritesBatchDownload(tracksToDownload) {
   }
   const approxMb = Math.max(4, Math.round(pending.length * 3.8));
   if (pending.length > 10) {
-    const ok = window.confirm(
-      `¿Descargar ${pending.length} canciones favoritas para escuchar sin conexión (~${approxMb} MB aprox.)?`
-    );
+    const ok = await sonoraConfirm({
+      eyebrow: "Descarga sin conexión",
+      title: `¿Descargar ${pending.length} canciones favoritas?`,
+      message: `Ocuparán aproximadamente ${approxMb} MB en este dispositivo para escucharlas sin internet.`,
+      confirmText: "Descargar",
+      cancelText: "Ahora no",
+    });
     if (!ok) return;
   }
   favSelectMode = false;
@@ -2120,23 +2211,55 @@ function playlistsOverviewHtml() {
     </div>`;
 }
 
+let playlistFilterQuery = "";
+let playlistFilterId = "";
+
 function playlistDetailHtml(playlist) {
+  if (playlistFilterId !== playlist.id) {
+    playlistFilterId = playlist.id;
+    playlistFilterQuery = "";
+  }
   const count = playlist.tracks.length;
   const dur = totalDuration(playlist.tracks);
   const hasTracks = count > 0;
   const pendingDl = playlist.tracks.filter((t) => t?.uid && !isOfflineSaved(t.uid)).length;
+  const q = playlistFilterQuery.trim();
+  const visibleTracks = q ? playlist.tracks.filter((t) => matchesLibraryQuery(t, q)) : playlist.tracks;
   const plKey = `playlist:${playlist.id}`;
-  const plPg = paginateItems(playlist.tracks, plKey);
-  const listHtml = hasTracks
-    ? `${trackList(plPg.slice, { removePlaylistId: playlist.id })}${paginationBarHtml(plKey, plPg, "playlists")}`
-    : emptyState({
+  const plPg = paginateItems(visibleTracks, plKey);
+  const offset = (plPg.page - 1) * LIST_PAGE_SIZE;
+  const listHtml = !hasTracks
+    ? emptyState({
         iconName: "music",
         title: "Esta lista está vacía",
         text: "Busca canciones y pulsa el icono de lista para añadirlas aquí.",
         actionHtml: `<button class="btn btn-primary btn-sm" type="button" data-nav="discover">${icon("compass")} Descubrir música</button>
           <button class="btn btn-ghost btn-sm" type="button" data-nav="search">${icon("search")} Buscar</button>`,
         extraClass: "empty-state--compact",
-      });
+      })
+    : !visibleTracks.length
+      ? emptyState({
+          iconName: "search",
+          title: `Sin coincidencias para «${q}»`,
+          text: "No hay canciones en esta lista que coincidan con esa búsqueda.",
+          actionHtml: `<button class="btn btn-ghost btn-sm" type="button" data-action="clear-playlist-filter">${icon("close")} Limpiar filtro</button>`,
+          extraClass: "empty-state--compact",
+        })
+      : `${trackList(plPg.slice, {
+          removePlaylistId: playlist.id,
+          reorderPlaylistId: q ? "" : playlist.id,
+          indexOffset: offset,
+          totalCount: visibleTracks.length,
+        })}${paginationBarHtml(plKey, plPg, "playlists")}`;
+
+  const filterHtml =
+    count > 8
+      ? `<div class="playlist-filter-bar">
+          <span class="playlist-filter-icon" aria-hidden="true">${icon("search")}</span>
+          <input id="playlistFilterInput" class="playlist-filter-input" type="search" value="${escapeHtml(playlistFilterQuery)}" placeholder="Buscar dentro de «${escapeHtml(playlist.name)}»…" aria-label="Buscar dentro de la lista" autocomplete="off">
+          ${q ? `<button class="icon-btn" type="button" data-action="clear-playlist-filter" aria-label="Limpiar filtro">${icon("close")}</button>` : ""}
+        </div>`
+      : "";
 
   return `
     <button class="back-link" type="button" data-action="close-playlist">${icon("chevronLeft")} Todas las listas</button>
@@ -2151,10 +2274,12 @@ function playlistDetailHtml(playlist) {
           <button class="btn btn-ghost" type="button" data-action="shuffle-playlist" data-playlist-id="${escapeHtml(playlist.id)}" ${hasTracks ? "" : "disabled"}>${icon("shuffle")} Aleatorio</button>
           <button class="btn btn-ghost" type="button" data-action="download-playlist" data-playlist-id="${escapeHtml(playlist.id)}" ${pendingDl > 0 ? "" : "disabled"}>${pendingDl === 0 && hasTracks ? icon("check") : icon("download")} ${pendingDl === 0 && hasTracks ? "Descargada" : "Descargar lista"}</button>
           <button class="btn btn-ghost" type="button" data-action="share-playlist" data-playlist-id="${escapeHtml(playlist.id)}" ${hasTracks ? "" : "disabled"}>${icon("sparkle")} Compartir</button>
-          <button class="btn btn-ghost btn-danger" type="button" data-action="delete-playlist" data-playlist-id="${escapeHtml(playlist.id)}">${icon("trash")} Eliminar lista</button>
+          <button class="btn btn-ghost" type="button" data-action="rename-playlist" data-playlist-id="${escapeHtml(playlist.id)}">${icon("settings")} Renombrar</button>
+          <button class="btn btn-ghost btn-danger" type="button" data-action="delete-playlist" data-playlist-id="${escapeHtml(playlist.id)}">${icon("trash")} Eliminar</button>
         </div>
       </div>
     </div>
+    ${filterHtml}
     <div class="playlist-tracks" data-context="playlist:${escapeHtml(playlist.id)}">
       ${listHtml}
     </div>`;
@@ -2167,10 +2292,19 @@ function renderPlaylists() {
   if (openId && !playlist) {
     state.playlistsUI.openId = null;
   }
+  const activeEl = document.activeElement;
+  const restoreFilterFocus = activeEl?.id === "playlistFilterInput";
+  const caretPos = restoreFilterFocus ? activeEl.selectionStart : null;
   dom.playlistsBody.innerHTML = playlist ? playlistDetailHtml(playlist) : playlistsOverviewHtml();
   emit("views:rendered", { view: "playlists" });
 
-  if (!playlist && state.playlistsUI.showForm) {
+  if (restoreFilterFocus) {
+    const inp = dom.playlistsBody?.querySelector("#playlistFilterInput");
+    if (inp instanceof HTMLInputElement) {
+      inp.focus();
+      if (typeof caretPos === "number") inp.setSelectionRange(caretPos, caretPos);
+    }
+  } else if (!playlist && state.playlistsUI.showForm) {
     requestAnimationFrame(() => {
       dom.playlistsBody?.querySelector("#playlistNameInput")?.focus();
     });
@@ -2565,13 +2699,73 @@ function handleClick(event) {
       if (playlist?.tracks.length) playShuffled(playlist.tracks);
       break;
     }
+    case "rename-playlist": {
+      const playlist = getPlaylist(actionEl.dataset.playlistId || "");
+      if (!playlist) break;
+      sonoraPrompt({
+        eyebrow: "Editar lista",
+        title: "Renombrar lista",
+        message: "Escribe el nuevo nombre para esta lista:",
+        defaultValue: playlist.name,
+        placeholder: "Nombre de la lista",
+        confirmText: "Guardar nombre",
+        cancelText: "Cancelar",
+        maxLength: 60,
+      }).then((nextName) => {
+        if (nextName && renamePlaylist(playlist.id, nextName)) {
+          toast(`Lista renombrada a «${nextName.trim()}»`, "success", 2400);
+        }
+      });
+      break;
+    }
+    case "playlist-move-up": {
+      const playlistId = actionEl.dataset.playlistId || "";
+      const idx = Number(actionEl.dataset.playlistIndex);
+      if (playlistId && Number.isInteger(idx) && idx > 0) {
+        movePlaylistTrack(playlistId, idx, idx - 1);
+      }
+      break;
+    }
+    case "playlist-move-down": {
+      const playlistId = actionEl.dataset.playlistId || "";
+      const idx = Number(actionEl.dataset.playlistIndex);
+      const pl = getPlaylist(playlistId);
+      if (pl && Number.isInteger(idx) && idx < pl.tracks.length - 1) {
+        movePlaylistTrack(playlistId, idx, idx + 1);
+      }
+      break;
+    }
+    case "clear-playlist-filter": {
+      playlistFilterQuery = "";
+      renderPlaylists();
+      break;
+    }
+    case "quick-open-favs": {
+      libraryTab = "favorites";
+      navigateTo("library");
+      break;
+    }
+    case "quick-open-offline": {
+      libraryTab = "downloads";
+      navigateTo("library");
+      break;
+    }
     case "delete-playlist": {
       const playlist = getPlaylist(actionEl.dataset.playlistId || "");
       if (!playlist) break;
-      if (!window.confirm(`¿Eliminar la lista «${playlist.name}»? Esta acción no se puede deshacer.`)) break;
-      state.playlistsUI.openId = null;
-      deletePlaylist(playlist.id);
-      toast("Lista eliminada", "info");
+      sonoraConfirm({
+        eyebrow: "Mis listas",
+        title: `¿Eliminar la lista «${playlist.name}»?`,
+        message: "Esta acción no se puede deshacer. Tus canciones descargadas y favoritos se conservan.",
+        confirmText: "Eliminar lista",
+        cancelText: "Cancelar",
+        danger: true,
+      }).then((ok) => {
+        if (!ok) return;
+        state.playlistsUI.openId = null;
+        deletePlaylist(playlist.id);
+        toast("Lista eliminada", "info");
+      });
       break;
     }
     case "remove-from-playlist": {
@@ -2582,9 +2776,18 @@ function handleClick(event) {
     }
     case "clear-history": {
       if (!state.history.length) break;
-      if (!window.confirm("¿Vaciar todo el historial de escucha?")) break;
-      clearHistory();
-      toast("Historial vaciado", "info");
+      sonoraConfirm({
+        eyebrow: "Historial",
+        title: "¿Vaciar todo el historial de escucha?",
+        message: "Se borrarán las canciones recientes del historial. Tus favoritos y listas no cambian.",
+        confirmText: "Vaciar historial",
+        cancelText: "Cancelar",
+        danger: true,
+      }).then((ok) => {
+        if (!ok) return;
+        clearHistory();
+        toast("Historial vaciado", "info");
+      });
       break;
     }
     case "play-offline": {
@@ -2616,8 +2819,17 @@ function handleClick(event) {
     case "clear-offline": {
       const tracks = offlineTracks();
       if (!tracks.length) break;
-      if (!window.confirm("¿Borrar todas las canciones descargadas sin conexión?")) break;
-      clearAllOffline().then(() => toast("Descargas eliminadas", "info"));
+      sonoraConfirm({
+        eyebrow: "Descargas sin conexión",
+        title: "¿Borrar todas las canciones descargadas?",
+        message: `Se liberará el espacio de ${tracks.length} ${tracks.length === 1 ? "canción" : "canciones"} guardadas sin internet.`,
+        confirmText: "Vaciar descargas",
+        cancelText: "Cancelar",
+        danger: true,
+      }).then((ok) => {
+        if (!ok) return;
+        clearAllOffline().then(() => toast("Descargas eliminadas", "info"));
+      });
       break;
     }
     case "search-load-more": {
@@ -2941,7 +3153,17 @@ export function initViews() {
   on("trackmeta", refreshActiveView);
   on("networkchange", refreshActiveView);
 
+  dom.playlistsBody?.addEventListener("input", (event) => {
+    const target = event.target;
+    if (target instanceof HTMLInputElement && target.id === "playlistFilterInput") {
+      playlistFilterQuery = target.value;
+      listPages.delete(`playlist:${playlistFilterId}`);
+      renderPlaylists();
+    }
+  });
+
   on("offlinechange", () => {
+    if (state.view === "discover") renderHomeQuickGrid();
     if (state.view === "library") renderLibrary();
     if (state.view === "favorites") renderFavorites();
     if (state.view === "playlists") renderPlaylists();
@@ -3020,9 +3242,13 @@ async function runCollectionBatchDownload(tracks, label = "esta colección") {
   }
   const approxMb = Math.max(4, Math.round(pending.length * 3.8));
   if (pending.length > 15) {
-    const ok = window.confirm(
-      `¿Descargar ${pending.length} canciones de «${label}» para escuchar sin internet (~${approxMb} MB aprox.)?`
-    );
+    const ok = await sonoraConfirm({
+      eyebrow: "Descarga sin conexión",
+      title: `¿Descargar ${pending.length} canciones de «${label}»?`,
+      message: `Ocuparán aproximadamente ${approxMb} MB en este dispositivo para escucharlas sin internet.`,
+      confirmText: "Descargar todo",
+      cancelText: "Ahora no",
+    });
     if (!ok) return;
   }
   toast(
@@ -3094,11 +3320,18 @@ async function sharePlaylistWithCode(playlist) {
         toast(`Código ${formattedCode} copiado al portapapeles. Pégalo en WhatsApp.`, "success", 5200);
         return;
       } catch {
-        /* fallback prompt */
+        /* fallback modal Sonora */
       }
     }
     if (!shared) {
-      window.prompt("Comparte este código en WhatsApp (Sonora → Mis listas → Importar código):", formattedCode);
+      await sonoraPrompt({
+        eyebrow: "Lista lista para compartir",
+        title: `Código de «${playlist.name}»`,
+        message: "Copia este código y envíalo por WhatsApp. Quien lo reciba solo abre Sonora → Mis listas → Importar código:",
+        defaultValue: formattedCode,
+        confirmText: "Listo",
+        cancelText: "",
+      });
     }
   } catch (err) {
     toast(err?.message || "No se pudo compartir la lista. Intenta de nuevo.", "error", 4000);
@@ -3110,7 +3343,15 @@ async function importSharedPlaylistByCode() {
     toast("Necesitas conexión a internet para importar una lista por código.", "error", 3200);
     return;
   }
-  const raw = window.prompt("Escribe el código de 6 letras/números de la lista compartida (ej. K7M-4P9):");
+  const raw = await sonoraPrompt({
+    eyebrow: "Importar lista",
+    title: "Escribe el código compartido",
+    message: "Introduce el código de 6 letras o números que te enviaron (por ejemplo, K7M-4P9):",
+    placeholder: "K7M-4P9",
+    confirmText: "Importar lista",
+    cancelText: "Cancelar",
+    maxLength: 24,
+  });
   if (!raw || !raw.trim()) return;
   toast("Descargando y descifrando lista…", "info", 2400);
   try {

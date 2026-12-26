@@ -12,7 +12,7 @@ import {
   searchVideosApi,
   suggestSearch,
 } from "./api.js";
-import { toast } from "./ui.js";
+import { sonoraConfirm, toast } from "./ui.js";
 import {
   addVideoNotifications,
   addVideoSearch,
@@ -2115,11 +2115,19 @@ export function initVideoZone() {
     }
 
     if (ev.target.closest("#vClearHistoryBtn")) {
-      if (window.confirm("¿Borrar todo tu historial de video? Tu música no se verá afectada.")) {
+      sonoraConfirm({
+        eyebrow: "Zona Video",
+        title: "¿Borrar todo tu historial de video?",
+        message: "Tu música, favoritos y listas de música no se verán afectados.",
+        confirmText: "Borrar historial",
+        cancelText: "Cancelar",
+        danger: true,
+      }).then((ok) => {
+        if (!ok) return;
         clearVideoHistory();
         renderVideoLibrary();
         renderContinueWatching();
-      }
+      });
       return;
     }
 
@@ -2204,11 +2212,20 @@ export function initVideoZone() {
 
     const delPl = ev.target.closest("[data-video-del-playlist]");
     if (delPl) {
-      if (window.confirm("¿Eliminar esta lista de video?")) {
-        deleteVideoPlaylist(delPl.dataset.videoDelPlaylist);
+      const plId = delPl.dataset.videoDelPlaylist;
+      sonoraConfirm({
+        eyebrow: "Zona Video",
+        title: "¿Eliminar esta lista de video?",
+        message: "Esta acción no se puede deshacer.",
+        confirmText: "Eliminar",
+        cancelText: "Cancelar",
+        danger: true,
+      }).then((ok) => {
+        if (!ok) return;
+        deleteVideoPlaylist(plId);
         selectedPlaylistId = "";
         renderVideoLibrary();
-      }
+      });
       return;
     }
 

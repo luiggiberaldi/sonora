@@ -63,7 +63,7 @@ import {
   openTrackMenu,
   toggleQueueDialog,
 } from "./overlays.js";
-import { haptic, toast } from "./ui.js";
+import { haptic, sonoraConfirm, toast } from "./ui.js";
 import { checkBackend, fetchBackupShare, getBackendBase, prefetchLocalTrack, searchLocal } from "./api.js";
 import { initUpdater } from "./updater.js";
 import { initSync } from "./sync.js";
@@ -1024,9 +1024,13 @@ async function checkIncomingBackupToken() {
     const histCount = Array.isArray(backup?.history) ? backup.history.length : 0;
     const artistCount = backup?.taste?.artists ? Object.keys(backup.taste.artists).length : 0;
     const dlCount = Array.isArray(backup?.offlineList) ? backup.offlineList.length : 0;
-    const confirmed = window.confirm(
-      `¿Importar este respaldo recibido por QR?\n\n• ${favCount} favoritos\n• ${plCount} listas\n• ${histCount} canciones en historial\n• ${artistCount} artistas en el algoritmo\n• ${dlCount} canciones en lista de descargas\n\nSe combinará con tu biblioteca actual sin borrar tus datos existentes. Pulsa Cancelar para no importar nada.`
-    );
+    const confirmed = await sonoraConfirm({
+      eyebrow: "Respaldo por QR",
+      title: "¿Importar este respaldo?",
+      message: `${favCount} favoritos · ${plCount} listas · ${histCount} en historial · ${artistCount} artistas · ${dlCount} descargas. Se combinará con tu biblioteca actual sin borrar nada.`,
+      confirmText: "Importar",
+      cancelText: "Cancelar",
+    });
     if (!confirmed) {
       toast("Importación por QR cancelada.", "info", 2400);
       return;

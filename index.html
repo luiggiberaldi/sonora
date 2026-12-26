@@ -124,7 +124,7 @@
       <a class="brand brand--compact" href="#discover" data-nav="discover" aria-label="Sonora — Inicio">
         <span class="brand-mark" data-icon="logo" data-icon-class="ic--logo"></span>
         <span class="brand-name">Sonora</span>
-        <span class="brand-tag" data-app-version style="font-size:0.68rem;opacity:0.6;margin-left:4px">v1.0.2</span>
+        <span class="brand-tag" data-app-version style="font-size:0.68rem;opacity:0.6;margin-left:4px"></span>
       </a>
       <div class="zone-switch zone-switch--mobile" role="group" aria-label="Cambiar zona">
         <button class="zone-switch-btn is-active" type="button" data-zone-switch="music" aria-pressed="true">Música</button>
@@ -162,6 +162,10 @@
       <!-- Principal (estilo YouTube Music) -->
       <section class="view view--home" data-view="discover" id="view-discover" aria-label="Principal">
         <div class="mood-bar" id="homeMoods" role="group" aria-label="Estados de ánimo"></div>
+
+        <section class="home-quick-grid-wrap" id="homeQuickGridSection" aria-label="Accesos rápidos" hidden>
+          <div class="home-quick-grid" id="homeQuickGrid"></div>
+        </section>
 
         <section class="ytm-section" id="quickPicksSection" aria-labelledby="quickPicksTitle">
           <div class="ytm-section-head">
@@ -759,6 +763,9 @@
           <p class="queue-subtitle count-note" id="queueCount"></p>
         </div>
         <div class="drawer-head-actions">
+          <button class="btn btn-ghost btn-sm" id="queueClearBtn" type="button" data-action="clear-upcoming-queue" title="Quitar canciones siguientes de la cola" hidden>
+            <span data-icon="trash"></span> Limpiar
+          </button>
           <button class="btn btn-ghost btn-sm" id="queueSaveMix" type="button" data-action="save-mix" hidden>
             <span data-icon="playlistAdd"></span> Guardar
           </button>
@@ -817,7 +824,7 @@
     <div class="modal-card modal-card--settings">
       <header class="modal-head">
         <div>
-          <p class="eyebrow">Personaliza Sonora · <span data-app-version>v1.0.2</span></p>
+          <p class="eyebrow">Personaliza Sonora · <span data-app-version></span></p>
           <h2 id="settingsTitle">Ajustes</h2>
         </div>
         <button class="icon-btn" type="button" data-close-dialog="settingsDialog" aria-label="Cerrar ajustes">
@@ -1177,14 +1184,11 @@
           <div class="np-meta">
             <div class="np-titles">
               <h2 id="npTitle">Nada en reproducción</h2>
-              <p id="npArtist">Elige una canción para empezar</p>
+              <button class="np-artist-btn" id="npArtist" type="button" data-action="np-open-artist" title="Abrir página del artista">Elige una canción para empezar</button>
             </div>
             <div class="np-actions">
               <button class="icon-btn like-btn like-btn--lg" id="npLike" type="button" data-action="like" data-like-uid="" aria-label="Añadir a favoritos" title="Añadir a favoritos" disabled>
                 <span data-icon="heart"></span>
-              </button>
-              <button class="icon-btn" id="npRadio" type="button" data-action="start-radio" data-uid="" aria-label="Crear mix basado en esta canción" title="Crear mix basado en esta canción" disabled>
-                <span data-icon="radio"></span>
               </button>
               <button class="icon-btn" id="npAdd" type="button" data-action="add-to-playlist" data-uid="" aria-label="Añadir a una lista" title="Añadir a una lista" disabled>
                 <span data-icon="playlistAdd"></span>
@@ -1194,17 +1198,42 @@
                 <span class="ic-saved" data-icon="check"></span>
                 <span class="spinner spinner--xs" aria-hidden="true"></span>
               </button>
-              <button class="icon-btn sleep-btn" id="npSleepBtn" type="button" data-action="sleep-timer" aria-label="Temporizador de sueño" aria-pressed="false" title="Temporizador de sueño">
-                <span data-icon="clock"></span>
-                <span class="sleep-badge" id="npSleepBadge" hidden></span>
-              </button>
-              <button class="icon-btn sync-trigger" id="npSyncBtn" type="button" data-open-sync aria-label="Escuchar juntos (Sala Sonora)" title="Escuchar juntos">
-                <span data-icon="users"></span>
-                <span class="sync-badge" data-sync-badge hidden></span>
-              </button>
-              <a class="icon-btn" id="npExternal" href="#" target="_blank" rel="noopener noreferrer" aria-label="Abrir en la fuente" title="Abrir en la fuente" hidden>
-                <span data-icon="external"></span>
-              </a>
+              <div class="np-popover-wrap" id="npEqWrap">
+                <button class="btn btn-ghost btn-sm np-eq-chip" id="npEqBtn" type="button" aria-haspopup="true" aria-expanded="false" aria-label="Ecualizador rápido" title="Ecualizador rápido">
+                  <span data-icon="wave"></span><span id="npEqChipLabel">EQ</span>
+                </button>
+                <div class="np-popover np-popover--eq" id="npEqMenu" role="menu" hidden>
+                  <div class="np-popover-head">
+                    <strong>Ecualizador rápido</strong>
+                    <button class="btn btn-ghost btn-xs" type="button" id="npEqOpenFull">10 bandas</button>
+                  </div>
+                  <div class="np-eq-presets" id="npEqPresets"></div>
+                </div>
+              </div>
+              <div class="np-popover-wrap" id="npMoreWrap">
+                <button class="icon-btn" id="npMoreBtn" type="button" aria-haspopup="true" aria-expanded="false" aria-label="Más acciones de reproducción" title="Más acciones">
+                  <span data-icon="more"></span>
+                </button>
+                <div class="np-popover np-popover--more" id="npMoreMenu" role="menu" hidden>
+                  <button class="np-menu-item" id="npArtistMenuBtn" type="button" data-action="np-open-artist">
+                    <span data-icon="users"></span><span>Ir al artista</span>
+                  </button>
+                  <button class="np-menu-item" id="npRadio" type="button" data-action="start-radio" data-uid="" disabled>
+                    <span data-icon="radio"></span><span>Crear mix / Radio</span>
+                  </button>
+                  <button class="np-menu-item sleep-btn" id="npSleepBtn" type="button" data-action="sleep-timer" aria-pressed="false">
+                    <span data-icon="clock"></span><span>Temporizador</span>
+                    <span class="sleep-badge" id="npSleepBadge" hidden></span>
+                  </button>
+                  <button class="np-menu-item sync-trigger" id="npSyncBtn" type="button" data-open-sync>
+                    <span data-icon="users"></span><span>Escuchar juntos</span>
+                    <span class="sync-badge sync-badge--inline" data-sync-badge hidden></span>
+                  </button>
+                  <a class="np-menu-item" id="npExternal" href="#" target="_blank" rel="noopener noreferrer" hidden>
+                    <span data-icon="external"></span><span>Abrir en la fuente</span>
+                  </a>
+                </div>
+              </div>
             </div>
           </div>
 
@@ -1599,6 +1628,31 @@
           </button>
         </div>
       </div>
+    </div>
+  </dialog>
+
+  <!-- Modal genérico de confirmación y entrada con estilo Sonora (reemplaza confirm/prompt nativos) -->
+  <dialog id="sonoraPromptDialog" class="modal modal--sm" aria-labelledby="sonoraPromptTitle">
+    <div class="modal-card">
+      <header class="modal-head">
+        <div>
+          <p class="eyebrow" id="sonoraPromptEyebrow">Sonora</p>
+          <h2 id="sonoraPromptTitle">Confirmar</h2>
+        </div>
+        <button class="icon-btn" type="button" id="sonoraPromptCloseBtn" data-close-dialog="sonoraPromptDialog" aria-label="Cerrar">
+          <span data-icon="close"></span>
+        </button>
+      </header>
+      <form class="settings-body" id="sonoraPromptForm" autocomplete="off">
+        <p class="settings-help sonora-prompt-msg" id="sonoraPromptMessage"></p>
+        <div class="sonora-prompt-input-wrap" id="sonoraPromptInputWrap" hidden>
+          <input id="sonoraPromptInput" class="sonora-prompt-input" type="text" maxlength="80" autocomplete="off">
+        </div>
+        <div class="settings-actions">
+          <button class="btn btn-ghost btn-sm" type="button" id="sonoraPromptCancelBtn">Cancelar</button>
+          <button class="btn btn-primary btn-sm" type="submit" id="sonoraPromptConfirmBtn">Aceptar</button>
+        </div>
+      </form>
     </div>
   </dialog>
 

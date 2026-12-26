@@ -229,6 +229,12 @@ export function trackRow(track, opts = {}) {
   const addBtn = hideAdd
     ? ""
     : `<button class="icon-btn" type="button" data-action="add-to-playlist" data-uid="${uid}" aria-label="Añadir a una lista" title="Añadir a una lista">${icon("playlistAdd")}</button>`;
+  const reorderPlaylistId = opts.reorderPlaylistId || "";
+  const playlistAbsIdx = (Number(opts.indexOffset) || 0) + (Number(opts.index) || 0);
+  const playlistTotal = Number(opts.totalCount) || Number(opts.total) || 0;
+  const reorderBtns = reorderPlaylistId
+    ? `<button class="icon-btn queue-move-btn" type="button" data-action="playlist-move-up" data-playlist-id="${escapeHtml(reorderPlaylistId)}" data-playlist-index="${playlistAbsIdx}" aria-label="Subir canción en la lista" title="Subir"${playlistAbsIdx <= 0 ? " disabled" : ""}>${icon("chevronUp")}</button><button class="icon-btn queue-move-btn" type="button" data-action="playlist-move-down" data-playlist-id="${escapeHtml(reorderPlaylistId)}" data-playlist-index="${playlistAbsIdx}" aria-label="Bajar canción en la lista" title="Bajar"${playlistTotal > 0 && playlistAbsIdx >= playlistTotal - 1 ? " disabled" : ""}>${icon("chevronDown")}</button>`
+    : "";
   const removeBtn = removePlaylistId
     ? `<button class="icon-btn row-remove" type="button" data-action="remove-from-playlist" data-playlist-id="${escapeHtml(removePlaylistId)}" data-uid="${uid}" aria-label="Quitar de la lista" title="Quitar de la lista">${icon("close")}</button>`
     : "";
@@ -248,6 +254,7 @@ export function trackRow(track, opts = {}) {
     <span class="row-source-cell">${pillHtml}</span>
     <span class="row-dur">${fmtTrackDuration(track.duration)}</span>
     <div class="row-actions">
+      ${reorderBtns}
       ${likeButton(track)}
       ${removeBtn}
       ${addBtn}
@@ -306,6 +313,116 @@ export function errorState(message, { retryAction = "", retryLabel = "Reintentar
 
 export function notice(message, type = "info", actionHtml = "") {
   return `<div class="notice notice--${type}"><span class="notice-icon">${icon(type === "error" ? "alert" : "info")}</span><p>${escapeHtml(message)}</p>${actionHtml}</div>`;
+}
+
+/* ------------------ Modales propios de confirmación / entrada ------------------ */
+
+function openSonoraDialog({
+  eyebrow = "Sonora",
+  title = "Confirmar",
+  message = "",
+  confirmText = "Aceptar",
+  cancelText = "Cancelar",
+  danger = false,
+  withInput = false,
+  placeholder = "",
+  defaultValue = "",
+  maxLength = 80,
+} = {}) {
+  const dialog = typeof document !== "undefined" ? document.getElementById("sonoraPromptDialog") : null;
+  if (!dialog) {
+    if (withInput) return Promise.resolve(typeof window !== "undefined" ? window.prompt(message || title, defaultValue) : null);
+    return Promise.resolve(typeof window !== "undefined" ? window.confirm(message || title) : false);
+  }
+  const eyebrowEl = dialog.querySelector("#sonoraPromptEyebrow");
+  const titleEl = dialog.querySelector("#sonoraPromptTitle");
+  const msgEl = dialog.querySelector("#sonoraPromptMessage");
+  const inputWrap = dialog.querySelector("#sonoraPromptInputWrap");
+  const inputEl = dialog.querySelector("#sonoraPromptInput");
+  const formEl = dialog.querySelector("#sonoraPromptForm");
+  const cancelBtn = dialog.querySelector("#sonoraPromptCancelBtn");
+  const confirmBtn = dialog.querySelector("#sonoraPromptConfirmBtn");
+
+  if (eyebrowEl) eyebrowEl.textContent = eyebrow;
+  if (titleEl) titleEl.textContent = title;
+  if (msgEl) {
+    msgEl.textContent = message;
+    msgEl.hidden = !message;
+  }
+  if (inputWrap) inputWrap.hidden = !withInput;
+  if (inputEl instanceof HTMLInputElement) {
+    inputEl.value = withInput ? String(defaultValue || "") : "";
+    inputEl.placeholder = placeholder;
+    inputEl.maxLength = maxLength;
+    inputEl.required = withInput;
+  }
+  if (cancelBtn) {
+    cancelBtn.textContent = cancelText;
+    cancelBtn.hidden = !cancelText;
+  }
+  if (confirmBtn) {
+    confirmBtn.textContent = confirmText;
+    confirmBtn.classList.toggle("btn-danger", Boolean(danger));
+    confirmBtn.classList.toggle("btn-primary", !danger);
+  }
+
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (val) => {
+      if (settled) return;
+      settled = true;
+      formEl?.removeEventListener("submit", onSubmit);
+      cancelBtn?.removeEventListener("click", onCancel);
+      dialog.removeEventListener("cancel", onCancel);
+      dialog.removeEventListener("click", onBackdrop);
+      if (dialog.open) dialog.close();
+      resolve(val);
+    };
+    const onSubmit = (e) => {
+      e.preventDefault();
+      if (withInput && inputEl instanceof HTMLInputElement) {
+        finish(inputEl.value);
+      } else {
+        finish(true);
+      }
+    };
+    const onCancel = (e) => {
+      if (e) e.preventDefault();
+      finish(withInput ? null : false);
+    };
+    const onBackdrop = (e) => {
+      if (e.target === dialog) onCancel(e);
+    };
+
+    formEl?.addEventListener("submit", onSubmit);
+    cancelBtn?.addEventListener("click", onCancel);
+    dialog.addEventListener("cancel", onCancel);
+    dialog.addEventListener("click", onBackdrop);
+
+    if (!dialog.open) dialog.showModal();
+    requestAnimationFrame(() => {
+      if (withInput && inputEl instanceof HTMLInputElement) {
+        inputEl.focus();
+        inputEl.select();
+      } else {
+        confirmBtn?.focus();
+      }
+    });
+  });
+}
+
+export function sonoraConfirm(opts) {
+  if (typeof opts === "string") {
+    return openSonoraDialog({ title: "Confirmar acción", message: opts, withInput: false });
+  }
+  return openSonoraDialog({ ...opts, withInput: false });
+}
+
+export function sonoraPrompt(opts) {
+  if (typeof opts === "string") {
+    return openSonoraDialog({ title: opts, withInput: true });
+  }
+  return openSonoraDialog({ ...opts, withInput: true });
 }
 
 export { playStateIcons, likeButton, offlineButton };

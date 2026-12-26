@@ -739,3 +739,17 @@
 - [PENDIENTES.md](PENDIENTES.md): `P-008` y `P-009` marcados como `Hecho (2026-12-25)` y movidos a **Hechos**.
 **Casos y errores:** ninguno nuevo.
 **Verificación:** `python3 -m py_compile server/app.py`, `node --check`, `npm test` (`28/28`) y `npm run docs:check` con `android/app/src/main/assets/www/` sincronizado. *No verificado:* compilación de APK en GitHub Actions ni prueba física en Android/Windows todavía.
+
+## 2026-12-25 — Mejora integral de UX en Modo Música (puntos 1 al 8 de `/auditar-sonora`)
+
+**Contexto:** tras auditar el Modo Música con `/auditar-sonora`, el dueño aprobó implementar los 8 puntos propuestos para pulir la experiencia diaria de uso en Web, Windows y Android.
+**Cambios:**
+- Modales propios redondeados ([index.html](index.html), [js/ui.js](js/ui.js), [js/views.js](js/views.js), [js/overlays.js](js/overlays.js), [js/app.js](js/app.js), [js/video-views.js](js/video-views.js), [css/components.css](css/components.css)): nuevo `#sonoraPromptDialog` (`sonoraConfirm` / `sonoraPrompt`) reemplazando todos los `window.confirm` y `window.prompt` nativos.
+- Pantalla Completa más limpia y rápida ([index.html](index.html), [js/overlays.js](js/overlays.js), [css/player.css](css/player.css)): `#npArtist` ahora es botón directo en 1 toque hacia la Página del Artista; fila `.np-actions` despejada con 4 esenciales + chip **EQ rápido** (10 presets en 1 toque sin salir de la canción) + menú redondeado `⋮ Más` (*Ir al artista, Radio, Temporizador, Escuchar juntos, Abrir en la fuente*).
+- Cola mejorada ([index.html](index.html), [js/audio.js](js/audio.js), [js/overlays.js](js/overlays.js)): nuevo botón **Limpiar** (`clearUpcomingQueue`) para vaciar temas siguientes sin detener la canción actual y cálculo de duración restante en `#queueCount`.
+- Edición real de playlists ([js/store.js](js/store.js), [js/ui.js](js/ui.js), [js/views.js](js/views.js), [css/components.css](css/components.css)): añadidos `renamePlaylist`, `movePlaylistTrack` (botones `↑/↓`), botón **Renombrar** y barra de búsqueda interna `#playlistFilterInput` en listas con más de 8 canciones.
+- Accesos rápidos en Principal ([index.html](index.html), [js/views.js](js/views.js), [css/components.css](css/components.css)): cuadrícula superior compacta (2×2 en móvil, 3×2 en escritorio) con Play directo en 1 toque a *Tus favoritos*, *Descargas* y tus listas más usadas.
+- Pulido ([index.html](index.html), [docs/ESTADO-ACTUAL.md](docs/ESTADO-ACTUAL.md)): eliminado el texto viejo `v1.0.2` antes de hidratar JS y actualizada la Memoria Viva.
+**Casos y errores:** ninguno nuevo.
+**Verificación:** `node --check` en todos los módulos tocados, `npm test` (`28/28`) y `npm run docs:check` con `android/app/src/main/assets/www/` sincronizado. *No verificado:* prueba visual interactiva en los 4 tamaños y dispositivo físico Android/Windows.
+
