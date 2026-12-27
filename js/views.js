@@ -1163,12 +1163,23 @@ function renderSearch() {
   if (query.length < 2) {
     dom.searchIntro.innerHTML = searchIntroHtml();
     dom.searchIntro.hidden = false;
-    dom.searchMeta.textContent = query.length === 1 ? "Escribe al menos 2 letras para buscar." : "";
+    dom.searchMeta.textContent = "";
+    if (query.length === 1) {
+      clearTimeout(renderSearch._shortHintTimer);
+      renderSearch._shortHintTimer = setTimeout(() => {
+        if (state.search.query.trim().length === 1 && dom.searchMeta) {
+          dom.searchMeta.textContent = "Escribe al menos 2 caracteres para buscar.";
+        }
+      }, 500);
+    } else {
+      clearTimeout(renderSearch._shortHintTimer);
+    }
     dom.searchNotice.innerHTML = "";
     dom.searchResults.innerHTML = "";
     emit("views:rendered", { view: "search" });
     return;
   }
+  clearTimeout(renderSearch._shortHintTimer);
 
   dom.searchIntro.hidden = true;
   dom.searchIntro.innerHTML = "";
@@ -1905,7 +1916,7 @@ function renderLibrary() {
             </button>
             <div class="playlist-card-body">
               <button class="playlist-card-name" type="button" data-action="open-playlist-from-lib" data-playlist-id="${escapeHtml(playlist.id)}">${escapeHtml(playlist.name)}</button>
-              <p class="playlist-card-meta">${count === 0 ? "Lista vacía" : `${count} ${count === 1 ? "canción" : "canciones"} · ${fmtTotal(dur)}`}</p>
+              <p class="playlist-card-meta">${count === 0 ? "Lista vacía" : `${count} ${count === 1 ? "canción" : "canciones"}${dur > 0 ? ` · ${fmtTotal(dur)}` : ""}`}</p>
             </div>
             <button class="icon-btn icon-btn--play playlist-card-play" type="button" data-action="play-playlist" data-playlist-id="${escapeHtml(playlist.id)}" aria-label="Reproducir ${escapeHtml(playlist.name)}" ${count ? "" : "disabled"}>${icon("play")}</button>
           </article>`;
@@ -2126,7 +2137,7 @@ function playlistsOverviewHtml() {
         </button>
         <div class="playlist-card-body">
           <button class="playlist-card-name" type="button" data-action="open-playlist" data-playlist-id="${escapeHtml(playlist.id)}">${escapeHtml(playlist.name)}</button>
-          <p class="playlist-card-meta">${count === 0 ? "Lista vacía" : `${count} ${count === 1 ? "canción" : "canciones"} · ${fmtTotal(dur)}`}</p>
+          <p class="playlist-card-meta">${count === 0 ? "Lista vacía" : `${count} ${count === 1 ? "canción" : "canciones"}${dur > 0 ? ` · ${fmtTotal(dur)}` : ""}`}</p>
         </div>
         <button class="icon-btn icon-btn--play playlist-card-play" type="button" data-action="play-playlist" data-playlist-id="${escapeHtml(playlist.id)}" aria-label="Reproducir ${escapeHtml(playlist.name)}" title="Reproducir" ${count ? "" : "disabled"}>${icon("play")}</button>
       </article>`;
@@ -2158,24 +2169,6 @@ function playlistsOverviewHtml() {
 
   return `
     <div class="lists-layout">
-      <section class="lists-section" aria-labelledby="downloadsHeading">
-        <div class="section-head">
-          <div>
-            <p class="eyebrow">Escucha sin internet${downloads.length ? ` · ${downloads.length} ${downloads.length === 1 ? "canción" : "canciones"} · ${downloadsSize}` : ""}</p>
-            <h2 id="downloadsHeading">Descargas</h2>
-          </div>
-          ${
-            downloads.length
-              ? `<div class="toolbar-actions">
-                  <button class="btn btn-primary btn-sm" type="button" data-action="play-offline">${icon("play")} Reproducir</button>
-                  <button class="btn btn-ghost btn-sm" type="button" data-action="shuffle-offline">${icon("shuffle")} Aleatorio</button>
-                  <button class="btn btn-ghost btn-sm" type="button" data-action="clear-offline">${icon("trash")} Vaciar</button>
-                </div>`
-              : ""
-          }
-        </div>
-        ${downloadsHtml}
-      </section>
       <section class="lists-section" aria-labelledby="playlistsHeading">
         <div class="section-head">
           <div>
@@ -2193,6 +2186,25 @@ function playlistsOverviewHtml() {
         </div>
         ${formHtml}
         ${playlistsHtml}
+      </section>
+      <section class="lists-section" aria-labelledby="downloadsHeading">
+        <div class="section-head">
+          <div>
+            <p class="eyebrow">Escucha sin internet${downloads.length ? ` · ${downloads.length} ${downloads.length === 1 ? "canción" : "canciones"} · ${downloadsSize}` : ""}</p>
+            <h2 id="downloadsHeading">Descargas offline</h2>
+          </div>
+          ${
+            downloads.length
+              ? `<div class="toolbar-actions">
+                  <button class="btn btn-primary btn-sm" type="button" data-action="play-offline">${icon("play")} Reproducir</button>
+                  <button class="btn btn-ghost btn-sm" type="button" data-action="shuffle-offline">${icon("shuffle")} Aleatorio</button>
+                  <button class="btn btn-ghost btn-sm" type="button" data-action="clear-offline">${icon("trash")} Vaciar</button>
+                </div>`
+              : ""
+          }
+        </div>
+        ${downloadsHtml}
+      </section>
       </section>
       <section class="lists-section" aria-labelledby="historyHeading">
         <div class="section-head">
@@ -2268,7 +2280,7 @@ function playlistDetailHtml(playlist) {
       <div class="playlist-hero-info">
         <p class="eyebrow">Lista personal</p>
         <h2 class="playlist-hero-title">${escapeHtml(playlist.name)}</h2>
-        <p class="playlist-hero-meta">${count} ${count === 1 ? "canción" : "canciones"}${hasTracks ? ` · ${fmtTotal(dur)}` : ""} · Creada ${escapeHtml(timeAgo(playlist.createdAt))}</p>
+        <p class="playlist-hero-meta">${count} ${count === 1 ? "canción" : "canciones"}${hasTracks && dur > 0 ? ` · ${fmtTotal(dur)}` : ""} · Creada ${escapeHtml(timeAgo(playlist.createdAt))}</p>
         <div class="playlist-hero-actions">
           <button class="btn btn-primary" type="button" data-action="play-playlist" data-playlist-id="${escapeHtml(playlist.id)}" ${hasTracks ? "" : "disabled"}>${icon("play")} Reproducir</button>
           <button class="btn btn-ghost" type="button" data-action="shuffle-playlist" data-playlist-id="${escapeHtml(playlist.id)}" ${hasTracks ? "" : "disabled"}>${icon("shuffle")} Aleatorio</button>

@@ -306,7 +306,7 @@
           <div class="view-head-text">
             <p class="eyebrow">Tu colección</p>
             <h1 id="favoritesTitle">Favoritos</h1>
-            <p class="view-sub">Las canciones que te gustan, guardadas en este dispositivo para escucharlas cuando quieras.</p>
+            <p class="view-sub">Tu colección de canciones favoritas. Descárgalas para escucharlas sin internet.</p>
           </div>
         </header>
         <div id="favoritesBody"></div>
@@ -1040,7 +1040,7 @@
             <div class="qr-share-panel" id="qrSharePanel" hidden>
               <div class="qr-share-code" id="qrShareCode" aria-label="Código QR de respaldo"></div>
               <div class="qr-share-meta">
-                <p class="settings-help"><strong>En tu otro dispositivo (funciona en cualquier red, sin Firewall)</strong>, abre Sonora → Ajustes → Datos → <strong>Recibir por QR / código</strong> y escanea este QR o escribe el código de 6 letras (cifrado de extremo a extremo).</p>
+                <p class="settings-help"><strong>En tu otro dispositivo (funciona en cualquier red, sin Firewall)</strong>, abre Sonora → Ajustes → Datos → <strong>Recibir por QR / código</strong> y escanea este QR o escribe el código de 6 caracteres alfanuméricos (cifrado de extremo a extremo).</p>
                 <div class="qr-share-url-row">
                   <input id="qrShareUrl" type="text" readonly aria-label="Código o enlace de respaldo">
                   <button class="btn btn-ghost btn-sm" type="button" id="copyQrUrlBtn">Copiar</button>
@@ -1050,14 +1050,14 @@
             </div>
             <div class="qr-receive-panel" id="qrReceivePanel" hidden>
               <div class="qr-receive-head">
-                <p class="settings-help"><strong>Recibir algoritmo y biblioteca desde otro equipo.</strong> Escanea el QR mostrado en el otro dispositivo o escribe su código de 6 letras (no requiere la misma Wi-Fi ni abrir Firewall).</p>
+                <p class="settings-help"><strong>Recibir algoritmo y biblioteca desde otro equipo.</strong> Escanea el QR mostrado en el otro dispositivo o escribe su código de 6 caracteres alfanuméricos (no requiere la misma Wi-Fi ni abrir Firewall).</p>
               </div>
               <div class="qr-mode-pills" role="radiogroup" aria-label="Modo de importación del algoritmo">
                 <button class="qr-mode-pill is-active" type="button" data-qr-import-mode="merge" aria-pressed="true">Combinar con mi algoritmo</button>
                 <button class="qr-mode-pill" type="button" data-qr-import-mode="replace" aria-pressed="false">Reemplazar mi algoritmo</button>
               </div>
               <div class="qr-receive-stack">
-                <input id="qrReceiveInput" class="qr-receive-input" type="text" placeholder="Código de 6 letras (ej. K7M4P9) o enlace" autocomplete="off" autocapitalize="characters" spellcheck="false" aria-label="Código o enlace de respaldo recibido">
+                <input id="qrReceiveInput" class="qr-receive-input" type="text" placeholder="Código de 6 caracteres (ej. K7M4P9) o enlace" autocomplete="off" autocapitalize="characters" spellcheck="false" aria-label="Código o enlace de respaldo recibido">
                 <div class="qr-receive-actions">
                   <button class="btn btn-primary btn-sm" type="button" id="qrReceiveGoBtn">Importar</button>
                   <button class="btn btn-ghost btn-sm" type="button" id="qrReceiveScanBtn">
@@ -1367,7 +1367,7 @@
           <div class="sync-choice-card">
             <div class="sync-choice-text">
               <strong>Crear una sala nueva</strong>
-              <small>Genera un código de 6 letras y un QR para que otros se unan a tu música.</small>
+              <small>Genera un código de 6 caracteres alfanuméricos y un QR para que otros se unan a tu música.</small>
             </div>
             <button class="btn btn-primary btn-sm" type="button" id="syncCreateBtn">
               <span data-icon="users"></span> Crear sala
@@ -1377,7 +1377,7 @@
           <form id="syncJoinForm" class="sync-join-card" autocomplete="off">
             <div class="sync-choice-text">
               <strong>Unirse con código</strong>
-              <small>Escribe las 6 letras del otro equipo (ej. K7M-4P9) o pega el enlace.</small>
+              <small>Escribe los 6 caracteres del otro equipo (ej. K7M-4P9, el guion es opcional) o pega el enlace.</small>
             </div>
             <div class="sync-join-row">
               <input id="syncJoinInput" class="sync-input sync-code-input" type="text" maxlength="80" placeholder="K7M-4P9" autocapitalize="characters" spellcheck="false">

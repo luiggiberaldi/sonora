@@ -30,8 +30,8 @@ android {
         applicationId = "app.sonora.android"
         minSdk = 24
         targetSdk = 35
-        versionCode = 10108
-        versionName = "1.1.8"
+        versionCode = 10109
+        versionName = "1.1.9"
     }
 
     buildFeatures {

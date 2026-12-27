@@ -81,7 +81,7 @@ def _resolve_downloads_dir() -> Path:
 
 DOWNLOADS_DIR = _resolve_downloads_dir()
 
-APP_VERSION = "1.1.8"
+APP_VERSION = "1.1.9"
 SOURCES = ("youtube",)
 YT_ID_RE = re.compile(r"^[A-Za-z0-9_-]{6,20}$")
 ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
@@ -2247,6 +2247,29 @@ app.add_middleware(
         "X-Sonora-Verification",
     ],
 )
+
+
+@app.get("/api/device-id")
+async def api_device_id() -> dict[str, Any]:
+    """Devuelve una huella SHA-256 irreversible del equipo Windows/PC (sin datos personales)."""
+    import hashlib
+    import platform as _plat
+    import uuid as _uuid
+
+    raw_id = ""
+    if os.name == "nt":
+        try:
+            import winreg
+            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Cryptography") as key:
+                val, _ = winreg.QueryValueEx(key, "MachineGuid")
+                if val:
+                    raw_id = str(val).strip()
+        except Exception:
+            raw_id = ""
+    if not raw_id:
+        raw_id = f"{_plat.node()}-{_uuid.getnode()}"
+    device_hash = hashlib.sha256(f"sonora-pc:{raw_id}".encode("utf-8")).hexdigest()
+    return {"ok": True, "device_hash": device_hash}
 
 
 @app.get("/api/health")

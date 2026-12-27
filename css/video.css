@@ -69,8 +69,10 @@ body[data-zone="video"] .player-bar {
   display: none !important;
 }
 
-body[data-zone="video"] .main {
-  padding-top: 8px;
+@media (min-width: 901px) {
+  body[data-zone="video"] .main {
+    padding-top: 8px;
+  }
 }
 
 /* Barra superior fija estilo YouTube (buscador inteligente) */
@@ -84,6 +86,16 @@ body[data-zone="video"] .main {
   gap: 10px;
   padding: 2px 0 10px;
   background: linear-gradient(180deg, var(--bg, #0a0b0e) 82%, transparent);
+}
+
+@media (max-width: 900px) {
+  body[data-zone="video"] .main {
+    padding-top: calc(var(--topbar-h, 58px) + var(--safe-top, 0px) + 6px);
+  }
+  .v-topbar {
+    top: calc(var(--topbar-h, 58px) + var(--safe-top, 0px));
+    padding: 6px 0 10px;
+  }
 }
 
 /* Campana de notificaciones de canales seguidos (menú redondeado) */
@@ -1305,6 +1317,36 @@ body[data-zone="video"] .main {
   }
 }
 
+@media (max-width: 600px) {
+  .vw-ctrl-row {
+    gap: 4px;
+  }
+  .vw-ctrl-left,
+  .vw-ctrl-right {
+    gap: 3px;
+    min-width: 0;
+  }
+  .vw-ctrl-btn {
+    width: 32px;
+    height: 32px;
+  }
+  #vwCtrlBack10,
+  #vwCtrlFwd10 {
+    display: none;
+  }
+  #vwOverlayQLabel {
+    display: none;
+  }
+  .vw-qmenu-btn {
+    padding: 0 8px;
+    min-width: 34px;
+  }
+  .vw-ctrl-time {
+    font-size: 0.72rem;
+    margin-left: 2px;
+  }
+}
+
 .vw-seek-badge {
   position: absolute;
   top: 50%;
@@ -1834,7 +1876,7 @@ body[data-zone="video"] .v-mini-bar {
 
   .vw-stage {
     position: sticky;
-    top: 56px;
+    top: calc(var(--topbar-h, 58px) + var(--safe-top, 0px) + 52px);
     z-index: 20;
     border-radius: 12px;
   }

@@ -182,6 +182,7 @@ let audioInfoAbort = null;
 const STANDBY_LEAD_SEC = 25;
 const STANDBY_MAX_AGE_MS = 120_000;
 const STALL_WATCHDOG_MS = 12_000;
+const STALL_INITIAL_WATCHDOG_MS = 7_000;
 const QUEUE_MAX_LENGTH = 200;
 const QUEUE_TRIM_KEEP_HISTORY = 40;
 const EXTEND_AHEAD_THRESHOLD = 2;
@@ -428,6 +429,7 @@ function armStallWatchdog(reason = "buffering") {
   }
   stallWatchdog.lastTime = startTime;
 
+  const waitMs = startTime < 0.2 ? STALL_INITIAL_WATCHDOG_MS : STALL_WATCHDOG_MS;
   stallWatchdog.timer = setTimeout(() => {
     stallWatchdog.timer = null;
     const cur = currentTrack();
@@ -445,6 +447,7 @@ function armStallWatchdog(reason = "buffering") {
       stallWatchdog.retries += 1;
       console.warn(`[audio] Recuperando pista atascada (${reason}) en ${nowPos.toFixed(1)}s:`, cur.title);
       logPlaybackEvent("watchdog-retry", { reason }, { flushNow: true });
+      if (nowPos < 0.2) toast(`Reintentando «${cur.title}»…`, "info", 2200);
       loadIndex(state.player.index, {
         autoplay: true,
         fromRecovery: true,
@@ -457,7 +460,7 @@ function armStallWatchdog(reason = "buffering") {
     logPlaybackEvent("watchdog-skip", { reason }, { flushNow: true });
     clearStallWatchdog({ resetRetries: true });
     scheduleTrackError();
-  }, STALL_WATCHDOG_MS);
+  }, waitMs);
 }
 
 function cancelCrossfade() {

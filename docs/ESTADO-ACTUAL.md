@@ -1,6 +1,6 @@
 # Memoria Viva — Cómo funciona Sonora hoy
 
-**Última actualización:** 2026-12-26 · **Versión actual:** `v1.1.8` · **Manual por pantallas:** [INICIO.md](sistema/INICIO.md) · **Publicaciones:** [RELEASES-Y-ACTUALIZACIONES.md](RELEASES-Y-ACTUALIZACIONES.md)
+**Última actualización:** 2026-12-26 · **Versión actual:** `v1.1.9` · **Manual por pantallas:** [INICIO.md](sistema/INICIO.md) · **Publicaciones:** [RELEASES-Y-ACTUALIZACIONES.md](RELEASES-Y-ACTUALIZACIONES.md)
 
 ## En resumen
 
@@ -39,7 +39,9 @@
 - **App portable `.exe`:** `desktop.py` + `construir-exe.bat` (PyInstaller + Edge WebView2) empaquetan Sonora en `dist/Sonora/Sonora.exe`, guardando datos en `%LOCALAPPDATA%/Sonora/`.
 - **Caché, resiliencia y cookies:** el audio se proxea con soporte de adelanto/retroceso (`Range`/`206`), con caché opcional en `server/cache/audio/` (límite 1500 MB), caché ampliado de tendencias/relacionadas con respaldo ante fallos, pausa automática de prefetch ante `429` de YouTube, endpoints `/api/ytdlp/status` y `/api/ytdlp/update`, y soporte opcional de `cookies.txt` (`SONORA_COOKIES_FILE`, `%LOCALAPPDATA%/Sonora/cookies.txt` o `server/cookies.txt`).
 
-## 5. App Android (APK) y Actualizaciones ([ANDROID-Y-ACTUALIZACIONES.md](sistema/modulos/ANDROID-Y-ACTUALIZACIONES.md))
+## 5. App Android (APK), Estación Sonora y Actualizaciones ([ANDROID-Y-ACTUALIZACIONES.md](sistema/modulos/ANDROID-Y-ACTUALIZACIONES.md))
+
+- **Estación Sonora (Cloudflare Workers + D1):** panel privado del dueño en `https://sonora-station.luiggiberaldi94.workers.dev` con **todo configurable en vivo** (Auto-Demo de 7 días anti-trampas con huella cifrada en PC/Android, mensualidad de **\$2 a tasa BCV todos los 27 de cada mes**, licencias **permanentes VIP**, **Zona Video apagada de fábrica** activable por usuario o globalmente, nombre del usuario para identificar cada licencia, presencia online y baneo). Conectado mediante `js/station.js` sin afectar calidad de audio ni biblioteca local.
 
 - **Autónoma en el teléfono:** el APK (`app.sonora.android`) trae un servidor local propio en Kotlin (`LocalSonoraServer.kt` + `SonoraExtractor.kt` con NewPipe) y servicio en segundo plano (`SonoraService.kt`), además de **Compartir desde YouTube/WhatsApp → Sonora**, **vibración táctil suave**, **pantalla despierta en Letras**, **lector QR con cámara** y **accesos rápidos en el ícono**.
 - **Auto-actualizador:** `js/updater.js` y `AppUpdater.kt` consultan primero `latest.json` desde el CDN de GitHub Releases (sin límite de 60 req/h de la API, con cooldown automático de 2 h y respaldo a la API de GitHub), descargan el APK con barra de progreso y abren el instalador de Android.

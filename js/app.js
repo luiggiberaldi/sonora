@@ -67,6 +67,7 @@ import { haptic, sonoraConfirm, toast } from "./ui.js";
 import { checkBackend, fetchBackupShare, getBackendBase, prefetchLocalTrack, searchLocal } from "./api.js";
 import { initUpdater } from "./updater.js";
 import { initSync } from "./sync.js";
+import { initStation } from "./station.js";
 import { emit, on } from "./bus.js";
 import { initVideoZone, showVideoView } from "./video-views.js";
 import { pauseVideoIfPlaying } from "./video-player.js";
@@ -823,6 +824,7 @@ function boot() {
   initAudio();
   initViews();
   initVideoZone();
+  initStation();
   document.getElementById("audio")?.addEventListener("play", () => pauseVideoIfPlaying());
   registerBusHandlers();
 

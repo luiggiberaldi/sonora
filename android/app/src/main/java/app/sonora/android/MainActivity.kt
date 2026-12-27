@@ -97,6 +97,18 @@ class MainActivity : AppCompatActivity() {
         fun getVersionName(): String = BuildConfig.VERSION_NAME
 
         @JavascriptInterface
+        fun getDeviceId(): String {
+            return try {
+                val raw = Settings.Secure.getString(contentResolver, Settings.Secure.ANDROID_ID) ?: "unknown"
+                val digest = java.security.MessageDigest.getInstance("SHA-256")
+                val bytes = digest.digest("sonora-android:$raw".toByteArray(Charsets.UTF_8))
+                bytes.joinToString("") { "%02x".format(it) }
+            } catch (_: Exception) {
+                ""
+            }
+        }
+
+        @JavascriptInterface
         fun haptic(kind: String?) {
             handler.post {
                 if (!::webView.isInitialized) return@post

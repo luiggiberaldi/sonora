@@ -13,6 +13,7 @@ import {
   suggestSearch,
 } from "./api.js";
 import { sonoraConfirm, toast } from "./ui.js";
+import { getStationVideoLockMessage, isStationVideoAllowed } from "./station.js";
 import {
   addVideoNotifications,
   addVideoSearch,
@@ -171,44 +172,36 @@ function channelInitials(name) {
   return clean.slice(0, 1).toUpperCase();
 }
 
+function formatIsoRelative(isoText) {
+  const clean = String(isoText || "").trim();
+  if (!clean) return "";
+  const hasIsoTime = /^\d{4}-\d{2}-\d{2}[T\s]\d{2}:\d{2}/.test(clean);
+  const isDateOnly = /^\d{4}-\d{2}-\d{2}$/.test(clean);
+  if (!hasIsoTime && !isDateOnly) return "";
+  const dt = Date.parse(isDateOnly ? `${clean}T00:00:00` : clean);
+  if (!Number.isFinite(dt)) return "";
+  const diffMin = Math.max(0, Math.floor((Date.now() - dt) / 60000));
+  if (isDateOnly && diffMin < 24 * 60) return "hoy";
+  if (diffMin < 60) return diffMin <= 1 ? "hace un momento" : `hace ${diffMin} min`;
+  const diffHrs = Math.floor(diffMin / 60);
+  if (diffHrs < 24) return diffHrs === 1 ? "hace 1 hora" : `hace ${diffHrs} horas`;
+  const diffDays = Math.floor(diffHrs / 24);
+  if (diffDays === 1) return "hace 1 día";
+  if (diffDays < 30) return `hace ${diffDays} días`;
+  if (diffDays < 365) {
+    const m = Math.floor(diffDays / 30);
+    return m === 1 ? "hace 1 mes" : `hace ${m} meses`;
+  }
+  const y = Math.floor(diffDays / 365);
+  return y === 1 ? "hace 1 año" : `hace ${y} años`;
+}
+
 function formatUploadedLabel(uploaded, publishedAt = "") {
-  const iso = String(publishedAt || "").trim();
-  if (iso && iso.includes("T")) {
-    const dt = Date.parse(iso);
-    if (Number.isFinite(dt)) {
-      const diffMin = Math.max(0, Math.floor((Date.now() - dt) / 60000));
-      if (diffMin < 60) return diffMin <= 1 ? "hace un momento" : `hace ${diffMin} min`;
-      const diffHrs = Math.floor(diffMin / 60);
-      if (diffHrs < 24) return diffHrs === 1 ? "hace 1 hora" : `hace ${diffHrs} horas`;
-      const diffDays = Math.floor(diffHrs / 24);
-      if (diffDays === 1) return "hace 1 día";
-      if (diffDays < 30) return `hace ${diffDays} días`;
-      if (diffDays < 365) {
-        const m = Math.floor(diffDays / 30);
-        return m === 1 ? "hace 1 mes" : `hace ${m} meses`;
-      }
-      const y = Math.floor(diffDays / 365);
-      return y === 1 ? "hace 1 año" : `hace ${y} años`;
-    }
-  }
-  const raw = String(uploaded || "").trim();
-  if (!raw) return "";
-  if (/^\d{4}-\d{2}-\d{2}$/.test(raw)) {
-    const d = new Date(`${raw}T00:00:00`);
-    const days = Math.floor((Date.now() - d.getTime()) / 86400000);
-    if (days >= 0 && days < 1) return "hoy";
-    if (days === 1) return "hace 1 día";
-    if (days > 1 && days < 30) return `hace ${days} días`;
-    if (days >= 30 && days < 365) {
-      const m = Math.floor(days / 30);
-      return m === 1 ? "hace 1 mes" : `hace ${m} meses`;
-    }
-    if (days >= 365) {
-      const y = Math.floor(days / 365);
-      return y === 1 ? "hace 1 año" : `hace ${y} años`;
-    }
-  }
-  return raw;
+  const fromPub = formatIsoRelative(publishedAt);
+  if (fromPub) return fromPub;
+  const fromUp = formatIsoRelative(uploaded);
+  if (fromUp) return fromUp;
+  return String(uploaded || "").trim();
 }
 
 function renderVideoCard(v, { layout = "grid", showProgress = false, showOfflineBadge = false } = {}) {
@@ -1912,6 +1905,10 @@ export function initVideoZone() {
   document.addEventListener("click", (ev) => {
     const zoneBtn = ev.target.closest("[data-zone-switch]");
     if (zoneBtn) {
+      if (zoneBtn.dataset.zoneSwitch === "video" && !isStationVideoAllowed()) {
+        toast(getStationVideoLockMessage(), "info", 3800);
+        return;
+      }
       setZone(zoneBtn.dataset.zoneSwitch);
       return;
     }

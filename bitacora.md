@@ -782,3 +782,33 @@
 - [js/overlays.js](js/overlays.js): **Ir a Descargas** ahora solo se muestra en PC (`!isAndroidRuntime()`), usa `data-sheet-action="open-downloads-folder"`, espeja la canción si ya estaba descargada antes y abre el Explorador directo en `Música/Sonora`.
 **Verificación:** `python3 tools/bump_version.py --check` (`1.1.7`), `python3 -m py_compile server/app.py`, `node --check js/offline.js js/overlays.js`, `npm test` (`29/29`) y `npm run docs:check` con `android/app/src/main/assets/www/` sincronizado. *No verificado:* prueba física en Windows y Android tras instalar `v1.1.7`.
 
+
+
+## 2026-12-26 — Actualización de P-006: migración del plan Estación Sonora de Supabase a Cloudflare
+
+**Contexto:** el dueño decidió cambiar la arquitectura planificada de `P-006` (Estación Sonora) a **Cloudflare** para evitar pausas por inactividad del plan gratuito, ganar velocidad mundial (*Edge*) y centralizar panel web, API y base de datos en un solo lugar.
+**Cambios:** actualizados [docs/plans/2026-12-22-estacion-control-sonora.md](docs/plans/2026-12-22-estacion-control-sonora.md) y `P-006` en [PENDIENTES.md](PENDIENTES.md) pasando a **100% Cloudflare** (*Workers + D1 + Pages + Cloudflare Access*, \$0/mes) con tabla `station_config` para que **todo sea configurable en vivo desde la Estación** sin recompilar la app (Auto-Demo 7 días, tarifa \$2 a tasa BCV, día de corte 27, modo de Video *Invisible* vs *Candado*, tolerancias offline, WhatsApp/datos de pago, reporte de reproducción, mantenimiento y versión mínima). Estado cambiado a **Listo para implementar**. Sin cambios de código ni datos del usuario.
+**Casos y errores:** ninguno nuevo (solo planificación).
+**Verificación:** `npm run docs:check` ejecutado al cierre.
+
+
+## 2026-12-26 — Implementación y despliegue de Estación Sonora en Cloudflare (`P-006` · `CASO-009`)
+
+**Contexto:** el dueño dio luz verde para construir y desplegar **Estación Sonora** 100% en Cloudflare con Auto-Demo de 7 días, pago fijo los 27 de cada mes (\$2 a tasa BCV), licencias permanentes VIP, nombre de usuario obligatorio para identificar cada licencia, Zona Video apagada de fábrica y todo configurable en vivo desde la Estación.
+**Cambios:**
+- **Cloudflare D1 + Worker en vivo:** creados [cloudflare/station/schema.sql](cloudflare/station/schema.sql), [cloudflare/station/worker.js](cloudflare/station/worker.js) y [cloudflare/station/admin-ui.js](cloudflare/station/admin-ui.js), y desplegados en `https://sonora-station.luiggiberaldi94.workers.dev` con base D1 `sonora-station-db` (`observability` y trazas activos).
+- **Conector y huella nativa en Sonora:** creados/editados [js/station.js](js/station.js), [js/config.js](js/config.js), [js/app.js](js/app.js), [js/video-views.js](js/video-views.js), [css/components.css](css/components.css), [sw.js](sw.js), [server/app.py](server/app.py) (`/api/device-id`) y [MainActivity.kt](android/app/src/main/java/app/sonora/android/MainActivity.kt) (`getDeviceId()`), con copia web Android sincronizada en `android/app/src/main/assets/www/`.
+- **Documentación:** creado [CASO-009](docs/casos/CASO-009-estacion-sonora-cloudflare.md), actualizado [docs/casos/INDICE.md](docs/casos/INDICE.md), [docs/ESTADO-ACTUAL.md](docs/ESTADO-ACTUAL.md) y [PENDIENTES.md](PENDIENTES.md) (`P-006`).
+**Casos y errores:** [CASO-009](docs/casos/CASO-009-estacion-sonora-cloudflare.md), `P-006`.
+**Verificación:** prueba E2E en vivo en Cloudflare (`health`, `heartbeat`, `start-demo` 7 días con Video OFF, bloqueo `403` de segundo demo y limpieza en D1), `node --check`, `py_compile`, `npm test` y `node scripts/docs-check.mjs --ci --strict`. *No verificado:* compilación de nueva versión `.apk`/`.exe` y prueba física en teléfono Android.
+
+
+## 2026-12-26 — Correcciones de auditorías PC + Android S22 y preparación de `v1.1.9`
+
+**Contexto:** el dueño aportó dos reportes de auditoría de `v1.1.8` (sesión PC/Web y prueba física en Samsung Galaxy S22) y autorizó aplicar los 9 arreglos y subir a **`v1.1.9`** junto con **Estación Sonora** (`CASO-009`).
+**Cambios:**
+- **Video en móvil ([css/video.css](css/video.css), [js/video-views.js](js/video-views.js)):** corregido el `padding-top` móvil de `.main` y el `top` sticky de `.v-topbar` / `.vw-stage` para que el buscador de Video sea siempre visible debajo de `.mobile-bar`; compactados controles del reproductor vertical (`≤ 600 px`) para evitar recortes de PiP y pantalla completa; formateo de fechas ISO con hora/zona en `formatUploadedLabel` (tanto en `uploaded` como en `publishedAt`).
+- **Audio y Música ([js/audio.js](js/audio.js), [js/views.js](js/views.js), [index.html](index.html), [css/components.css](css/components.css)):** vigilante inicial de pista en `0:00` reducido de `12 s` a `7 s` (`STALL_INITIAL_WATCHDOG_MS`, máx. ~14 s en vez de ~27 s) con aviso *«Reintentando…»*; omitido `"· 0 s"` en listas sin metadatos de duración; subtítulo claro en Favoritos; **«Tus listas»** colocado primero arriba en Mis listas; unificado *"6 caracteres alfanuméricos"* (guion opcional) en Sala y QR; eliminado parpadeo de *"Escribe al menos 2 caracteres"* al teclear rápido (retardo `500 ms`); añadido desvanecido visual de scroll horizontal en pestañas/filtros móviles.
+- **Versión `1.1.9` y paridad Android:** versión alineada en `package.json`, `js/config.js`, `server/app.py`, `android/app/build.gradle.kts` (`versionCode = 10109`), `instalador-windows.iss` y `sw.js` (`sonora-v1.1.9-r1`); copia web sincronizada en `android/app/src/main/assets/www/`.
+**Casos y errores:** relacionado con [CASO-009](docs/casos/CASO-009-estacion-sonora-cloudflare.md).
+**Verificación:** `node --check`, `py_compile`, `npm test`, `test-video.mjs`, `bump_version.py --check` y `docs:check --strict`.

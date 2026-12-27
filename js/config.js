@@ -1,7 +1,7 @@
 // Sonora — constantes y configuración estática.
 
 export const APP_NAME = "Sonora";
-export const APP_VERSION = "1.1.8";
+export const APP_VERSION = "1.1.9";
 export const GITHUB_REPO = "luiggiberaldi/sonora";
 export const RELEASES_MANIFEST_URL = `https://github.com/${GITHUB_REPO}/releases/latest/download/latest.json`;
 export const RELEASES_API_URL = `https://api.github.com/repos/${GITHUB_REPO}/releases/latest`;
@@ -10,6 +10,7 @@ export const STORAGE_PREFIX = "sonora:v1:";
 
 export const LRCLIB_BASE = "https://lrclib.net/api";
 export const LYRICS_FALLBACK_BASE = "https://api.lyrics.ovh/v1";
+export const STATION_API_URL = "https://sonora-station.luiggiberaldi94.workers.dev";
 
 // Backend local (server/app.py): YouTube a traves de yt-dlp.
 export const DEFAULT_BACKEND_PORT = 8787;
