@@ -868,8 +868,14 @@ async function handleAdminApi(request, env, url) {
       });
     }
 
-    // Orden: online primero, luego actividad más reciente
-    rows.sort((a, b) => Number(b.online) - Number(a.online) || (b.last_seen_at || 0) - (a.last_seen_at || 0));
+    // Orden estable: online primero, luego licencias antes que visitantes sin llave,
+    // luego alfabético por nombre y desempate determinista por id (evita saltos entre refrescos)
+    rows.sort((a, b) =>
+      Number(b.online) - Number(a.online) ||
+      (a.kind === b.kind ? 0 : a.kind === "license" ? -1 : 1) ||
+      String(a.owner_name || "").localeCompare(String(b.owner_name || ""), "es", { sensitivity: "base" }) ||
+      String(a.id).localeCompare(String(b.id))
+    );
 
     const filtered = rows.filter((r) => {
       if (q) {
@@ -1072,6 +1078,44 @@ export default {
     const path = url.pathname;
 
     try {
+      if (path === "/manifest.webmanifest") {
+        return new Response(
+          JSON.stringify({
+            name: "Estación Sonora",
+            short_name: "Estación",
+            description: "Control total en vivo de licencias, dispositivos y configuración de Sonora.",
+            start_url: "/",
+            scope: "/",
+            display: "standalone",
+            background_color: "#0b0c10",
+            theme_color: "#0b0c10",
+            icons: [
+              { src: "/icon.svg", sizes: "any", type: "image/svg+xml", purpose: "any maskable" },
+            ],
+          }),
+          {
+            status: 200,
+            headers: { "Content-Type": "application/manifest+json; charset=utf-8", "Cache-Control": "public, max-age=3600" },
+          }
+        );
+      }
+
+      if (path === "/icon.svg") {
+        const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#ff7a4d"/><stop offset="100%" stop-color="#ff4d7d"/></linearGradient></defs><rect width="512" height="512" rx="118" fill="url(#g)"/><text x="256" y="346" text-anchor="middle" font-family="system-ui,-apple-system,Segoe UI,Roboto,sans-serif" font-size="300" font-weight="800" fill="#0b0c10">S</text></svg>`;
+        return new Response(svg, {
+          status: 200,
+          headers: { "Content-Type": "image/svg+xml; charset=utf-8", "Cache-Control": "public, max-age=86400" },
+        });
+      }
+
+      if (path === "/sw.js") {
+        const sw = `self.addEventListener("install",()=>self.skipWaiting());self.addEventListener("activate",(e)=>e.waitUntil(self.clients.claim()));self.addEventListener("fetch",()=>{});`;
+        return new Response(sw, {
+          status: 200,
+          headers: { "Content-Type": "application/javascript; charset=utf-8", "Cache-Control": "no-cache" },
+        });
+      }
+
       if (path === "/" || path === "/admin") {
         return new Response(ADMIN_HTML, {
           status: 200,

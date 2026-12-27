@@ -6996,14 +6996,24 @@ html[data-station-video="locked"] [data-zone-switch="video"]::after {
 }
 
 
+.row-dur.is-unknown {
+  font-size: 0.74rem;
+  color: var(--text-muted, #9aa0b4);
+  opacity: 0.86;
+  white-space: nowrap;
+}
+
 /* Indicador visual sutil de desplazamiento horizontal en pestañas y filtros en móvil */
 @media (max-width: 760px) {
   .library-tabs,
   .search-filters,
   .v-cat-bar,
+  .v-lib-tabs,
+  .mood-bar,
   .mood-chips {
     -webkit-mask-image: linear-gradient(90deg, #000 0%, #000 90%, transparent 100%);
     mask-image: linear-gradient(90deg, #000 0%, #000 90%, transparent 100%);
-    padding-right: 22px;
+    padding-right: 26px;
+    scroll-padding-inline-end: 26px;
   }
 }

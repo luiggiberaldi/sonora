@@ -56,6 +56,7 @@ class SonoraService : Service() {
     private var currentArtist: String = "Música sin anuncios"
     private var currentArtworkUrl: String = ""
     private var currentArtwork: Bitmap? = null
+    private var artworkToken: Long = 0L
     private var currentPlaying: Boolean = false
     private var currentDurationMs: Long = 0L
     private var currentPositionMs: Long = 0L
@@ -185,32 +186,37 @@ class SonoraService : Service() {
         durationMs: Long,
         positionMs: Long
     ) {
-        currentTitle = title.ifBlank { "Sonora" }
-        currentArtist = artist.ifBlank { "Sonora" }
-        currentPlaying = playing
-        currentDurationMs = durationMs.coerceAtLeast(0L)
-        currentPositionMs = positionMs.coerceAtLeast(0L)
+        mainHandler.post {
+            currentTitle = title.ifBlank { "Sonora" }
+            currentArtist = artist.ifBlank { "Sonora" }
+            currentPlaying = playing
+            currentDurationMs = durationMs.coerceAtLeast(0L)
+            currentPositionMs = positionMs.coerceAtLeast(0L)
 
-        if (playing) {
-            acquirePlaybackLocks()
-        } else {
-            scheduleReleasePlaybackLocks()
+            if (playing) {
+                acquirePlaybackLocks()
+            } else {
+                scheduleReleasePlaybackLocks()
+            }
+
+            if (artworkUrl.isNotBlank() && artworkUrl != currentArtworkUrl) {
+                currentArtworkUrl = artworkUrl
+                currentArtwork = null
+                val token = ++artworkToken
+                fetchArtworkAsync(artworkUrl, token)
+            } else if (artworkUrl.isBlank()) {
+                currentArtworkUrl = ""
+                currentArtwork = null
+                artworkToken++
+            }
+
+            syncMetadata()
+            syncPlaybackState()
+            refreshNotification()
         }
-
-        if (artworkUrl.isNotBlank() && artworkUrl != currentArtworkUrl) {
-            currentArtworkUrl = artworkUrl
-            fetchArtworkAsync(artworkUrl)
-        } else if (artworkUrl.isBlank()) {
-            currentArtworkUrl = ""
-            currentArtwork = null
-        }
-
-        syncMetadata()
-        syncPlaybackState()
-        refreshNotification()
     }
 
-    private fun fetchArtworkAsync(url: String) {
+    private fun fetchArtworkAsync(url: String, token: Long) {
         artExecutor.execute {
             try {
                 val req = Request.Builder()
@@ -221,10 +227,12 @@ class SonoraService : Service() {
                     if (!resp.isSuccessful) return@execute
                     val bytes = resp.body?.bytes() ?: return@execute
                     val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return@execute
-                    if (currentArtworkUrl == url) {
-                        currentArtwork = bmp
-                        syncMetadata()
-                        refreshNotification()
+                    mainHandler.post {
+                        if (token == artworkToken && currentArtworkUrl == url) {
+                            currentArtwork = bmp
+                            syncMetadata()
+                            refreshNotification()
+                        }
                     }
                 }
             } catch (e: Exception) {

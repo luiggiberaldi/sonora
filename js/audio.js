@@ -963,13 +963,52 @@ function loadTrackAudioInfo(track, { offline = false } = {}) {
 
 /* ---------------------------------- Media Session ------------------------------ */
 
-function syncNativeAndroidMedia(track = currentTrack()) {
+function registerMusicMediaSessionHandlers() {
+  if (!("mediaSession" in navigator)) return;
+  const ms = navigator.mediaSession;
+  const safe = (action, handler) => {
+    try {
+      ms.setActionHandler(action, handler);
+    } catch {
+      /* accion no soportada */
+    }
+  };
+  safe("play", () => playAudio());
+  safe("pause", () => {
+    markManualPause();
+    activeDeck.pause();
+  });
+  safe("previoustrack", () => prev());
+  safe("nexttrack", () => next({ auto: false }));
+  safe("stop", () => {
+    markManualPause();
+    activeDeck.pause();
+  });
+  safe("seekto", (details) => {
+    if (details && typeof details.seekTime === "number") seekTo(details.seekTime);
+  });
+  safe("seekbackward", (details) => seekBy(-(details?.seekOffset || 10)));
+  safe("seekforward", (details) => seekBy(details?.seekOffset || 10));
+}
+
+function syncNativeAndroidMedia(track = currentTrack(), { duration: overrideDuration, position: overridePosition } = {}) {
   const bridge = typeof window !== "undefined" ? window.SonoraAndroid : null;
   if (!bridge || typeof bridge.updateMedia !== "function") return;
   try {
     const p = state.player;
-    const duration = Number.isFinite(activeDeck.duration) && activeDeck.duration > 0 ? activeDeck.duration : p.duration || 0;
-    const position = Number.isFinite(activeDeck.currentTime) ? activeDeck.currentTime : p.currentTime || 0;
+    const isFreshLoading = Boolean(p.buffering && (p.currentTime || 0) === 0);
+    const duration =
+      Number.isFinite(overrideDuration) && overrideDuration >= 0
+        ? overrideDuration
+        : !isFreshLoading && Number.isFinite(activeDeck.duration) && activeDeck.duration > 0
+          ? activeDeck.duration
+          : p.duration || 0;
+    const position =
+      Number.isFinite(overridePosition) && overridePosition >= 0
+        ? overridePosition
+        : !isFreshLoading && Number.isFinite(activeDeck.currentTime)
+          ? activeDeck.currentTime
+          : p.currentTime || 0;
     bridge.updateMedia(
       track?.title || "Sonora",
       track?.artist || "Sonora",
@@ -983,8 +1022,9 @@ function syncNativeAndroidMedia(track = currentTrack()) {
   }
 }
 
-function updateMediaSession(track) {
-  syncNativeAndroidMedia(track);
+function updateMediaSession(track, mediaOpts = {}) {
+  if (!track) return;
+  syncNativeAndroidMedia(track, mediaOpts);
   if (!("mediaSession" in navigator)) return;
   try {
     const artwork = [];
@@ -996,6 +1036,7 @@ function updateMediaSession(track) {
       album: track.album || SOURCE_LABEL[track.source] || "",
       artwork,
     });
+    registerMusicMediaSessionHandlers();
   } catch {
     /* MediaMetadata no disponible */
   }
@@ -1381,7 +1422,7 @@ export function loadIndex(
   setAudioInfo(null);
   emit("trackchange", { track, index: i });
   if (!fromError && !fromRecovery) addHistory(track);
-  updateMediaSession(track);
+  updateMediaSession(track, { duration: p.duration, position: p.currentTime });
   updatePositionState();
   emitProgress();
   emitPlayerState();
@@ -2300,6 +2341,8 @@ function bindDeckEvents(deck) {
     p.playing = true;
     p.buffering = false;
     errorStreak = 0;
+    const cur = currentTrack();
+    if (cur) updateMediaSession(cur);
     emitPlayerState();
     updatePositionState();
   });
@@ -2361,6 +2404,7 @@ function bindDeckEvents(deck) {
       if (cur?.uid) updateTrackDuration(cur.uid, deck.duration);
     }
     updatePositionState();
+    syncNativeAndroidMedia();
     emitProgress();
   };
   deck.addEventListener("loadedmetadata", updateDuration);
@@ -2497,32 +2541,7 @@ export function initAudio() {
     });
   }
 
-  if ("mediaSession" in navigator) {
-    const ms = navigator.mediaSession;
-    const safe = (action, handler) => {
-      try {
-        ms.setActionHandler(action, handler);
-      } catch {
-        /* accion no soportada */
-      }
-    };
-    safe("play", () => playAudio());
-    safe("pause", () => {
-      markManualPause();
-      activeDeck.pause();
-    });
-    safe("previoustrack", () => prev());
-    safe("nexttrack", () => next({ auto: false }));
-    safe("stop", () => {
-      markManualPause();
-      activeDeck.pause();
-    });
-    safe("seekto", (details) => {
-      if (details && typeof details.seekTime === "number") seekTo(details.seekTime);
-    });
-    safe("seekbackward", (details) => seekBy(-(details?.seekOffset || 10)));
-    safe("seekforward", (details) => seekBy(details?.seekOffset || 10));
-  }
+  registerMusicMediaSessionHandlers();
 
   if (typeof window !== "undefined") {
     window.__sonoraPerf = {

@@ -451,5 +451,58 @@ check(
   JSON.stringify({ firstTwoCount, clustersCount: clusters.length })
 );
 
+// 27: Letras rechazan coincidencias incorrectas de artista/título y degradan desfase >18s a texto plano
+const wrongMatch = apiMod.pickBestLyricsCandidate(
+  [
+    {
+      id: 1,
+      trackName: "Otra Canción Totalmente Distinta",
+      artistName: "Otro Artista",
+      duration: 210,
+      syncedLyrics: "[00:10.00] Letra equivocada",
+    },
+  ],
+  { cleanTitle: "Me Porto Bonito", primaryArtist: "Bad Bunny", duration: 210, strictArtist: true }
+);
+const exactStudioMatch = apiMod.pickBestLyricsCandidate(
+  [
+    {
+      id: 2,
+      trackName: "Me Porto Bonito (Remix Live)",
+      artistName: "Bad Bunny",
+      duration: 210,
+      syncedLyrics: "[00:10.00] Versión en vivo",
+    },
+    {
+      id: 3,
+      trackName: "Me Porto Bonito",
+      artistName: "Bad Bunny, Chencho Corleone",
+      duration: 179,
+      syncedLyrics: "[00:08.00] Estudio real",
+    },
+  ],
+  { cleanTitle: "Me Porto Bonito", primaryArtist: "Bad Bunny", rawTitle: "Me Porto Bonito", duration: 178 }
+);
+const bigIntroDesync = apiMod.pickBestLyricsCandidate(
+  [
+    {
+      id: 4,
+      trackName: "Thriller",
+      artistName: "Michael Jackson",
+      duration: 357,
+      syncedLyrics: "[00:15.00] It's close to midnight",
+    },
+  ],
+  { cleanTitle: "Thriller", primaryArtist: "Michael Jackson", rawTitle: "Thriller", duration: 820 }
+);
+check(
+  "27 Letras: filtra canciones incorrectas, prioriza estudio y degrada desfase >18s a texto plano",
+  wrongMatch === null &&
+    exactStudioMatch?.syncedLines?.[0]?.text === "Estudio real" &&
+    bigIntroDesync?.syncedLines?.length === 0 &&
+    bigIntroDesync?.plain?.includes("close to midnight"),
+  JSON.stringify({ wrongMatch, exactStudioMatch, bigIntroDesync })
+);
+
 console.log(`\nResultado: ${passed}/${passed + failed} pruebas en verde.`);
 if (failed > 0) process.exit(1);

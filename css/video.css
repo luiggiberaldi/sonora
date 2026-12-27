@@ -1078,26 +1078,101 @@ body[data-zone="video"] .player-bar {
 .vw-tap-zone--center { left: 28%; width: 44%; }
 .vw-tap-zone--right { right: 0; }
 
-/* Spinner de carga en el centro del video */
-.vw-spinner {
+/* Estado integrado de carga sobre miniatura o último fotograma (sin pantalla gris ni botón play engañoso) */
+.vw-loading-overlay {
   display: none;
   position: absolute;
   top: 50%;
   left: 50%;
-  width: 44px;
-  height: 44px;
-  margin: -22px 0 0 -22px;
+  transform: translate(-50%, -50%);
+  z-index: 7;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  padding: 14px 18px;
+  border-radius: 16px;
+  background: rgba(12, 14, 20, 0.72);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  backdrop-filter: blur(10px);
+  pointer-events: none;
+}
+
+.vw-stage.is-loading .vw-loading-overlay,
+.vw-stage.is-buffering:not(.is-error) .vw-loading-overlay {
+  display: flex;
+}
+
+.vw-spinner {
+  width: 34px;
+  height: 34px;
   border-radius: 50%;
   border: 3px solid rgba(255, 255, 255, 0.22);
   border-top-color: var(--accent, #ff7a4d);
   animation: vwSpin 0.8s linear infinite;
-  z-index: 5;
-  pointer-events: none;
 }
 
-.vw-stage.is-loading .vw-spinner,
-.vw-stage.is-buffering .vw-spinner {
-  display: block;
+.vw-loading-text {
+  color: rgba(255, 255, 255, 0.92);
+  font-size: 0.82rem;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.vw-error-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 8;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 20px;
+  text-align: center;
+  background: rgba(10, 11, 16, 0.84);
+  backdrop-filter: blur(8px);
+  color: #fff;
+}
+
+.vw-error-overlay[hidden] {
+  display: none;
+}
+
+.vw-error-overlay small {
+  color: rgba(255, 255, 255, 0.78);
+  max-width: 360px;
+  line-height: 1.4;
+}
+
+.vw-resume-cta {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  z-index: 7;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 18px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  background: rgba(14, 16, 22, 0.86);
+  color: #fff;
+  font-weight: 700;
+  font-size: 0.9rem;
+  cursor: pointer;
+  backdrop-filter: blur(10px);
+}
+
+.vw-resume-cta[hidden] {
+  display: none;
+}
+
+/* Ocultar barra de controles durante carga inicial o error para que el botón Play no parezca requerido */
+.vw-stage.is-loading .vw-controls,
+.vw-stage.is-error .vw-controls {
+  opacity: 0;
+  pointer-events: none;
 }
 
 @keyframes vwSpin {

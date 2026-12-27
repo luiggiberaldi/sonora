@@ -812,3 +812,40 @@
 - **Versión `1.1.9` y paridad Android:** versión alineada en `package.json`, `js/config.js`, `server/app.py`, `android/app/build.gradle.kts` (`versionCode = 10109`), `instalador-windows.iss` y `sw.js` (`sonora-v1.1.9-r1`); copia web sincronizada en `android/app/src/main/assets/www/`.
 **Casos y errores:** relacionado con [CASO-009](docs/casos/CASO-009-estacion-sonora-cloudflare.md).
 **Verificación:** `node --check`, `py_compile`, `npm test`, `test-video.mjs`, `bump_version.py --check` y `docs:check --strict`.
+
+
+## 2026-12-26 — Estación Sonora: 5 mejoras de auditoría y botón Instalar (PWA)
+
+**Contexto:** tras la auditoría exploratoria en vivo de Estación Sonora junto a Sonora Windows `v1.1.9`, el dueño pidió aplicar los 5 hallazgos de seguridad/UX del panel y añadir un botón de instalación PWA en la Estación.
+**Cambios:**
+- Orden estable y estado de carga ([cloudflare/station/worker.js](cloudflare/station/worker.js), [cloudflare/station/admin-ui.js](cloudflare/station/admin-ui.js)): ordenamiento determinista (conectados primero, licencias antes que visitantes sin llave, orden alfabético por nombre + desempate por `id`), indicador de actualización con bloqueo temporal de acciones y descarte de respuestas obsoletas (`usersReqSeq`).
+- Vencimiento claro y estado vacío: visitantes sin llave muestran `Vencimiento: No aplica (sin llave)` diferenciado de `Permanente (VIP)`; búsquedas filtradas sin resultados ofrecen primero «Limpiar filtros» y las tarjetas superiores aclaran que son totales globales.
+- Guardado por sección con confirmación: cada bloque de configuración (Auto-Demo/Acceso, Mensualidad/Cobro, Video/Emergencia) guarda por separado y muestra antes un resumen de cambios resaltando cambios críticos.
+- Protección de llaves: claves enmascaradas por defecto en filas y en el modal de creación, con botones explícitos de «Mostrar» y «Copiar» (sin copiado silencioso automático).
+- Estación instalable (PWA): servidos `/manifest.webmanifest`, `/icon.svg` y `/sw.js` desde el Worker y añadido botón «Instalar» en la barra superior del panel con soporte nativo (`beforeinstallprompt`) y guía de respaldo.
+**Casos y errores:** [CASO-009](docs/casos/CASO-009-estacion-sonora-cloudflare.md).
+**Verificación:** `node --check` en `worker.js` y `admin-ui.js`, validación del `<script>` embebido, despliegue en vivo en `https://sonora-station.luiggiberaldi94.workers.dev` y verificación HTTP de `/api/station/health`, `/manifest.webmanifest`, `/icon.svg`, `/sw.js` y HTML del panel. No se modificó el cliente de Sonora ni se requirió nueva versión de app.
+
+
+## 2026-12-26 — Ajustes post-reauditoría (Video sin pantalla gris, duraciones, LOCAL consistente y bloqueo real en Estación)
+
+**Contexto:** el dueño pidió corregir los hallazgos abiertos de la auditoría y reauditoría sin desplegar ni modificar licencias o datos reales.
+**Cambios:**
+- Video ([index.html](index.html), [css/video.css](css/video.css), [js/video-player.js](js/video-player.js), [js/video-views.js](js/video-views.js)): añadido `poster` transparente al `<video>` (evita la pantalla gris con ícono de play nativo en Android/Chromium), capa integrada de carga sobre la miniatura o último fotograma (`#vwLoadingOverlay`), ocultamiento de la barra de controles durante la carga inicial y en error, aviso explícito `#vwResumeCta` solo si el navegador bloquea autoplay (`NotAllowedError`) y pantalla integrada de error con botón «Reintentar» (`#vwErrorRetryBtn`).
+- Duraciones y consistencia de disponibilidad ([js/ui.js](js/ui.js), [css/components.css](css/components.css)): `resolveTrackDuration` completa duraciones faltantes desde `offline`/historial/favoritos cuando existan y muestra `No disp.` (con `title` y `aria-label` «Duración no disponible») cuando realmente falte, sin confundirla con `0 s`; las filas de pistas ya guardadas offline muestran de forma consistente `LOCAL · OPUS` (con origen en tooltip) tanto en Biblioteca como en Mis listas y Favoritos.
+- Filtros horizontales móviles ([css/components.css](css/components.css)): ampliado el difuminado de desbordamiento y `scroll-padding-inline-end` a `.v-lib-tabs` y `.mood-bar`.
+- Estación Sonora ([cloudflare/station/admin-ui.js](cloudflare/station/admin-ui.js)): añadido bloqueo real `setListBusy(true)` que deshabilita físicamente (`disabled = true` + `aria-busy="true"`) todos los botones de filas y paginación durante filtrado/refresco, valida `isListBusy || rowSeq !== usersReqSeq` dentro de `doAction`/`renameItem` y acota `state.page` dentro de `1..totalPages`. (Sin desplegar a Cloudflare todavía por instrucción explícita.)
+- Copia web Android: sincronizados `index.html`, `css/video.css`, `css/components.css`, `js/video-player.js`, `js/video-views.js` y `js/ui.js` hacia `android/app/src/main/assets/www/`.
+**Casos y errores:** [CASO-009](docs/casos/CASO-009-estacion-sonora-cloudflare.md).
+**Verificación:** `node --check` en los 5 JS editados, validación del `<script>` embebido de Estación, `23/23` pruebas en `scripts/test-core.mjs`, `11/11` comprobaciones automáticas de Estación/Sonora y `node scripts/docs-check.mjs --ci --strict` (0 errores). *No desplegado* ni probado aún en dispositivo físico, red real para *Yellow* en streaming, audio audible ni modo offline sin red.
+
+
+## 2026-12-27 — Corrección de pantalla de bloqueo móvil, letras precisas/sincronizadas y release `v1.1.10`
+
+**Contexto:** el dueño reportó que en el menú de bloqueo del móvil a veces aparecía otra canción y que algunas letras salían incorrectas o desfasadas; pidió consolidar estos arreglos junto con todos los cambios pendientes de sesiones anteriores y publicar nuevo release.
+**Cambios:**
+- Pantalla de bloqueo móvil ([SonoraService.kt](android/app/src/main/java/app/sonora/android/SonoraService.kt), [js/audio.js](js/audio.js), [js/video-player.js](js/video-player.js)): serialización en hilo principal (`mainHandler.post`) con `artworkToken` y limpieza inmediata de portada anterior al cambiar de pista; refresco de `MediaSession` y handlers en `playing` y `loadedmetadata`, protección contra tiempos del deck saliente y sincronización de Zona Video con `SonoraAndroid`.
+- Letras precisas y ajuste manual ([js/api.js](js/api.js), [js/overlays.js](js/overlays.js), [index.html](index.html), [css/player.css](css/player.css), [scripts/test-core.mjs](scripts/test-core.mjs)): consulta exacta `/get` en LRCLIB, puntuación por título/artista/variante/duración, degradación a letra plana si el desfase supera 18 s, caché renovado a `sonora-lyrics-cache-v2` (con purga de `v1`) y control compacto `−0.5s | 0.0s | +0.5s` guardado por canción.
+- Versión `1.1.10` alineada en `package.json`, `js/config.js`, `server/app.py`, `android/app/build.gradle.kts` (`versionCode = 10110`), `instalador-windows.iss`, `sw.js` (`sonora-v1.1.10-r1`) y `android/app/src/main/assets/www/`.
+**Casos y errores:** relacionado con [CASO-009](docs/casos/CASO-009-estacion-sonora-cloudflare.md).
+**Verificación:** `npm test` (`24/24` core + `6/6` Video/Android en verde) y `npm run docs:check` (0 errores). Publicado tag `v1.1.10`.

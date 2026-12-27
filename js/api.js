@@ -882,7 +882,38 @@ function normCompare(str) {
     .trim();
 }
 
-function buildLyricsQueries(track) {
+const LYRICS_VARIANT_RE = /\b(live|en\s+vivo|remix|acoustic|acustico|acústico|sped\s*up|slowed|reverb|karaoke|instrumental|cover|nightcore|mashup|8d|demo|radio\s*edit)\b/gi;
+
+function extractVariantTags(str) {
+  const set = new Set();
+  const s = String(str || "").toLowerCase();
+  let m;
+  LYRICS_VARIANT_RE.lastIndex = 0;
+  while ((m = LYRICS_VARIANT_RE.exec(s))) {
+    const tag = m[1].replace(/\s+/g, " ").trim();
+    set.add(tag === "en vivo" ? "live" : tag === "acústico" ? "acustico" : tag);
+  }
+  return set;
+}
+
+function tokenOverlapScore(a, b) {
+  const na = normCompare(a);
+  const nb = normCompare(b);
+  if (!na || !nb) return 0;
+  if (na === nb) return 1;
+  if (na.includes(nb) || nb.includes(na)) return 0.85;
+  const ta = new Set(na.split(" ").filter((t) => t.length > 1));
+  const tb = new Set(nb.split(" ").filter((t) => t.length > 1));
+  if (!ta.size || !tb.size) return 0;
+  let common = 0;
+  for (const t of ta) {
+    if (tb.has(t)) common += 1;
+  }
+  if (!common) return 0;
+  return common / Math.max(ta.size, tb.size);
+}
+
+function extractLyricsMeta(track) {
   const rawTitle = String(track?.title || "").trim();
   const baseArtist = cleanArtistForLyrics(track?.artist || "");
   let cleanTitle = stripYouTubeNoise(rawTitle);
@@ -908,67 +939,156 @@ function buildLyricsQueries(track) {
   }
 
   cleanTitle = cleanTitle.replace(/^["'«“]|["'»”]$/g, "").trim() || rawTitle;
+  const primaryArtist = extractedArtist || baseArtist;
+  const duration = Number(track?.duration) > 0 ? Number(track.duration) : 0;
+  return { rawTitle, cleanTitle, primaryArtist, baseArtist, duration };
+}
+
+function buildLyricsQueries(track) {
+  const { cleanTitle, primaryArtist, baseArtist } = extractLyricsMeta(track);
 
   const queries = [];
   const seen = new Set();
-  const add = (paramsObj) => {
+  const add = (paramsObj, strictArtist = false) => {
     const p = new URLSearchParams(paramsObj);
     const key = p.toString();
     if (!key || seen.has(key)) return;
     seen.add(key);
-    queries.push(p);
+    queries.push({ params: p, strictArtist });
   };
 
-  const primaryArtist = extractedArtist || baseArtist;
-  if (cleanTitle && primaryArtist) add({ track_name: cleanTitle, artist_name: primaryArtist });
-  if (cleanTitle && baseArtist && baseArtist !== primaryArtist) add({ track_name: cleanTitle, artist_name: baseArtist });
-  if (cleanTitle && primaryArtist) add({ q: `${primaryArtist} ${cleanTitle}` });
-  if (cleanTitle) add({ q: cleanTitle });
+  if (cleanTitle && primaryArtist) add({ track_name: cleanTitle, artist_name: primaryArtist }, false);
+  if (cleanTitle && baseArtist && baseArtist !== primaryArtist) add({ track_name: cleanTitle, artist_name: baseArtist }, false);
+  if (cleanTitle && primaryArtist) add({ q: `${primaryArtist} ${cleanTitle}` }, true);
+  if (cleanTitle) add({ q: cleanTitle }, Boolean(primaryArtist));
   return queries;
 }
 
-function pickBestLyricsCandidate(data, trackDuration = 0) {
+export function pickBestLyricsCandidate(data, metaOrDuration = 0) {
+  const meta =
+    typeof metaOrDuration === "number"
+      ? { duration: metaOrDuration, cleanTitle: "", primaryArtist: "", baseArtist: "", rawTitle: "", strictArtist: false }
+      : metaOrDuration || {};
+  const trackDuration = Number(meta.duration) || 0;
+  const wantTitle = String(meta.cleanTitle || "").trim();
+  const wantArtists = [meta.primaryArtist, meta.baseArtist].map((a) => String(a || "").trim()).filter(Boolean);
+  const wantVariants = extractVariantTags(meta.rawTitle || wantTitle);
+
   const candidates = (Array.isArray(data) ? data : [])
     .filter((item) => item && typeof item === "object")
     .map((item) => {
       const syncedLines = parseLrc(item.syncedLyrics || "");
+      const rawPlain = typeof item.plainLyrics === "string" ? item.plainLyrics.trim() : "";
+      const itemTitle = String(item.trackName || item.name || "").trim();
+      const itemArtist = String(item.artistName || "").trim();
+      const duration = Number(item.duration) || 0;
+      const instrumental = item.instrumental === true;
+      const hasAnyLyrics = syncedLines.length > 0 || rawPlain.length > 0;
+
+      // 1) Coincidencia de título (evita letras de canciones completamente distintas)
+      let titleScore = 1;
+      if (wantTitle && itemTitle) {
+        const cleanItemTitle = stripYouTubeNoise(itemTitle) || itemTitle;
+        titleScore = Math.max(tokenOverlapScore(wantTitle, itemTitle), tokenOverlapScore(wantTitle, cleanItemTitle));
+        if (titleScore < 0.45) return null;
+      }
+
+      // 2) Coincidencia de artista
+      let artistScore = 0.5;
+      if (wantArtists.length && itemArtist) {
+        const itemArtists = itemArtist.split(/\s*(?:,|&|feat\.?|ft\.?|x|\/)\s*/i).filter(Boolean);
+        let bestArtist = 0;
+        for (const wa of wantArtists) {
+          bestArtist = Math.max(bestArtist, tokenOverlapScore(wa, itemArtist));
+          for (const ia of itemArtists) {
+            bestArtist = Math.max(bestArtist, tokenOverlapScore(wa, ia));
+          }
+        }
+        artistScore = bestArtist;
+        if (meta.strictArtist && artistScore < 0.25) return null;
+        if (!meta.strictArtist && artistScore < 0.15 && titleScore < 0.8) return null;
+      }
+
+      // 3) Coincidencia de variante (evita asignar versión Live/Remix/Sped Up a pista de estudio)
+      const candVariants = extractVariantTags(`${itemTitle} ${item.albumName || ""}`);
+      let variantScore = 0;
+      for (const tag of candVariants) {
+        if (wantVariants.has(tag)) variantScore += 12;
+        else variantScore -= 30;
+      }
+
+      // 4) Diferencia de duración (protege contra desfase fuerte por intros de videoclips)
+      let durationScore = 0;
+      let durationDiff = null;
+      let effectiveSynced = syncedLines;
+      let effectivePlain = rawPlain;
+      if (trackDuration > 0 && duration > 0) {
+        durationDiff = Math.abs(duration - trackDuration);
+        if (durationDiff <= 2.5) durationScore = 45;
+        else if (durationDiff <= 5) durationScore = 32;
+        else if (durationDiff <= 10) durationScore = 16;
+        else if (durationDiff <= 16) durationScore = 4;
+        else durationScore = -25 - Math.min(40, durationDiff - 16);
+
+        // Si la diferencia supera 18 s (ej. videoclip con intro larga vs versión álbum),
+        // degradar a letra plana en vez de mostrar karaoke desfasado por 20-50 s.
+        if (durationDiff > 18 && effectiveSynced.length > 0) {
+          if (!effectivePlain) {
+            effectivePlain = effectiveSynced.map((l) => l.text).join("\n");
+          }
+          effectiveSynced = [];
+        }
+      }
+
+      const syncedBonus = effectiveSynced.length > 0 ? 22 : 0;
+      const score = titleScore * 55 + artistScore * 45 + variantScore + durationScore + syncedBonus;
+
       return {
         id: item.id,
-        duration: Number(item.duration) || 0,
-        instrumental: item.instrumental === true,
-        syncedLines,
-        plain: typeof item.plainLyrics === "string" ? item.plainLyrics.trim() : "",
+        duration,
+        durationDiff,
+        instrumental,
+        syncedLines: effectiveSynced,
+        plain: effectivePlain,
+        hasAnyLyrics,
+        score,
       };
-    });
+    })
+    .filter(Boolean);
 
-  const hasLyrics = (c) => c.syncedLines.length > 0 || c.plain.length > 0;
-  const withSynced = candidates.filter((c) => c.syncedLines.length > 0);
-  const withAny = candidates.filter(hasLyrics);
+  const valid = candidates.filter((c) => c.hasAnyLyrics && c.score >= 30);
+  if (valid.length) {
+    valid.sort((a, b) => b.score - a.score);
+    const best = valid[0];
+    return {
+      instrumental: false,
+      syncedLines: best.syncedLines,
+      plain: best.plain,
+      score: best.score,
+      durationDiff: best.durationDiff,
+    };
+  }
 
-  const sortByDuration = (list) =>
-    [...list].sort((a, b) => {
-      if (!trackDuration) return 0;
-      return Math.abs(a.duration - trackDuration) - Math.abs(b.duration - trackDuration);
-    });
-
-  let best = null;
-  if (withSynced.length) best = sortByDuration(withSynced)[0];
-  else if (withAny.length) best = sortByDuration(withAny)[0];
-  else if (candidates.some((c) => c.instrumental)) return { instrumental: true, syncedLines: [], plain: "" };
-  else return null;
-
-  return {
-    instrumental: best.instrumental && !hasLyrics(best),
-    syncedLines: best.syncedLines,
-    plain: best.plain,
-  };
+  const inst = candidates.find((c) => c.instrumental && c.score >= 30);
+  if (inst) {
+    return { instrumental: true, syncedLines: [], plain: "", score: inst.score, durationDiff: inst.durationDiff };
+  }
+  return null;
 }
 
-export const LYRICS_CACHE_NAME = "sonora-lyrics-cache-v1";
+export const LYRICS_CACHE_NAME = "sonora-lyrics-cache-v2";
+const LEGACY_LYRICS_CACHE_NAME = "sonora-lyrics-cache-v1";
 const LYRICS_TTL_MS = 45 * 24 * 60 * 60 * 1000; // 45 días para letras encontradas
 const LYRICS_INSTRUMENTAL_TTL_MS = 24 * 60 * 60 * 1000; // 24 h para pistas instrumentales
 const LYRICS_MEM_MAX = 120;
 const lyricsMemCache = new Map();
+let legacyLyricsPurged = false;
+
+function purgeLegacyLyricsCacheOnce() {
+  if (legacyLyricsPurged || typeof caches === "undefined") return;
+  legacyLyricsPurged = true;
+  caches.delete(LEGACY_LYRICS_CACHE_NAME).catch(() => {});
+}
 
 function lyricsTrackKey(track) {
   if (track?.uid) return String(track.uid);
@@ -1041,11 +1161,10 @@ export async function saveCachedLyrics(track, data) {
 }
 
 async function fetchLyricsFallbackOvh(track, { signal } = {}) {
-  const queries = buildLyricsQueries(track);
-  const pair = queries.find((p) => p.get("artist_name") && p.get("track_name"));
-  if (!pair) return null;
-  const artist = pair.get("artist_name");
-  const title = pair.get("track_name");
+  const { cleanTitle, primaryArtist } = extractLyricsMeta(track);
+  if (!cleanTitle || !primaryArtist) return null;
+  const artist = primaryArtist;
+  const title = cleanTitle;
 
   const controller = new AbortController();
   const onOuterAbort = () => controller.abort();
@@ -1078,33 +1197,92 @@ async function fetchLyricsFallbackOvh(track, { signal } = {}) {
 
 export async function fetchLyrics(track, { signal, bypassCache = false } = {}) {
   if (!track?.title) return null;
+  purgeLegacyLyricsCacheOnce();
   if (!bypassCache) {
     const cached = await getCachedLyrics(track);
     if (cached) return cached;
   }
 
+  const meta = extractLyricsMeta(track);
   const queries = buildLyricsQueries(track);
+  let bestMatch = null;
   let instrumentalFallback = null;
   let lastError = null;
+  let lrclibUnavailable = false;
 
-  for (const params of queries) {
+  // 1) Intento exacto en LRCLIB /get (incluye duración para máxima precisión de sincronización)
+  if (meta.cleanTitle && meta.primaryArtist && meta.duration > 0) {
     try {
-      const data = await getJson(`${LRCLIB_BASE}/search?${params}`, { signal });
-      const match = pickBestLyricsCandidate(data, Number(track.duration) || 0);
-      if (match && !match.instrumental) {
-        const result = { ...match, provider: "lrclib" };
-        await saveCachedLyrics(track, result);
-        return result;
-      }
-      if (match?.instrumental && !instrumentalFallback) {
-        instrumentalFallback = { ...match, provider: "lrclib" };
+      const getParams = new URLSearchParams({
+        track_name: meta.cleanTitle,
+        artist_name: meta.primaryArtist,
+        duration: String(Math.round(meta.duration)),
+      });
+      const res = await fetch(`${LRCLIB_BASE}/get?${getParams}`, {
+        signal,
+        headers: { Accept: "application/json" },
+      });
+      if (res.ok) {
+        const item = await res.json().catch(() => null);
+        const exact = pickBestLyricsCandidate(item ? [item] : [], meta);
+        if (exact && !exact.instrumental) {
+          const result = {
+            instrumental: false,
+            syncedLines: exact.syncedLines,
+            plain: exact.plain,
+            provider: "lrclib",
+          };
+          await saveCachedLyrics(track, result);
+          return result;
+        }
+        if (exact?.instrumental) {
+          instrumentalFallback = { instrumental: true, syncedLines: [], plain: "", provider: "lrclib" };
+        }
+      } else if (res.status >= 500 || res.status === 429) {
+        lrclibUnavailable = true;
       }
     } catch (err) {
       if (err?.name === "AbortError" || signal?.aborted) throw err;
       lastError = err;
-      // Si LRCLIB está caído o limita peticiones, pasar directo al respaldo en vez de repetir 4 veces.
-      break;
+      lrclibUnavailable = true;
     }
+  }
+
+  // 2) Búsqueda puntuada en LRCLIB /search
+  if (!lrclibUnavailable) {
+    for (const { params, strictArtist } of queries) {
+      try {
+        const data = await getJson(`${LRCLIB_BASE}/search?${params}`, { signal });
+        const match = pickBestLyricsCandidate(data, { ...meta, strictArtist });
+        if (match && !match.instrumental) {
+          if (!bestMatch || (match.score || 0) > (bestMatch.score || 0)) {
+            bestMatch = match;
+          }
+          // Corte rápido si encontramos una letra sincronizada de altísima confianza y duración casi exacta
+          if (bestMatch.syncedLines.length > 0 && (bestMatch.score || 0) >= 120) {
+            break;
+          }
+        } else if (match?.instrumental && !instrumentalFallback) {
+          instrumentalFallback = { instrumental: true, syncedLines: [], plain: "", provider: "lrclib" };
+        }
+      } catch (err) {
+        if (err?.name === "AbortError" || signal?.aborted) throw err;
+        lastError = err;
+        // Si LRCLIB está caído o limita peticiones, pasar directo al respaldo en vez de repetir 4 veces.
+        break;
+      }
+    }
+  }
+
+  if (bestMatch) {
+    const result = {
+      instrumental: false,
+      syncedLines: bestMatch.syncedLines,
+      plain: bestMatch.plain,
+      provider: "lrclib",
+    };
+    await saveCachedLyrics(track, result);
+    return result;
   }
 
   // Respaldo gratuito (lyrics.ovh) si LRCLIB falló o no devolvió letra.

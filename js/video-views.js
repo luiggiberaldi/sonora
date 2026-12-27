@@ -2351,6 +2351,18 @@ export function initVideoZone() {
       return;
     }
 
+    if (ev.target.closest("#vwErrorRetryBtn") && videoState.currentVideo) {
+      playVideo(videoState.currentVideo);
+      return;
+    }
+
+    if (ev.target.closest("#vwResumeCta")) {
+      const cta = playerEl("vwResumeCta");
+      if (cta) cta.hidden = true;
+      toggleVideoPlay();
+      return;
+    }
+
     if (ev.target.closest("#vwFullscreenBtn")) {
       toggleVideoFullscreen(document.getElementById("vwPlayerStage"));
       return;
@@ -2524,9 +2536,16 @@ export function initVideoZone() {
 
   // Eventos del bus de video
   on("video:loading", ({ video }) => {
-    const stage = document.getElementById("vwPlayerStage");
+    const stage = playerEl("vwPlayerStage");
     stage?.classList.add("is-loading");
-    const poster = document.getElementById("vwPosterBackdrop");
+    stage?.classList.remove("is-error", "is-paused", "is-buffering");
+    const errBox = playerEl("vwErrorOverlay");
+    if (errBox) errBox.hidden = true;
+    const cta = playerEl("vwResumeCta");
+    if (cta) cta.hidden = true;
+    const loadTxt = playerEl("vwLoadingText");
+    if (loadTxt) loadTxt.textContent = "Cargando video…";
+    const poster = playerEl("vwPosterBackdrop");
     if (poster && video?.id) {
       const thumb = video.thumbnail || `https://i.ytimg.com/vi/${video.id}/hqdefault.jpg`;
       poster.style.backgroundImage = `url("${thumb.replace(/"/g, "")}")`;
@@ -2538,7 +2557,10 @@ export function initVideoZone() {
     renderWatchDetails();
   });
   on("video:frameready", () => {
-    playerEl("vwPlayerStage")?.classList.remove("is-loading");
+    const st = playerEl("vwPlayerStage");
+    st?.classList.remove("is-loading", "is-error");
+    const errBox = playerEl("vwErrorOverlay");
+    if (errBox) errBox.hidden = true;
     if (pendingCommentsVideoId) {
       const idToLoad = pendingCommentsVideoId;
       pendingCommentsVideoId = "";
@@ -2549,15 +2571,34 @@ export function initVideoZone() {
   on("video:related", () => renderRelatedList());
   on("video:playstate", ({ playing }) => {
     const st = playerEl("vwPlayerStage");
-    st?.classList.remove("is-loading");
-    st?.classList.toggle("is-paused", !playing);
+    if (playing) {
+      st?.classList.remove("is-loading", "is-buffering", "is-error", "is-paused");
+      const errBox = playerEl("vwErrorOverlay");
+      if (errBox) errBox.hidden = true;
+      const cta = playerEl("vwResumeCta");
+      if (cta) cta.hidden = true;
+    } else if (st && !st.classList.contains("is-loading") && !st.classList.contains("is-error")) {
+      st.classList.add("is-paused");
+      st.classList.remove("is-idle");
+    }
     const playBtn = playerEl("vwCtrlPlay");
     if (playBtn) playBtn.innerHTML = icon(playing ? "pause" : "play");
-    if (!playing) st?.classList.remove("is-idle");
     updateMiniVideoPlayer();
   });
+  on("video:autoplayblocked", () => {
+    const st = playerEl("vwPlayerStage");
+    st?.classList.remove("is-loading", "is-buffering");
+    st?.classList.add("is-paused");
+    const cta = playerEl("vwResumeCta");
+    if (cta) cta.hidden = false;
+  });
   on("video:buffering", ({ buffering }) => {
-    playerEl("vwPlayerStage")?.classList.toggle("is-buffering", Boolean(buffering));
+    const st = playerEl("vwPlayerStage");
+    st?.classList.toggle("is-buffering", Boolean(buffering));
+    const loadTxt = playerEl("vwLoadingText");
+    if (loadTxt && buffering && !st?.classList.contains("is-loading")) {
+      loadTxt.textContent = "Almacenando en búfer…";
+    }
   });
   on("video:timeupdate", ({ currentTime, duration, buffered }) => {
     const timeEl = playerEl("vwCtrlTime");
@@ -2610,7 +2651,15 @@ export function initVideoZone() {
     badge._t = setTimeout(() => badge.classList.remove("is-visible"), 650);
   });
   on("video:error", ({ message }) => {
-    toast(message || "Error al reproducir el video.");
+    const msg = message || "No se pudo reproducir el video. Comprueba tu conexión o prueba otra calidad.";
+    const st = playerEl("vwPlayerStage");
+    st?.classList.remove("is-loading", "is-buffering");
+    st?.classList.add("is-error");
+    const errBox = playerEl("vwErrorOverlay");
+    const errMsg = playerEl("vwErrorMsg");
+    if (errMsg) errMsg.textContent = msg;
+    if (errBox) errBox.hidden = false;
+    toast(msg, "error");
   });
   on("video:historychange", () => {
     if (videoState.zone === "video" && videoState.view === "video-home") renderContinueWatching();

@@ -4,7 +4,20 @@ import { icon } from "./icons.js";
 import { escapeHtml, fmtTime } from "./utils.js";
 import { extractArtistsFromTrack, isAppOffline, isFavorite, isOfflineBusy, isOfflineSaved, state } from "./store.js";
 
-function fmtTrackDuration(duration, { empty = "—" } = {}) {
+function resolveTrackDuration(track) {
+  const direct = Number(track?.duration) || 0;
+  if (Number.isFinite(direct) && direct >= 1) return direct;
+  const uid = track?.uid;
+  if (!uid) return 0;
+  const offDur = Number(state.offline?.get?.(uid)?.duration) || 0;
+  if (Number.isFinite(offDur) && offDur >= 1) return offDur;
+  const histDur = Number(state.history?.find?.((t) => t?.uid === uid && Number(t.duration) >= 1)?.duration) || 0;
+  if (Number.isFinite(histDur) && histDur >= 1) return histDur;
+  const favDur = Number(state.favorites?.find?.((t) => t?.uid === uid && Number(t.duration) >= 1)?.duration) || 0;
+  return Number.isFinite(favDur) && favDur >= 1 ? favDur : 0;
+}
+
+function fmtTrackDuration(duration, { empty = "No disp." } = {}) {
   const sec = Number(duration) || 0;
   return Number.isFinite(sec) && sec >= 1 ? fmtTime(sec) : empty;
 }
@@ -14,7 +27,9 @@ function offlineSourcePill(track) {
     .trim()
     .toUpperCase();
   const label = codec && codec !== "OFFLINE" && codec !== "STREAM" ? `LOCAL · ${codec}` : "LOCAL";
-  return `<span class="source-pill source-offline"><span class="source-dot offline"></span>${escapeHtml(label)}</span>`;
+  const originLabel = SOURCE_LABEL[track?.source] || "YouTube";
+  const tip = `Disponible sin conexión en este dispositivo · Origen: ${originLabel}`;
+  return `<span class="source-pill source-offline" title="${escapeHtml(tip)}"><span class="source-dot offline"></span>${escapeHtml(label)}</span>`;
 }
 
 export const SOURCE_LABEL = {
@@ -239,7 +254,12 @@ export function trackRow(track, opts = {}) {
     ? `<button class="icon-btn row-remove" type="button" data-action="remove-from-playlist" data-playlist-id="${escapeHtml(removePlaylistId)}" data-uid="${uid}" aria-label="Quitar de la lista" title="Quitar de la lista">${icon("close")}</button>`
     : "";
   const downloadBtn = offlineButton(track);
-  const pillHtml = offlineBadge && savedOffline ? offlineSourcePill(track) : sourcePill(track.source);
+  const pillHtml = savedOffline ? offlineSourcePill(track) : sourcePill(track.source);
+  const resolvedDur = resolveTrackDuration(track);
+  const durHtml =
+    resolvedDur >= 1
+      ? `<span class="row-dur">${fmtTrackDuration(resolvedDur)}</span>`
+      : `<span class="row-dur is-unknown" title="Duración no disponible" aria-label="Duración no disponible">No disp.</span>`;
   return `
   <li class="track-row${unavailableOffline ? " is-offline-unavailable" : ""}" data-row-uid="${uid}">
     <button class="row-art art-box${track.artwork ? "" : " no-art"}" type="button" data-action="play" data-uid="${uid}" aria-label="Reproducir ${title}" aria-pressed="false">
@@ -252,7 +272,7 @@ export function trackRow(track, opts = {}) {
     </button>
     <span class="row-genre">${genre}</span>
     <span class="row-source-cell">${pillHtml}</span>
-    <span class="row-dur">${fmtTrackDuration(track.duration)}</span>
+    ${durHtml}
     <div class="row-actions">
       ${reorderBtns}
       ${likeButton(track)}

@@ -861,6 +861,43 @@
   text-transform: uppercase;
 }
 
+.lyrics-sync-ctrl {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  height: 24px;
+  padding: 2px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: rgba(255, 255, 255, 0.04);
+}
+
+.lyrics-sync-btn,
+.lyrics-sync-val {
+  height: 18px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text-2);
+  font-size: 0.68rem;
+  font-weight: 700;
+  line-height: 1;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.lyrics-sync-btn:hover,
+.lyrics-sync-val:hover {
+  background: rgba(255, 255, 255, 0.1);
+  color: var(--text);
+}
+
+.lyrics-sync-val.is-adjusted {
+  color: var(--accent);
+}
+
 .np-lyrics {
   position: relative;
   flex: 1;

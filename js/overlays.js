@@ -391,9 +391,22 @@ function bindDialogs() {
       closeNpPopovers();
     }
 
+    const lyricOffsetBtn = target.closest("[data-lyrics-offset]");
+    if (lyricOffsetBtn && lyricsState.uid) {
+      const delta = Number(lyricOffsetBtn.dataset.lyricsOffset);
+      if (delta === 0) setLyricsOffset(lyricsState.uid, 0);
+      else setLyricsOffset(lyricsState.uid, getLyricsOffset(lyricsState.uid) + delta);
+      syncLyricsOffsetUI();
+      lyricsState.activeIndex = -1;
+      updateLyricsActive(state.player.currentTime || 0);
+      return;
+    }
+
     const lyricLine = target.closest("[data-lyric-time]");
     if (lyricLine) {
-      seekTo(Number(lyricLine.dataset.lyricTime) || 0);
+      const lineTime = Number(lyricLine.dataset.lyricTime) || 0;
+      const offset = getLyricsOffset(lyricsState.uid);
+      seekTo(Math.max(0, lineTime - offset));
       return;
     }
 
@@ -1084,6 +1097,7 @@ function setNowPlayingTab(tab) {
   if (dom.npLyricsBadge) {
     dom.npLyricsBadge.hidden = isUpNext || !lyricsState.data?.syncedLines?.length;
   }
+  syncLyricsOffsetUI();
   syncLyricsKeepScreenOn();
   if (!isUpNext) {
     loadLyrics(currentTrack());
@@ -2812,8 +2826,55 @@ const lyricsCache = new Map();
 let lyricsAbort = null;
 let lyricsState = { uid: null, loading: false, error: null, data: null, activeIndex: -1 };
 
+const LYRICS_OFFSETS_KEY = "sonora:v1:lyrics-offsets";
+
+function readLyricsOffsets() {
+  try {
+    const raw = localStorage.getItem(LYRICS_OFFSETS_KEY);
+    const parsed = raw ? JSON.parse(raw) : {};
+    return parsed && typeof parsed === "object" ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function getLyricsOffset(uid) {
+  if (!uid) return 0;
+  const map = readLyricsOffsets();
+  const v = Number(map[uid]);
+  return Number.isFinite(v) ? Math.max(-30, Math.min(30, v)) : 0;
+}
+
+function setLyricsOffset(uid, value) {
+  if (!uid) return;
+  const map = readLyricsOffsets();
+  const rounded = Math.round(Math.max(-30, Math.min(30, Number(value) || 0)) * 10) / 10;
+  if (rounded === 0) delete map[uid];
+  else map[uid] = rounded;
+  const keys = Object.keys(map);
+  if (keys.length > 120) {
+    for (const k of keys.slice(0, keys.length - 120)) delete map[k];
+  }
+  try {
+    localStorage.setItem(LYRICS_OFFSETS_KEY, JSON.stringify(map));
+  } catch {
+    /* noop */
+  }
+}
+
+function syncLyricsOffsetUI() {
+  const show = activeNpTab === "lyrics" && Boolean(lyricsState.data?.syncedLines?.length);
+  if (dom.npLyricsSyncCtrl) dom.npLyricsSyncCtrl.hidden = !show;
+  if (dom.npLyricsOffsetVal) {
+    const offset = getLyricsOffset(lyricsState.uid);
+    dom.npLyricsOffsetVal.textContent = `${offset > 0 ? "+" : ""}${offset.toFixed(1)}s`;
+    dom.npLyricsOffsetVal.classList.toggle("is-adjusted", offset !== 0);
+  }
+}
+
 function lyricsBadge(show) {
   if (dom.npLyricsBadge) dom.npLyricsBadge.hidden = !show || activeNpTab !== "lyrics";
+  syncLyricsOffsetUI();
 }
 
 function renderLyrics() {
@@ -2910,7 +2971,17 @@ async function loadLyrics(track, { force = false } = {}) {
   renderLyrics();
 
   try {
-    const data = await fetchLyrics(track, { signal: controller.signal });
+    const cur = currentTrack();
+    const effectiveDuration =
+      Number(track.duration) > 0
+        ? Number(track.duration)
+        : cur?.uid === uid && Number(state.player.duration) > 0
+          ? Number(state.player.duration)
+          : 0;
+    const reqTrack = effectiveDuration > 0 && effectiveDuration !== track.duration
+      ? { ...track, duration: effectiveDuration }
+      : track;
+    const data = await fetchLyrics(reqTrack, { signal: controller.signal, bypassCache: force });
     if (controller.signal.aborted) return;
     lyricsCache.set(uid, data);
     lyricsState = { uid, loading: false, error: null, data, activeIndex: -1 };
@@ -2934,7 +3005,7 @@ function updateLyricsActive(time) {
   const lines = container.querySelectorAll(".lyric-line");
   if (!lines.length) return;
 
-  const t = Number(time) || 0;
+  const t = (Number(time) || 0) + getLyricsOffset(lyricsState.uid);
   let index = -1;
   for (let i = 0; i < data.syncedLines.length; i += 1) {
     if (data.syncedLines[i].time <= t + 0.25) index = i;
@@ -3030,6 +3101,8 @@ export function initOverlays() {
     npLyrics: el("npLyrics"),
     npLyricsTitle: el("npLyricsTitle"),
     npLyricsBadge: el("npLyricsBadge"),
+    npLyricsSyncCtrl: el("npLyricsSyncCtrl"),
+    npLyricsOffsetVal: el("npLyricsOffsetVal"),
     settingsDialog: el("settingsDialog"),
     settingBackendForm: el("backendForm"),
     settingBackendUrl: el("settingBackendUrl"),

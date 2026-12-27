@@ -468,13 +468,25 @@
                   <button class="vw-dock-btn" id="vwDockCloseBtn" type="button" title="Ocultar mini-video" aria-label="Ocultar mini-video"><span data-icon="close"></span></button>
                 </div>
                 <div class="vw-poster" id="vwPosterBackdrop" aria-hidden="true"></div>
-                <video id="sonoraVideoEl" playsinline preload="auto"></video>
+                <video id="sonoraVideoEl" playsinline preload="auto" poster="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 1 1'%3E%3C/svg%3E"></video>
                 <audio id="sonoraVideoAudioEl" preload="auto" playsinline></audio>
                 <button class="vw-tap-zone vw-tap-zone--left" id="vwTapLeft" type="button" aria-label="Doble toque para retroceder 10 segundos"></button>
                 <button class="vw-tap-zone vw-tap-zone--center" id="vwTapCenter" type="button" aria-label="Reproducir o pausar"></button>
                 <button class="vw-tap-zone vw-tap-zone--right" id="vwTapRight" type="button" aria-label="Doble toque para adelantar 10 segundos"></button>
                 <span class="vw-seek-badge" id="vwSeekBadge" aria-live="polite"></span>
-                <div class="vw-spinner" aria-hidden="true"></div>
+                <div class="vw-loading-overlay" id="vwLoadingOverlay" aria-live="polite">
+                  <div class="vw-spinner" aria-hidden="true"></div>
+                  <span class="vw-loading-text" id="vwLoadingText">Cargando video…</span>
+                </div>
+                <div class="vw-error-overlay" id="vwErrorOverlay" role="alert" hidden>
+                  <strong id="vwErrorTitle">No se pudo reproducir el video</strong>
+                  <small id="vwErrorMsg">Comprueba tu conexión o prueba con otra calidad.</small>
+                  <button class="btn btn-primary btn-sm" id="vwErrorRetryBtn" type="button">Reintentar</button>
+                </div>
+                <button class="vw-resume-cta" id="vwResumeCta" type="button" aria-label="Tocar para reproducir" hidden>
+                  <span data-icon="play"></span>
+                  <span>Tocar para reproducir</span>
+                </button>
                 <div class="vw-audio-only-banner">
                   <span data-icon="headphones"></span>
                   <strong>Modo Solo audio activo</strong>
@@ -1274,6 +1286,11 @@
               <button class="btn btn-ghost btn-sm np-save-mix" id="npSaveMix" type="button" data-action="save-mix" hidden>
                 <span data-icon="playlistAdd"></span> Guardar mix
               </button>
+              <div class="lyrics-sync-ctrl" id="npLyricsSyncCtrl" hidden role="group" aria-label="Ajustar sincronización de letra">
+                <button class="lyrics-sync-btn" type="button" data-lyrics-offset="-0.5" title="Retrasar letra 0.5 s">−0.5s</button>
+                <button class="lyrics-sync-val" id="npLyricsOffsetVal" type="button" data-lyrics-offset="0" title="Restablecer sincronización">0.0s</button>
+                <button class="lyrics-sync-btn" type="button" data-lyrics-offset="0.5" title="Adelantar letra 0.5 s">+0.5s</button>
+              </div>
               <span class="lyrics-badge" id="npLyricsBadge" hidden>Sincronizada</span>
             </div>
           </header>

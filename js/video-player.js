@@ -120,7 +120,25 @@ function setKeepScreenOn(enabled) {
 }
 
 function updateMediaSession(video) {
-  if (!("mediaSession" in navigator) || !video) return;
+  if (!video) return;
+  try {
+    const bridge = typeof window !== "undefined" ? window.SonoraAndroid : null;
+    if (bridge && typeof bridge.updateMedia === "function") {
+      const dur = Number.isFinite(videoEl?.duration) && videoEl.duration > 0 ? videoEl.duration : Number(video.duration) || 0;
+      const pos = Number.isFinite(videoEl?.currentTime) ? videoEl.currentTime : 0;
+      bridge.updateMedia(
+        video.title || "Video",
+        video.channel || "Sonora Video",
+        video.thumbnail || "",
+        Boolean(videoEl && !videoEl.paused),
+        dur,
+        pos
+      );
+    }
+  } catch {
+    // noop
+  }
+  if (!("mediaSession" in navigator)) return;
   try {
     navigator.mediaSession.metadata = new MediaMetadata({
       title: video.title || "Video",
@@ -166,7 +184,14 @@ export function playPrevHistoryVideo() {
 function playActiveMedia() {
   if (!videoEl) return;
   pauseMusicIfPlaying();
-  videoEl.play().catch(() => {});
+  const p = videoEl.play();
+  if (p && typeof p.catch === "function") {
+    p.catch((err) => {
+      if (err?.name === "NotAllowedError") {
+        emit("video:autoplayblocked");
+      }
+    });
+  }
   if (dualMode && audioEl) {
     if (Math.abs((audioEl.currentTime || 0) - (videoEl.currentTime || 0)) > 0.15) {
       try { audioEl.currentTime = videoEl.currentTime || 0; } catch { /* noop */ }
