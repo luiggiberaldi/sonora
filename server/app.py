@@ -81,7 +81,7 @@ def _resolve_downloads_dir() -> Path:
 
 DOWNLOADS_DIR = _resolve_downloads_dir()
 
-APP_VERSION = "1.1.10"
+APP_VERSION = "1.1.11"
 SOURCES = ("youtube",)
 YT_ID_RE = re.compile(r"^[A-Za-z0-9_-]{6,20}$")
 ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
@@ -1645,7 +1645,7 @@ def _pick_progressive_format(info: dict[str, Any], now: float, prefer: str = "op
     return _direct_resolved(str(best["url"]), headers, ext, now, meta)
 
 
-def _resolve_youtube_direct(ident: str, prefer: str = "opus") -> Optional[Resolved]:
+def _resolve_youtube_direct(ident: str, prefer: str = "opus", *, skip_fast_client: bool = False) -> Optional[Resolved]:
     pref = _normalize_prefer(prefer)
     if pref == "opus":
         selector = (
@@ -1659,23 +1659,24 @@ def _resolve_youtube_direct(ident: str, prefer: str = "opus") -> Optional[Resolv
             "bestaudio[protocol^=http][ext=webm]/bestaudio[protocol^=http]/bestaudio/best"
         )
     # Intento rápido con 'android_music' (audio puro Opus/M4A sin video, ~40% más rápido que el modo default).
-    # Si no devuelve audio-only directo, reintenta con el conjunto completo por defecto.
-    fast_opts = _ydl_opts(
-        skip_download=True,
-        format=selector,
-        extractor_args={"youtube": {"player_client": ["android_music"]}},
-    )
+    # Si no devuelve audio-only directo —o si venimos de un Upstream 403— va directo al conjunto completo por defecto.
     info = None
     verification_retry = False
-    try:
-        with yt_dlp.YoutubeDL(fast_opts) as ydl:
-            cand = ydl.extract_info(_watch_url("youtube", ident), download=False)
-            if isinstance(cand, dict) and cand.get("url") and str(cand.get("vcodec") or "none") == "none":
-                info = cand
-    except yt_dlp.utils.DownloadError as exc:
-        if _BOT_CHECK_RE.search(str(exc)):
-            verification_retry = True
-        info = None
+    if not skip_fast_client:
+        fast_opts = _ydl_opts(
+            skip_download=True,
+            format=selector,
+            extractor_args={"youtube": {"player_client": ["android_music"]}},
+        )
+        try:
+            with yt_dlp.YoutubeDL(fast_opts) as ydl:
+                cand = ydl.extract_info(_watch_url("youtube", ident), download=False)
+                if isinstance(cand, dict) and cand.get("url") and str(cand.get("vcodec") or "none") == "none":
+                    info = cand
+        except yt_dlp.utils.DownloadError as exc:
+            if _BOT_CHECK_RE.search(str(exc)):
+                verification_retry = True
+            info = None
 
     if not isinstance(info, dict) or not info.get("url"):
         opts = _ydl_opts(skip_download=True, format=selector)
@@ -1798,10 +1799,10 @@ def _find_cached_audio_file(source: str, ident: str) -> Optional[Resolved]:
     )
 
 
-def _resolve_sync(source: str, ident: str, prefer: str = "opus") -> Resolved:
+def _resolve_sync(source: str, ident: str, prefer: str = "opus", *, skip_fast_client: bool = False) -> Resolved:
     started = time.perf_counter()
     if source == "youtube":
-        direct = _resolve_youtube_direct(ident, prefer)
+        direct = _resolve_youtube_direct(ident, prefer, skip_fast_client=skip_fast_client)
         if direct is not None:
             direct.resolve_ms = max(0, int(round((time.perf_counter() - started) * 1000)))
             return direct
@@ -1820,6 +1821,7 @@ async def _get_resolved_with_meta(
     *,
     prefer: str = "opus",
     force_refresh: bool = False,
+    skip_fast_client: bool = False,
 ) -> tuple[Resolved, str, int]:
     """Resuelve compartiendo tareas en vuelo (single-flight) sin cancelar el trabajo al abortar un cliente."""
     pref = _normalize_prefer(prefer) if source == "youtube" else "default"
@@ -1844,7 +1846,7 @@ async def _get_resolved_with_meta(
         return entry, "inflight", wait_ms
 
     async def _run_and_cache() -> Resolved:
-        fresh = await asyncio.to_thread(_resolve_sync, source, ident, pref)
+        fresh = await asyncio.to_thread(_resolve_sync, source, ident, pref, skip_fast_client=skip_fast_client)
         _touch_resolve_cache(key, fresh)
         return fresh
 
@@ -1863,9 +1865,16 @@ async def _get_resolved_with_meta(
     return entry, "miss", wait_ms
 
 
-async def _get_resolved(source: str, ident: str, *, prefer: str = "opus", force_refresh: bool = False) -> Resolved:
+async def _get_resolved(
+    source: str,
+    ident: str,
+    *,
+    prefer: str = "opus",
+    force_refresh: bool = False,
+    skip_fast_client: bool = False,
+) -> Resolved:
     entry, _cache_state, _wait_ms = await _get_resolved_with_meta(
-        source, ident, prefer=prefer, force_refresh=force_refresh
+        source, ident, prefer=prefer, force_refresh=force_refresh, skip_fast_client=skip_fast_client
     )
     return entry
 
@@ -2003,7 +2012,7 @@ async def _proxy_direct_chunked(
         log.warning("Upstream %s para %s:%s; renovando URL (%s)", first_resp.status_code, source, ident, preview[:80])
         with contextlib.suppress(Exception):
             invalidate_resolve(source, ident, prefer)
-            fresh = await _get_resolved(source, ident, prefer=prefer, force_refresh=True)
+            fresh = await _get_resolved(source, ident, prefer=prefer, force_refresh=True, skip_fast_client=True)
             if fresh.kind == "file" and fresh.path:
                 return _serve_file(fresh.path, request, fresh)
             if fresh.kind == "direct":
@@ -2084,7 +2093,7 @@ async def _proxy_direct_chunked(
                         )
                         with contextlib.suppress(Exception):
                             invalidate_resolve(source, ident, prefer)
-                            fresh = await _get_resolved(source, ident, prefer=prefer, force_refresh=True)
+                            fresh = await _get_resolved(source, ident, prefer=prefer, force_refresh=True, skip_fast_client=True)
                             if fresh.kind == "direct" and fresh.url:
                                 active_url = fresh.url
                                 active_headers = {
@@ -2180,7 +2189,7 @@ async def _proxy_direct(
         log.warning("Upstream %s para %s:%s; renovando URL (%s)", upstream.status_code, source, ident, preview[:80])
         with contextlib.suppress(Exception):
             invalidate_resolve(source, ident, prefer)
-            fresh = await _get_resolved(source, ident, prefer=prefer, force_refresh=True)
+            fresh = await _get_resolved(source, ident, prefer=prefer, force_refresh=True, skip_fast_client=True)
             if fresh.kind == "file" and fresh.path:
                 return _serve_file(fresh.path, request, fresh)
             if fresh.kind == "direct":

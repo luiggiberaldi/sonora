@@ -849,3 +849,14 @@
 - Versión `1.1.10` alineada en `package.json`, `js/config.js`, `server/app.py`, `android/app/build.gradle.kts` (`versionCode = 10110`), `instalador-windows.iss`, `sw.js` (`sonora-v1.1.10-r1`) y `android/app/src/main/assets/www/`.
 **Casos y errores:** relacionado con [CASO-009](docs/casos/CASO-009-estacion-sonora-cloudflare.md).
 **Verificación:** `npm test` (`24/24` core + `6/6` Video/Android en verde) y `npm run docs:check` (0 errores). Publicado tag `v1.1.10`.
+
+
+## 2026-12-27 — Renovación inteligente tras `Upstream 403` y release `v1.1.11`
+
+**Contexto:** en Windows algunas canciones (ej. *Stromae – Formidable*) recibían `Upstream 403` con `android_music` y al renovar repetían `android_music` o eran cortadas por el vigilante inicial de `7 s`.
+**Cambios:**
+- Backend PC ([server/app.py](server/app.py)): añadido `skip_fast_client=True` en las 3 rutas de renovación tras `Upstream 403` para saltar `android_music` e ir directo al extractor completo de `yt-dlp`.
+- Reproductor ([js/audio.js](js/audio.js)): ajustado `STALL_INITIAL_WATCHDOG_MS` de `7 s` a `9 s` (con copia sincronizada en `android/app/src/main/assets/www/`).
+- Versión `1.1.11` alineada en `package.json`, `js/config.js`, `server/app.py`, `android/app/build.gradle.kts` (`versionCode = 10111`), `instalador-windows.iss` y `sw.js` (`sonora-v1.1.11-r1`).
+**Casos y errores:** mejora directa de resiliencia de reproducción en PC.
+**Verificación:** `py_compile`, `node --check`, `npm test` (`24/24` core + `6/6` Video/Android en verde) y `npm run docs:check` (0 errores). Publicado tag `v1.1.11`.
