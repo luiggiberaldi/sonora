@@ -815,6 +815,15 @@ function bindDialogs() {
       saveSettings({ pureMode: target.checked });
       applyEQ();
       toast(target.checked ? "Modo puro activado (señal directa)" : "Procesado de sonido activado", "info", 2000);
+    } else if (target.id === "settingKeepPlayingOnCamera") {
+      saveSettings({ keepPlayingOnCamera: target.checked });
+      toast(
+        target.checked
+          ? "La música seguirá sonando al abrir la cámara (se pausará en llamadas)."
+          : "Pausa automática al abrir cámara restaurada.",
+        "info",
+        2600
+      );
     }
   });
 }
@@ -1838,6 +1847,8 @@ function syncSettingsUI() {
     dom.settingLimiter.disabled = Boolean(s.pureMode);
   }
   if (dom.settingPureMode) dom.settingPureMode.checked = Boolean(s.pureMode);
+  const keepCam = el("settingKeepPlayingOnCamera");
+  if (keepCam instanceof HTMLInputElement) keepCam.checked = Boolean(s.keepPlayingOnCamera);
   if (dom.settingCrossfade) {
     const sec = Math.round(clamp(Number(s.crossfadeSec) || 0, 0, 8));
     if (document.activeElement !== dom.settingCrossfade) dom.settingCrossfade.value = String(sec);

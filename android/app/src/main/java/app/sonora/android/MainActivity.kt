@@ -234,6 +234,20 @@ class MainActivity : AppCompatActivity() {
         }
 
         @JavascriptInterface
+        fun isInPhoneCall(): Boolean {
+            return try {
+                val am = getSystemService(Context.AUDIO_SERVICE) as? android.media.AudioManager ?: return false
+                val mode = am.mode
+                mode == android.media.AudioManager.MODE_IN_CALL ||
+                    mode == android.media.AudioManager.MODE_IN_COMMUNICATION ||
+                    mode == android.media.AudioManager.MODE_RINGTONE ||
+                    (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && mode == android.media.AudioManager.MODE_CALL_SCREENING)
+            } catch (_: Exception) {
+                false
+            }
+        }
+
+        @JavascriptInterface
         fun downloadAndInstallApk(url: String?, version: String?) {
             val cleanUrl = url?.trim().orEmpty()
             if (cleanUrl.isEmpty() || updateDownloading) return

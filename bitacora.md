@@ -860,3 +860,15 @@
 - Versión `1.1.11` alineada en `package.json`, `js/config.js`, `server/app.py`, `android/app/build.gradle.kts` (`versionCode = 10111`), `instalador-windows.iss` y `sw.js` (`sonora-v1.1.11-r1`).
 **Casos y errores:** mejora directa de resiliencia de reproducción en PC.
 **Verificación:** `py_compile`, `node --check`, `npm test` (`24/24` core + `6/6` Video/Android en verde) y `npm run docs:check` (0 errores). Publicado tag `v1.1.11`.
+
+## 2026-12-31 — Opción «Seguir sonando al grabar video» en Ajustes → Sonido (`v1.1.12`)
+
+**Contexto:** el dueño pidió poder seguir escuchando música en el móvil al abrir la cámara para grabar video sin que Android pause la canción, y dejarlo publicado para auto-update.
+**Cambios:**
+- Android ([MainActivity.kt](android/app/src/main/java/app/sonora/android/MainActivity.kt)): añadido `@JavascriptInterface fun isInPhoneCall(): Boolean` usando `AudioManager.mode` para que las llamadas telefónicas siempre pausen la música aunque el modo esté activo.
+- Estado y audio ([js/store.js](js/store.js), [js/audio.js](js/audio.js)): nuevo ajuste `keepPlayingOnCamera` (apagado por defecto) y auto-reanudado seguro (180 ms, máx. 3 intentos en 5 s, sin interferir con pausas manuales ni llamadas) registrado en la Caja Negra (`camera-keep-playing-resume`).
+- Ajustes ([index.html](index.html), [js/overlays.js](js/overlays.js)): nuevo interruptor **Seguir sonando al grabar video** en **Ajustes → Sonido**.
+- Versión `1.1.12` (`versionCode = 10112`): alineada con `tools/bump_version.py 1.1.12` y publicada en GitHub Releases (APK + Windows `.exe` + `latest.json`).
+**Casos y errores:** ninguno nuevo.
+**Verificación:** `python3 tools/bump_version.py --check`, `node --check js/store.js js/audio.js js/overlays.js`, `npm test` (`30/30`) y `npm run docs:check` con `android/app/src/main/assets/www/` sincronizado. *No verificado:* prueba física en teléfono Android grabando video con la cámara.
+

@@ -81,7 +81,7 @@ def _resolve_downloads_dir() -> Path:
 
 DOWNLOADS_DIR = _resolve_downloads_dir()
 
-APP_VERSION = "1.1.11"
+APP_VERSION = "1.1.12"
 SOURCES = ("youtube",)
 YT_ID_RE = re.compile(r"^[A-Za-z0-9_-]{6,20}$")
 ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")

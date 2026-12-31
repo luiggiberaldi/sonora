@@ -37,6 +37,7 @@ export const DEFAULT_SETTINGS = {
   discoverRegion: "latam_intl",
   smartDownloads: false,
   smartDownloadsLimit: 20,
+  keepPlayingOnCamera: false,
 };
 
 function isTrackLike(track) {
@@ -84,6 +85,7 @@ function sanitizeSettings(raw) {
     discoverRegion: ["latam_intl", "latam", "us", "world"].includes(src.discoverRegion) ? src.discoverRegion : "latam_intl",
     smartDownloads: src.smartDownloads === true,
     smartDownloadsLimit: smartLimit,
+    keepPlayingOnCamera: src.keepPlayingOnCamera === true,
   };
 }
 
