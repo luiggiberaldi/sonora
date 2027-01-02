@@ -971,3 +971,13 @@
 - **Versión `1.1.17` (`versionCode = 10117`) y sincronización Android:** `sw.js` actualizado a `sonora-v1.1.17-r1` y activos sincronizados en `android/app/src/main/assets/www/`.
 **Casos y errores:** ninguno nuevo.
 **Verificación:** `bump_version.py --check`, `node --check`, `test-core.mjs` (`24/24`), `test-video.mjs` (`6/6`) y `docs-check.mjs`. Pendiente verificar en vivo `v1.1.17` en el Galaxy S22 (actualmente con pantalla bloqueada).
+
+
+## 2027-01-01 — Transmisión de video por bloques en Android anti-búfer (`v1.1.18`)
+
+**Contexto:** el dueño reportó que en el S22 a veces el video se queda mucho tiempo en *almacenando búfer*. Al revisar `LocalSonoraServer.kt` se confirmó que, a diferencia de PC (`server/app.py`) y del audio Android (`/api/stream`), el endpoint `/api/video/stream` de Android enviaba un rango abierto (`Range: bytes=0-`) directo a `googlevideo.com`, activando el freno de velocidad de YouTube.
+**Cambios:**
+- [LocalSonoraServer.kt](android/app/src/main/java/app/sonora/android/LocalSonoraServer.kt): `proxyVideoStream()` ahora transmite en bloques `Range` acotados (`VIDEO_FIRST_CHUNK = 512 KB` para primer cuadro rápido y `VIDEO_RANGE_CHUNK = 4 MB` en tramos secuenciales) usando `SequentialRangeInputStream` con `Connection: close`, manejo de rango fuera de límites (`416`) y renovación automática de URL de video en errores `401/403/410`.
+- **Versión `1.1.18` (`versionCode = 10118`) y sincronización Android:** `sw.js` actualizado a `sonora-v1.1.18-r1` y sincronizado en `android/app/src/main/assets/www/`.
+**Casos y errores:** ninguno nuevo.
+**Verificación:** `bump_version.py --check`, `docs-check.mjs` y compilación en GitHub Actions + prueba en vivo en Galaxy S22 (`SM_S901W`) desbloqueado.

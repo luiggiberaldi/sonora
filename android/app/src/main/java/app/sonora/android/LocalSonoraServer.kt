@@ -1124,17 +1124,71 @@ class LocalSonoraServer(
         }
         val picked = SonoraExtractor.pickVideoStream(resolved, quality)
         val cookieHdr = SonoraExtractor.downloader.getCookieHeaderForUrl(picked.url)
-        val reqBuilder = Request.Builder()
+
+        if (isHead) {
+            val headReq = Request.Builder()
+                .url(picked.url)
+                .header("User-Agent", NewPipeDownloader.USER_AGENT)
+                .header("Accept-Encoding", "identity")
+                .apply {
+                    if (cookieHdr.isNotEmpty()) header("Cookie", cookieHdr)
+                    if (!rangeHeader.isNullOrBlank()) header("Range", rangeHeader)
+                }
+                .head()
+                .build()
+            val upstream = try {
+                SonoraExtractor.downloader.streamClient.newCall(headReq).execute()
+            } catch (e: Exception) {
+                return jsonError(Response.Status.INTERNAL_ERROR, "No se pudo conectar con el video: ${e.message}")
+            }
+            if (upstream.code in listOf(401, 403, 404, 410) && !retried) {
+                upstream.close()
+                SonoraExtractor.invalidateVideo(id)
+                return proxyVideoStream(id, quality, rangeHeader, isHead = true, retried = true)
+            }
+            if (!upstream.isSuccessful && upstream.code != 206) {
+                val code = upstream.code
+                upstream.close()
+                return jsonError(Response.Status.INTERNAL_ERROR, "La fuente de video respondió $code.")
+            }
+            val contentType = upstream.header("Content-Type") ?: picked.mime
+            val contentLength = upstream.header("Content-Length")?.toLongOrNull() ?: -1L
+            val contentRange = upstream.header("Content-Range")
+            val status = if (upstream.code == 206) Response.Status.PARTIAL_CONTENT else Response.Status.OK
+            upstream.close()
+            val headResp = newFixedLengthResponse(status, contentType, "")
+            headResp.addHeader("Accept-Ranges", "bytes")
+            headResp.addHeader("Cache-Control", "no-store")
+            headResp.addHeader("Connection", "close")
+            headResp.addHeader("X-Sonora-Video-Quality", picked.quality)
+            if (!contentRange.isNullOrBlank()) headResp.addHeader("Content-Range", contentRange)
+            if (contentLength >= 0) headResp.addHeader("Content-Length", contentLength.toString())
+            return withCors(headResp)
+        }
+
+        // Igual que en PC y en /api/stream: pedir bloques Range acotados (512 KB inicial para
+        // primer cuadro ultrarrápido y luego tramos secuenciales de 4 MB) para evitar el
+        // freno de velocidad (throttling) de googlevideo.com que causa buffering eterno.
+        val parsedRange = parseClientRange(rangeHeader)
+        val clientWantedRange = parsedRange != null
+        val reqStart = parsedRange?.first ?: 0L
+        val reqEnd = parsedRange?.second
+        val firstChunkSize = if (reqStart == 0L) VIDEO_FIRST_CHUNK else VIDEO_RANGE_CHUNK
+        val firstChunkEnd = if (reqEnd != null) {
+            minOf(reqEnd, reqStart + firstChunkSize - 1)
+        } else {
+            reqStart + firstChunkSize - 1
+        }
+
+        val firstReq = Request.Builder()
             .url(picked.url)
             .header("User-Agent", NewPipeDownloader.USER_AGENT)
             .header("Accept-Encoding", "identity")
-            .apply {
-                if (cookieHdr.isNotEmpty()) header("Cookie", cookieHdr)
-                if (!rangeHeader.isNullOrBlank()) header("Range", rangeHeader)
-            }
-        val req = if (isHead) reqBuilder.head().build() else reqBuilder.get().build()
+            .header("Range", "bytes=$reqStart-$firstChunkEnd")
+            .apply { if (cookieHdr.isNotEmpty()) header("Cookie", cookieHdr) }
+            .build()
         val upstream = try {
-            SonoraExtractor.downloader.streamClient.newCall(req).execute()
+            SonoraExtractor.downloader.streamClient.newCall(firstReq).execute()
         } catch (e: Exception) {
             return jsonError(Response.Status.INTERNAL_ERROR, "No se pudo conectar con el video: ${e.message}")
         }
@@ -1142,7 +1196,7 @@ class LocalSonoraServer(
         if (upstream.code in listOf(401, 403, 404, 410) && !retried) {
             upstream.close()
             SonoraExtractor.invalidateVideo(id)
-            return proxyVideoStream(id, quality, rangeHeader, isHead, retried = true)
+            return proxyVideoStream(id, quality, rangeHeader, isHead = false, retried = true)
         }
         if (!upstream.isSuccessful && upstream.code != 206) {
             val code = upstream.code
@@ -1151,42 +1205,61 @@ class LocalSonoraServer(
         }
 
         val contentType = upstream.header("Content-Type") ?: picked.mime
-        val contentLength = upstream.header("Content-Length")?.toLongOrNull() ?: -1L
-        val contentRange = upstream.header("Content-Range")
-        val status = if (upstream.code == 206) Response.Status.PARTIAL_CONTENT else Response.Status.OK
+        val upstreamRange = upstream.header("Content-Range")
+        val firstBodyLen = upstream.header("Content-Length")?.toLongOrNull() ?: -1L
+        val totalSize = parseTotalFromContentRange(upstreamRange)
+            ?: if (upstream.code == 200) firstBodyLen else -1L
 
-        if (isHead) {
+        if (totalSize > 0 && reqStart >= totalSize) {
             upstream.close()
-            val headResp = newFixedLengthResponse(status, contentType, "")
-            headResp.addHeader("Accept-Ranges", "bytes")
-            headResp.addHeader("Cache-Control", "no-store")
-            headResp.addHeader("X-Sonora-Video-Quality", picked.quality)
-            if (!contentRange.isNullOrBlank()) headResp.addHeader("Content-Range", contentRange)
-            if (contentLength >= 0) headResp.addHeader("Content-Length", contentLength.toString())
-            return withCors(headResp)
+            val satResp = newFixedLengthResponse(Response.Status.RANGE_NOT_SATISFIABLE, MIME_PLAINTEXT, "")
+            satResp.addHeader("Accept-Ranges", "bytes")
+            satResp.addHeader("Content-Range", "bytes */$totalSize")
+            satResp.addHeader("Connection", "close")
+            return withCors(satResp)
         }
 
         val bodyStream = upstream.body?.byteStream() ?: run {
             upstream.close()
             return jsonError(Response.Status.INTERNAL_ERROR, "Flujo de video vacío.")
         }
-        val wrapped = object : InputStream() {
-            override fun read(): Int = bodyStream.read()
-            override fun read(b: ByteArray, off: Int, len: Int): Int = bodyStream.read(b, off, len)
-            override fun close() {
-                try { bodyStream.close() } catch (_: Exception) {}
-                try { upstream.close() } catch (_: Exception) {}
-            }
+
+        val finalEnd = when {
+            reqEnd != null && totalSize > 0 -> minOf(reqEnd, totalSize - 1)
+            totalSize > 0 -> totalSize - 1
+            firstBodyLen > 0 -> reqStart + firstBodyLen - 1
+            else -> firstChunkEnd
         }
-        val resp = if (contentLength >= 0) {
-            newFixedLengthResponse(status, contentType, wrapped, contentLength)
+        val responseLength = (finalEnd - reqStart + 1).coerceAtLeast(1L)
+        val firstDeliveredEnd = if (firstBodyLen > 0) {
+            reqStart + firstBodyLen - 1
         } else {
-            newChunkedResponse(status, contentType, wrapped)
+            minOf(firstChunkEnd, finalEnd)
         }
+        val nextStart = firstDeliveredEnd + 1
+
+        val inputStream: InputStream = SequentialRangeInputStream(
+            source = "youtube",
+            id = id,
+            initialUrl = picked.url,
+            initialUserAgent = NewPipeDownloader.USER_AGENT,
+            initialResponse = upstream,
+            initialStream = bodyStream,
+            nextOffset = nextStart,
+            endOffset = finalEnd,
+            chunkSize = VIDEO_RANGE_CHUNK,
+            videoQuality = picked.quality
+        )
+
+        val status = if (clientWantedRange) Response.Status.PARTIAL_CONTENT else Response.Status.OK
+        val resp = newFixedLengthResponse(status, contentType, inputStream, responseLength)
         resp.addHeader("Accept-Ranges", "bytes")
         resp.addHeader("Cache-Control", "no-store")
+        resp.addHeader("Connection", "close")
         resp.addHeader("X-Sonora-Video-Quality", picked.quality)
-        if (!contentRange.isNullOrBlank()) resp.addHeader("Content-Range", contentRange)
+        if (clientWantedRange && totalSize > 0) {
+            resp.addHeader("Content-Range", "bytes $reqStart-$finalEnd/$totalSize")
+        }
         return withCors(resp)
     }
 
@@ -1655,7 +1728,9 @@ class LocalSonoraServer(
         initialResponse: okhttp3.Response,
         initialStream: InputStream,
         private var nextOffset: Long,
-        private val endOffset: Long
+        private val endOffset: Long,
+        private val chunkSize: Long = CHUNK_SIZE,
+        private val videoQuality: String? = null
     ) : InputStream() {
         @Volatile
         private var activeUrl: String = initialUrl
@@ -1683,7 +1758,7 @@ class LocalSonoraServer(
             closeCurrent()
             if (closed || nextOffset > endOffset) return false
             val start = nextOffset
-            val end = minOf(start + CHUNK_SIZE - 1, endOffset)
+            val end = minOf(start + chunkSize - 1, endOffset)
             var lastErr: Exception? = null
 
             for (attempt in 0 until 3) {
@@ -1728,11 +1803,18 @@ class LocalSonoraServer(
                         lastStreamError = "chunk $code ($start-$end) [$source:$id] vis=${SonoraExtractor.lastVisitorSource}"
                         if (code in listOf(401, 403, 410) && attempt == 1) {
                             try {
-                                SonoraExtractor.clearStreamCache()
-                                val fresh = SonoraExtractor.resolveAudioStreams(source, id, forceRefresh = true)
-                                if (fresh.isNotEmpty()) {
-                                    activeUrl = fresh.first().url
-                                    activeUserAgent = fresh.first().userAgent
+                                if (videoQuality != null) {
+                                    SonoraExtractor.invalidateVideo(id)
+                                    val freshVideo = SonoraExtractor.resolveVideo(id, forceRefresh = true)
+                                    val pickedFresh = SonoraExtractor.pickVideoStream(freshVideo, videoQuality)
+                                    activeUrl = pickedFresh.url
+                                } else {
+                                    SonoraExtractor.clearStreamCache()
+                                    val fresh = SonoraExtractor.resolveAudioStreams(source, id, forceRefresh = true)
+                                    if (fresh.isNotEmpty()) {
+                                        activeUrl = fresh.first().url
+                                        activeUserAgent = fresh.first().userAgent
+                                    }
                                 }
                             } catch (re: Exception) {
                                 Log.w(TAG, "Stream URL refresh failed during chunk ($source:$id): ${re.message}")
@@ -1785,6 +1867,8 @@ class LocalSonoraServer(
         @Volatile
         var lastStreamError: String = ""
         private const val CHUNK_SIZE = 8L * 1024L * 1024L
+        private const val VIDEO_FIRST_CHUNK = 512L * 1024L
+        private const val VIDEO_RANGE_CHUNK = 4L * 1024L * 1024L
         private const val BACKUP_TTL_MS = 10 * 60 * 1000L
         private val BACKUP_TOKEN_RE = Regex("^[A-Za-z0-9_-]{4,24}$")
         private const val TRANSFER_RELAY_BASE = "https://ntfy.sh"
