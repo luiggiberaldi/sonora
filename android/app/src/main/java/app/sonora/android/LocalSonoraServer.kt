@@ -8,6 +8,7 @@ import android.os.Environment
 import android.provider.MediaStore
 import android.util.Log
 import fi.iki.elonen.NanoHTTPD
+import okhttp3.FormBody
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
@@ -53,6 +54,7 @@ class LocalSonoraServer(
                 uri == "/api/audio-info" -> handleAudioInfo(session)
                 uri == "/api/offline/save-file" && method == Method.POST -> handleOfflineSaveFile(session)
                 uri == "/api/backup" && method == Method.POST -> handleBackupCreate(session)
+                uri == "/api/translate-lyrics" && method == Method.POST -> handleTranslateLyrics(session)
                 uri.startsWith("/api/backup/") && method == Method.GET -> handleBackupGet(uri.removePrefix("/api/backup/"))
                 uri.startsWith("/api/transfer/relay/") && method == Method.POST -> handleTransferRelayUpload(session, uri.removePrefix("/api/transfer/relay/"))
                 uri.startsWith("/api/transfer/relay/") && method == Method.GET -> handleTransferRelayDownload(uri.removePrefix("/api/transfer/relay/"))
@@ -500,6 +502,207 @@ class LocalSonoraServer(
             put("backup", JSONObject(entry.second))
         }
         return jsonOk(json)
+    }
+
+    private val translateAllowedLangs = setOf("es", "en", "pt", "fr", "it", "de", "ja", "ko", "zh-CN", "ru")
+    private val translatableLineRegex = Regex("[\\p{L}\\p{N}]")
+
+    private fun langBase(code: String): String =
+        code.trim().lowercase().substringBefore("-")
+
+    private fun googleTranslateText(text: String, target: String): Pair<String, String> {
+        val encTarget = java.net.URLEncoder.encode(target, "UTF-8")
+        // 1) Endpoint rápido dict-chrome-ex
+        try {
+            val fastBody = FormBody.Builder().add("q", text).build()
+            val fastReq = Request.Builder()
+                .url("https://clients5.google.com/translate_a/t?client=dict-chrome-ex&sl=auto&tl=$encTarget")
+                .post(fastBody)
+                .header("User-Agent", "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36")
+                .header("Accept", "application/json, text/plain, */*")
+                .build()
+            SonoraExtractor.downloader.client.newCall(fastReq).execute().use { resp ->
+                if (resp.isSuccessful) {
+                    val arr = JSONArray(resp.body?.string().orEmpty())
+                    if (arr.length() > 0) {
+                        val firstArr = arr.optJSONArray(0)
+                        if (firstArr != null && firstArr.length() > 0) {
+                            val translated = firstArr.optString(0, "")
+                            val detected = if (firstArr.length() > 1 && !firstArr.isNull(1)) firstArr.optString(1, "").trim() else ""
+                            if (translated.isNotEmpty()) return Pair(translated, detected)
+                        } else {
+                            val s = arr.optString(0, "")
+                            if (s.isNotEmpty()) return Pair(s, "")
+                        }
+                    }
+                }
+            }
+        } catch (_: Exception) {
+            // fallback to gtx below
+        }
+
+        // 2) Respaldo translate_a/single (gtx)
+        val body = FormBody.Builder()
+            .add("q", text)
+            .build()
+        val url = "https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=$encTarget&dt=t"
+        val req = Request.Builder()
+            .url(url)
+            .post(body)
+            .header("User-Agent", "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36")
+            .header("Accept", "application/json, text/plain, */*")
+            .build()
+        SonoraExtractor.downloader.client.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) {
+                throw IllegalStateException("Google Translate HTTP ${resp.code}")
+            }
+            val raw = resp.body?.string().orEmpty()
+            val arr = JSONArray(raw)
+            val segs = arr.optJSONArray(0) ?: throw IllegalStateException("Respuesta inesperada")
+            val sb = StringBuilder()
+            for (i in 0 until segs.length()) {
+                val seg = segs.optJSONArray(i) ?: continue
+                if (!seg.isNull(0)) sb.append(seg.optString(0, ""))
+            }
+            val detected = if (arr.length() > 2 && !arr.isNull(2)) arr.optString(2, "").trim() else ""
+            return Pair(sb.toString(), detected)
+        }
+    }
+
+    private fun myMemoryTranslateLine(text: String, target: String): String {
+        val q = java.net.URLEncoder.encode(text.take(450), "UTF-8")
+        val pair = java.net.URLEncoder.encode("autodetect|$target", "UTF-8")
+        val req = Request.Builder()
+            .url("https://api.mymemory.translated.net/get?q=$q&langpair=$pair")
+            .get()
+            .build()
+        SonoraExtractor.downloader.client.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) throw IllegalStateException("MyMemory HTTP ${resp.code}")
+            val obj = JSONObject(resp.body?.string().orEmpty())
+            val out = obj.optJSONObject("responseData")?.optString("translatedText", "").orEmpty().trim()
+            if (out.isEmpty() || out.uppercase().startsWith("MYMEMORY WARNING")) {
+                throw IllegalStateException("MyMemory sin traducción")
+            }
+            return out
+        }
+    }
+
+    private fun translateChunkAligned(
+        chunk: List<String>,
+        target: String,
+        detectedCounts: MutableMap<String, Int>,
+    ): Pair<List<String>, String> {
+        val joined = chunk.joinToString("\n")
+        return try {
+            val (translated, detected) = googleTranslateText(joined, target)
+            if (detected.isNotEmpty()) {
+                detectedCounts[detected] = (detectedCounts[detected] ?: 0) + chunk.size
+            }
+            val parts = translated.replace("\r\n", "\n").split("\n").map { it.trim() }
+            if (parts.size == chunk.size) {
+                Pair(parts, "google")
+            } else if (chunk.size == 1) {
+                Pair(listOf(parts.filter { it.isNotEmpty() }.joinToString(" ").trim()), "google")
+            } else {
+                val mid = chunk.size / 2
+                val (left, provL) = translateChunkAligned(chunk.subList(0, mid), target, detectedCounts)
+                val (right, provR) = translateChunkAligned(chunk.subList(mid, chunk.size), target, detectedCounts)
+                Pair(left + right, provL.ifEmpty { provR })
+            }
+        } catch (_: Exception) {
+            val fallback = chunk.map { myMemoryTranslateLine(it, target) }
+            Pair(fallback, "mymemory")
+        }
+    }
+
+    private fun handleTranslateLyrics(session: IHTTPSession): Response {
+        val files = HashMap<String, String>()
+        try {
+            session.parseBody(files)
+        } catch (_: Exception) {
+            return jsonError(Response.Status.BAD_REQUEST, "Solicitud de traducción no válida.")
+        }
+        val raw = files["postData"].orEmpty()
+        val payload = try {
+            JSONObject(raw)
+        } catch (_: Exception) {
+            return jsonError(Response.Status.BAD_REQUEST, "Formato de traducción no válido.")
+        }
+        val target = payload.optString("target", "es").trim()
+        if (target !in translateAllowedLangs) {
+            return jsonError(Response.Status.BAD_REQUEST, "Idioma de destino no soportado.")
+        }
+        val rawLines = payload.optJSONArray("lines")
+            ?: return jsonError(Response.Status.BAD_REQUEST, "No hay líneas de letra para traducir.")
+        val count = minOf(rawLines.length(), 400)
+        if (count == 0) {
+            return jsonError(Response.Status.BAD_REQUEST, "No hay líneas de letra para traducir.")
+        }
+        val lines = ArrayList<String>(count)
+        for (i in 0 until count) {
+            lines.add(rawLines.optString(i, "").replace('\r', ' ').replace('\n', ' ').trim().take(500))
+        }
+        val workIndices = lines.indices.filter { lines[it].isNotEmpty() && translatableLineRegex.containsMatchIn(lines[it]) }
+        val translations = MutableList(lines.size) { "" }
+        if (workIndices.isEmpty()) {
+            return jsonOk(
+                JSONObject().apply {
+                    put("ok", true)
+                    put("target", target)
+                    put("detectedLang", "")
+                    put("sameLanguage", false)
+                    put("provider", "none")
+                    put("translations", JSONArray(translations))
+                }
+            )
+        }
+
+        val chunks = ArrayList<List<Int>>()
+        var current = ArrayList<Int>()
+        var currentLen = 0
+        for (idx in workIndices) {
+            val len = lines[idx].length + 1
+            if (current.isNotEmpty() && (currentLen + len > 1100 || current.size >= 28)) {
+                chunks.add(current)
+                current = ArrayList()
+                currentLen = 0
+            }
+            current.add(idx)
+            currentLen += len
+        }
+        if (current.isNotEmpty()) chunks.add(current)
+
+        val detectedCounts = HashMap<String, Int>()
+        var provider = "google"
+        try {
+            for (chunkIndices in chunks) {
+                val chunkTexts = chunkIndices.map { lines[it] }
+                val (chunkOut, prov) = translateChunkAligned(chunkTexts, target, detectedCounts)
+                provider = prov
+                for (i in chunkIndices.indices) {
+                    translations[chunkIndices[i]] = chunkOut.getOrElse(i) { "" }
+                }
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Lyrics translation failed", e)
+            return jsonError(
+                Response.Status.INTERNAL_ERROR,
+                "No se pudo traducir la letra en este momento. Comprueba tu conexión a internet.",
+            )
+        }
+
+        val detectedLang = detectedCounts.maxByOrNull { it.value }?.key.orEmpty()
+        val sameLanguage = detectedLang.isNotEmpty() && langBase(detectedLang) == langBase(target)
+        return jsonOk(
+            JSONObject().apply {
+                put("ok", true)
+                put("target", target)
+                put("detectedLang", detectedLang)
+                put("sameLanguage", sameLanguage)
+                put("provider", provider)
+                put("translations", JSONArray(translations))
+            }
+        )
     }
 
     private fun handleTransferRelayUpload(session: IHTTPSession, rawTopic: String): Response {

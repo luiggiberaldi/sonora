@@ -47,6 +47,7 @@ import {
   tuneQueue,
 } from "./audio.js";
 import {
+  LYRICS_TRANSLATION_LANGUAGES,
   apiErrorMessage,
   checkBackend,
   createBackupShare,
@@ -54,6 +55,7 @@ import {
   fetchLyrics,
   getBackendBase,
   parseBackupImportInput,
+  translateLyrics,
 } from "./api.js";
 import {
   normalizeP2PBackupCode,
@@ -413,6 +415,31 @@ function bindDialogs() {
     if (target.closest("[data-lyrics-retry]")) {
       loadLyrics(currentTrack(), { force: true });
       return;
+    }
+
+    if (target.closest("#npLyricsTranslateBtn")) {
+      haptic("tick");
+      toggleLyricsTranslation();
+      return;
+    }
+
+    if (target.closest("#npLyricsLangTrigger")) {
+      haptic("tick");
+      toggleLyricsLangMenu();
+      return;
+    }
+
+    const lyricsLangOpt = target.closest("[data-lyrics-lang]");
+    if (lyricsLangOpt) {
+      haptic("tick");
+      const code = lyricsLangOpt.dataset.lyricsLang;
+      closeLyricsLangMenu();
+      if (code) selectLyricsTranslateLang(code);
+      return;
+    }
+
+    if (dom.npLyricsLangMenu && !dom.npLyricsLangMenu.hidden && !target.closest("#npLyricsLangDropdown")) {
+      closeLyricsLangMenu();
     }
 
     if (target.closest("#eqResetBtn")) {
@@ -1097,7 +1124,9 @@ function setNowPlayingTab(tab) {
   if (dom.npLyricsBadge) {
     dom.npLyricsBadge.hidden = isUpNext || !lyricsState.data?.syncedLines?.length;
   }
+  if (isUpNext) closeLyricsLangMenu();
   syncLyricsOffsetUI();
+  syncLyricsTranslateUI();
   syncLyricsKeepScreenOn();
   if (!isUpNext) {
     loadLyrics(currentTrack());
@@ -2823,10 +2852,267 @@ async function handleResetTaste() {
 /* ------------------------------------ Letras ----------------------------------- */
 
 const lyricsCache = new Map();
+const lyricsTranslateCache = new Map();
 let lyricsAbort = null;
+let lyricsTranslateAbort = null;
 let lyricsState = { uid: null, loading: false, error: null, data: null, activeIndex: -1 };
 
 const LYRICS_OFFSETS_KEY = "sonora:v1:lyrics-offsets";
+const LYRICS_TRANSLATE_LANG_KEY = "sonora:v1:lyrics-translate-lang";
+
+function readLyricsTranslateLang() {
+  try {
+    const saved = localStorage.getItem(LYRICS_TRANSLATE_LANG_KEY);
+    if (saved && LYRICS_TRANSLATION_LANGUAGES.some((l) => l.code === saved)) {
+      return saved;
+    }
+  } catch {
+    /* noop */
+  }
+  return "es";
+}
+
+function saveLyricsTranslateLang(code) {
+  try {
+    localStorage.setItem(LYRICS_TRANSLATE_LANG_KEY, code);
+  } catch {
+    /* noop */
+  }
+}
+
+function lyricsLangInfo(code) {
+  return LYRICS_TRANSLATION_LANGUAGES.find((l) => l.code === code) || LYRICS_TRANSLATION_LANGUAGES[0];
+}
+
+let lyricsTranslateState = {
+  uid: null,
+  active: false,
+  loading: false,
+  lang: readLyricsTranslateLang(),
+  translations: null,
+  detectedLang: "",
+  sameLanguage: false,
+  fromCache: false,
+};
+
+function hasTranslatableLyrics(data) {
+  if (!data || data.instrumental) return false;
+  return Boolean(data.syncedLines?.length || (data.plain && data.plain.trim()));
+}
+
+function extractLyricsSourceLines(data) {
+  if (!data || data.instrumental) return [];
+  if (data.syncedLines?.length) {
+    return data.syncedLines.map((line) => String(line.text || ""));
+  }
+  if (data.plain) {
+    return String(data.plain).replace(/\r\n/g, "\n").split("\n");
+  }
+  return [];
+}
+
+function renderLyricsLangMenu() {
+  const menu = dom.npLyricsLangMenu;
+  if (!menu) return;
+  const current = lyricsTranslateState.lang;
+  menu.innerHTML = LYRICS_TRANSLATION_LANGUAGES.map(
+    (lang) =>
+      `<button class="sonora-dropdown-option${lang.code === current ? " is-selected" : ""}" type="button" role="option" aria-selected="${lang.code === current}" data-lyrics-lang="${lang.code}">
+        <span>${escapeHtml(lang.label)}</span>
+        <span class="lyrics-lang-short">${escapeHtml(lang.short)}</span>
+      </button>`
+  ).join("");
+}
+
+function closeLyricsLangMenu() {
+  if (dom.npLyricsLangMenu) dom.npLyricsLangMenu.hidden = true;
+  if (dom.npLyricsLangTrigger) dom.npLyricsLangTrigger.setAttribute("aria-expanded", "false");
+}
+
+function toggleLyricsLangMenu() {
+  const menu = dom.npLyricsLangMenu;
+  const trigger = dom.npLyricsLangTrigger;
+  if (!menu || !trigger) return;
+  const willOpen = menu.hidden;
+  if (willOpen) renderLyricsLangMenu();
+  menu.hidden = !willOpen;
+  trigger.setAttribute("aria-expanded", String(willOpen));
+}
+
+function syncLyricsTranslateUI() {
+  const canTranslate =
+    activeNpTab === "lyrics" &&
+    !lyricsState.loading &&
+    !lyricsState.error &&
+    hasTranslatableLyrics(lyricsState.data);
+  if (dom.npLyricsTranslateWrap) dom.npLyricsTranslateWrap.hidden = !canTranslate;
+  if (!canTranslate) {
+    closeLyricsLangMenu();
+    return;
+  }
+
+  const lang = lyricsLangInfo(lyricsTranslateState.lang);
+  if (dom.npLyricsLangLabel) dom.npLyricsLangLabel.textContent = lang.label;
+
+  const btn = dom.npLyricsTranslateBtn;
+  const textEl = dom.npLyricsTranslateText;
+  if (btn) {
+    const isActive = Boolean(lyricsTranslateState.active && lyricsTranslateState.translations?.length);
+    btn.classList.toggle("is-active", isActive);
+    btn.setAttribute("aria-pressed", String(isActive));
+    btn.disabled = lyricsTranslateState.loading;
+    const iconSlot = btn.querySelector("[data-icon='translate'], .lyrics-translate-icon");
+    if (lyricsTranslateState.loading) {
+      if (iconSlot) iconSlot.innerHTML = `<span class="spinner" aria-hidden="true"></span>`;
+      if (textEl) textEl.textContent = "Traduciendo…";
+    } else {
+      if (iconSlot) iconSlot.innerHTML = icon("translate");
+      if (textEl) textEl.textContent = isActive ? "Bilingüe" : "Traducir";
+    }
+  }
+
+  if (dom.npLyricsTranslateNote) {
+    const isActive = Boolean(lyricsTranslateState.active && lyricsTranslateState.translations?.length);
+    if (isActive) {
+      dom.npLyricsTranslateNote.textContent = lyricsTranslateState.fromCache
+        ? `Guardada · ${lang.short}`
+        : `Traducida · ${lang.short}`;
+      dom.npLyricsTranslateNote.hidden = false;
+    } else {
+      dom.npLyricsTranslateNote.hidden = true;
+    }
+  }
+}
+
+async function requestLyricsTranslation(targetLang) {
+  const data = lyricsState.data;
+  const uid = lyricsState.uid;
+  if (!uid || !hasTranslatableLyrics(data)) return;
+
+  const lines = extractLyricsSourceLines(data);
+  if (!lines.length) return;
+
+  const lang = lyricsLangInfo(targetLang || lyricsTranslateState.lang).code;
+  lyricsTranslateAbort?.abort();
+  lyricsTranslateAbort = null;
+
+  const memKey = `${uid}::${lang}`;
+  const memHit = lyricsTranslateCache.get(memKey);
+  if (memHit && Array.isArray(memHit.translations) && memHit.translations.length === lines.length) {
+    if (memHit.sameLanguage) {
+      lyricsTranslateState = {
+        ...lyricsTranslateState,
+        uid,
+        lang,
+        active: false,
+        loading: false,
+        translations: null,
+        sameLanguage: true,
+      };
+      syncLyricsTranslateUI();
+      toast(`Esta letra ya está en ${lyricsLangInfo(lang).label}. Elige otro idioma si quieres traducirla.`, "info", 2800);
+      return;
+    }
+    lyricsTranslateState = {
+      uid,
+      active: true,
+      loading: false,
+      lang,
+      translations: memHit.translations,
+      detectedLang: memHit.detectedLang || "",
+      sameLanguage: false,
+      fromCache: Boolean(memHit.fromCache),
+    };
+    renderLyrics({ preserveScroll: true });
+    updateLyricsActive(state.player.currentTime || 0);
+    return;
+  }
+
+  const controller = new AbortController();
+  lyricsTranslateAbort = controller;
+  lyricsTranslateState = {
+    ...lyricsTranslateState,
+    uid,
+    lang,
+    loading: true,
+  };
+  syncLyricsTranslateUI();
+
+  try {
+    const track = currentTrack()?.uid === uid ? currentTrack() : { uid };
+    const res = await translateLyrics(track, lines, lang, { signal: controller.signal });
+    if (controller.signal.aborted || lyricsState.uid !== uid) return;
+
+    lyricsTranslateCache.set(memKey, res);
+    if (res.sameLanguage) {
+      lyricsTranslateState = {
+        uid,
+        active: false,
+        loading: false,
+        lang,
+        translations: null,
+        detectedLang: res.detectedLang || "",
+        sameLanguage: true,
+        fromCache: Boolean(res.fromCache),
+      };
+      renderLyrics({ preserveScroll: true });
+      toast(`Esta letra ya está en ${lyricsLangInfo(lang).label}. Elige otro idioma si quieres traducirla.`, "info", 2800);
+      return;
+    }
+
+    lyricsTranslateState = {
+      uid,
+      active: true,
+      loading: false,
+      lang,
+      translations: res.translations,
+      detectedLang: res.detectedLang || "",
+      sameLanguage: false,
+      fromCache: Boolean(res.fromCache),
+    };
+    renderLyrics({ preserveScroll: true });
+    updateLyricsActive(state.player.currentTime || 0);
+  } catch (err) {
+    if (err?.name === "AbortError" || controller.signal.aborted) return;
+    lyricsTranslateState = {
+      ...lyricsTranslateState,
+      loading: false,
+      active: false,
+    };
+    syncLyricsTranslateUI();
+    toast("No se pudo traducir la letra. Revisa tu conexión a internet.", "error", 2800);
+  } finally {
+    if (lyricsTranslateAbort === controller) lyricsTranslateAbort = null;
+  }
+}
+
+function toggleLyricsTranslation() {
+  if (lyricsTranslateState.loading) return;
+  if (lyricsTranslateState.active) {
+    lyricsTranslateState = {
+      ...lyricsTranslateState,
+      active: false,
+    };
+    renderLyrics({ preserveScroll: true });
+    updateLyricsActive(state.player.currentTime || 0);
+    return;
+  }
+  requestLyricsTranslation(lyricsTranslateState.lang);
+}
+
+function selectLyricsTranslateLang(code) {
+  const valid = lyricsLangInfo(code).code;
+  saveLyricsTranslateLang(valid);
+  lyricsTranslateState = {
+    ...lyricsTranslateState,
+    lang: valid,
+  };
+  renderLyricsLangMenu();
+  syncLyricsTranslateUI();
+  if (hasTranslatableLyrics(lyricsState.data)) {
+    requestLyricsTranslation(valid);
+  }
+}
 
 function readLyricsOffsets() {
   try {
@@ -2875,11 +3161,13 @@ function syncLyricsOffsetUI() {
 function lyricsBadge(show) {
   if (dom.npLyricsBadge) dom.npLyricsBadge.hidden = !show || activeNpTab !== "lyrics";
   syncLyricsOffsetUI();
+  syncLyricsTranslateUI();
 }
 
-function renderLyrics() {
+function renderLyrics({ preserveScroll = false } = {}) {
   const container = dom.npLyrics;
   if (!container) return;
+  const prevScroll = preserveScroll ? container.scrollTop : 0;
   const state_ = lyricsState;
   lyricsBadge(false);
 
@@ -2921,21 +3209,47 @@ function renderLyrics() {
     return;
   }
 
+  const hasTranslation =
+    lyricsTranslateState.active &&
+    lyricsTranslateState.uid === state_.uid &&
+    Array.isArray(lyricsTranslateState.translations);
+  const trLines = hasTranslation ? lyricsTranslateState.translations : null;
+
   if (data.syncedLines?.length) {
     lyricsBadge(true);
     container.innerHTML = `<div class="lyrics-synced" role="list">${data.syncedLines
-      .map(
-        (line, index) =>
-          `<button class="lyric-line" type="button" role="listitem" data-lyric-line="${index}" data-lyric-time="${line.time.toFixed(2)}">${escapeHtml(line.text)}</button>`
-      )
+      .map((line, index) => {
+        const orig = String(line.text || "");
+        const tr = trLines && index < trLines.length ? String(trLines[index] || "").trim() : "";
+        const showTr = tr && tr.toLowerCase() !== orig.trim().toLowerCase();
+        const inner = showTr
+          ? `<span class="lyric-orig">${escapeHtml(orig)}</span><span class="lyric-tr">${escapeHtml(tr)}</span>`
+          : `<span class="lyric-orig">${escapeHtml(orig)}</span>`;
+        return `<button class="lyric-line" type="button" role="listitem" data-lyric-line="${index}" data-lyric-time="${line.time.toFixed(2)}">${inner}</button>`;
+      })
       .join("")}</div>`;
-    container.scrollTop = 0;
+    container.scrollTop = preserveScroll ? prevScroll : 0;
     return;
   }
 
   if (data.plain) {
-    container.innerHTML = `<div class="lyrics-plain">${escapeHtml(data.plain)}</div>`;
-    container.scrollTop = 0;
+    if (trLines) {
+      const origLines = String(data.plain).replace(/\r\n/g, "\n").split("\n");
+      container.innerHTML = `<div class="lyrics-plain lyrics-plain--bilingual">${origLines
+        .map((orig, index) => {
+          const cleanOrig = orig.trim();
+          if (!cleanOrig) return `<div class="lyric-plain-gap" aria-hidden="true"></div>`;
+          const tr = index < trLines.length ? String(trLines[index] || "").trim() : "";
+          const showTr = tr && tr.toLowerCase() !== cleanOrig.toLowerCase();
+          return `<div class="lyric-plain-row"><span class="lyric-plain-orig">${escapeHtml(cleanOrig)}</span>${
+            showTr ? `<span class="lyric-plain-tr">${escapeHtml(tr)}</span>` : ""
+          }</div>`;
+        })
+        .join("")}</div>`;
+    } else {
+      container.innerHTML = `<div class="lyrics-plain">${escapeHtml(data.plain)}</div>`;
+    }
+    container.scrollTop = preserveScroll ? prevScroll : 0;
     return;
   }
 
@@ -2952,11 +3266,34 @@ async function loadLyrics(track, { force = false } = {}) {
   lyricsAbort = null;
 
   if (!track?.uid) {
+    lyricsTranslateAbort?.abort();
+    lyricsTranslateAbort = null;
+    lyricsTranslateState = {
+      ...lyricsTranslateState,
+      uid: null,
+      active: false,
+      loading: false,
+      translations: null,
+      sameLanguage: false,
+    };
     lyricsState = { uid: null, loading: false, error: null, data: null, activeIndex: -1 };
     renderLyrics();
     return;
   }
   const uid = track.uid;
+
+  if (lyricsTranslateState.uid !== uid) {
+    lyricsTranslateAbort?.abort();
+    lyricsTranslateAbort = null;
+    lyricsTranslateState = {
+      ...lyricsTranslateState,
+      uid,
+      active: false,
+      loading: false,
+      translations: null,
+      sameLanguage: false,
+    };
+  }
 
   if (!force && lyricsCache.has(uid)) {
     lyricsState = { uid, loading: false, error: null, data: lyricsCache.get(uid), activeIndex: -1 };
@@ -3103,6 +3440,14 @@ export function initOverlays() {
     npLyricsBadge: el("npLyricsBadge"),
     npLyricsSyncCtrl: el("npLyricsSyncCtrl"),
     npLyricsOffsetVal: el("npLyricsOffsetVal"),
+    npLyricsTranslateWrap: el("npLyricsTranslateWrap"),
+    npLyricsTranslateBtn: el("npLyricsTranslateBtn"),
+    npLyricsTranslateText: el("npLyricsTranslateText"),
+    npLyricsLangDropdown: el("npLyricsLangDropdown"),
+    npLyricsLangTrigger: el("npLyricsLangTrigger"),
+    npLyricsLangLabel: el("npLyricsLangLabel"),
+    npLyricsLangMenu: el("npLyricsLangMenu"),
+    npLyricsTranslateNote: el("npLyricsTranslateNote"),
     settingsDialog: el("settingsDialog"),
     settingBackendForm: el("backendForm"),
     settingBackendUrl: el("settingBackendUrl"),

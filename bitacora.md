@@ -860,3 +860,23 @@
 - Versión `1.1.11` alineada en `package.json`, `js/config.js`, `server/app.py`, `android/app/build.gradle.kts` (`versionCode = 10111`), `instalador-windows.iss` y `sw.js` (`sonora-v1.1.11-r1`).
 **Casos y errores:** mejora directa de resiliencia de reproducción en PC.
 **Verificación:** `py_compile`, `node --check`, `npm test` (`24/24` core + `6/6` Video/Android en verde) y `npm run docs:check` (0 errores). Publicado tag `v1.1.11`.
+
+## 2027-01-01 — Traducción bilingüe de letras en 1 toque (Web, PC y Android)
+
+**Contexto:** el dueño pidió poder traducir las letras de cualquier canción a otros idiomas de forma fácil y precisa, viendo la letra original arriba y la traducción más suave debajo, gratis sin configurar cuentas ni claves, con botón directo en Letras y menú redondeado de idiomas.
+**Cambios:**
+- Backend PC y Android (`server/app.py` y `android/app/src/main/java/app/sonora/android/LocalSonoraServer.kt`): agregado endpoint `POST /api/translate-lyrics` que traduce por bloques de estrofas para conservar el contexto natural, garantiza alineación 1:1 con los tiempos de cada línea (subdivisión automática si alguna línea se parte/une), detecta si la canción ya está en el idioma elegido y usa respaldo en cascada (Google Translate `dict-chrome-ex` → `gtx` → MyMemory).
+- Interfaz y caché offline (`index.html`, `css/player.css`, `js/icons.js`, `js/api.js`, `js/overlays.js`, sincronizados en `android/app/src/main/assets/www/`): barra compacta en la pestaña **Letra** con botón **Traducir / Bilingüe** en 1 toque, menú desplegable redondeado con 10 idiomas (Español, Inglés, Portugués, Francés, Italiano, Alemán, Japonés, Coreano, Chino y Ruso) que recuerda tu idioma favorito (`sonora:v1:lyrics-translate-lang`), vista bilingüe sincronizada y de texto plano, y caché local persistente (`sonora-lyrics-translations-v1`, 45 días) para reabrir traducciones sin internet.
+- Documentación: actualizada [docs/ESTADO-ACTUAL.md](docs/ESTADO-ACTUAL.md).
+**Casos y errores:** ninguno nuevo.
+**Verificación:** compilación Python (`py_compile`), validación de sintaxis JS (`node --check`), prueba real en vivo de traducción multipaso (`LEN_MATCH: True`, proveedor `google`, idioma detectado `en`), `node scripts/test-core.mjs` (24/24 en verde) y `npm run docs:check`. Compilación de APK Android y ejecutable `.exe` no verificadas en esta sesión.
+
+## 2027-01-01 — Corrección del bucle de actualización y publicación `v1.1.13`
+
+**Contexto:** el diálogo «Actualizar Sonora» volvía a aparecer en bucle al cerrarlo con `✕`, al actualizar o al recargar (porque el release `v1.1.12` en GitHub conservaba `1.1.11` internamente y cerrar con `✕` no silenciaba la versión).
+**Cambios:**
+- `js/updater.js` (y copia Android): cerrar el diálogo con `✕`, `Escape`, clic fuera o iniciar la actualización ahora silencia correctamente esa versión (`KEY_DISMISSED`), se evita reabrirlo varias veces en la misma sesión y se sincroniza `currentVersion` con la versión real reportada por `/api/updater/status` en `server/app.py`.
+- `sw.js`: actualizada versión de caché a `sonora-v1.1.13-r1` para refrescar el shell sin restos viejos.
+- Versión alineada a `1.1.13` con `python tools/bump_version.py 1.1.13` en `package.json`, `js/config.js`, `android/app/src/main/assets/www/js/config.js`, `server/app.py`, `android/app/build.gradle.kts` e `instalador-windows.iss`, y sincronizados todos los activos web de Android.
+**Casos y errores:** ninguno nuevo.
+**Verificación:** `python tools/bump_version.py --check`, `node --check js/updater.js`, `python -m py_compile server/app.py`, `node scripts/test-core.mjs` y `npm run docs:check`.

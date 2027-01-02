@@ -1307,6 +1307,22 @@
 
           <div class="np-tab-panel" id="npLyricsPanel" role="tabpanel" aria-labelledby="npTabLyrics" hidden>
             <h3 class="sr-only" id="npLyricsTitle">Letra</h3>
+            <div class="lyrics-translate-bar" id="npLyricsTranslateWrap" hidden>
+              <div class="lyrics-translate-ctrl">
+                <button class="lyrics-translate-btn" id="npLyricsTranslateBtn" type="button" aria-pressed="false" title="Traducir letra">
+                  <span data-icon="translate"></span>
+                  <span id="npLyricsTranslateText">Traducir</span>
+                </button>
+                <div class="sonora-dropdown lyrics-lang-dropdown" id="npLyricsLangDropdown">
+                  <button class="lyrics-lang-trigger" id="npLyricsLangTrigger" type="button" aria-haspopup="listbox" aria-expanded="false" title="Cambiar idioma de traducción">
+                    <span id="npLyricsLangLabel">Español</span>
+                    <span class="sonora-dropdown-chevron" data-icon="chevronDown"></span>
+                  </button>
+                  <div class="sonora-dropdown-menu lyrics-lang-menu" id="npLyricsLangMenu" role="listbox" aria-label="Idioma de traducción" hidden></div>
+                </div>
+              </div>
+              <span class="lyrics-translate-note" id="npLyricsTranslateNote" hidden></span>
+            </div>
             <div class="np-lyrics" id="npLyrics" tabindex="0"></div>
           </div>
         </section>

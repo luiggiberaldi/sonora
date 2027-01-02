@@ -1301,6 +1301,211 @@ export async function fetchLyrics(track, { signal, bypassCache = false } = {}) {
   return null;
 }
 
+/* -------------------------- Traducción de letras ---------------------------- */
+
+export const LYRICS_TRANSLATION_CACHE_NAME = "sonora-lyrics-translations-v1";
+const LYRICS_TRANSLATION_TTL_MS = 45 * 24 * 60 * 60 * 1000;
+
+export const LYRICS_TRANSLATION_LANGUAGES = [
+  { code: "es", label: "Español", short: "ES" },
+  { code: "en", label: "Inglés", short: "EN" },
+  { code: "pt", label: "Portugués", short: "PT" },
+  { code: "fr", label: "Francés", short: "FR" },
+  { code: "it", label: "Italiano", short: "IT" },
+  { code: "de", label: "Alemán", short: "DE" },
+  { code: "ja", label: "Japonés", short: "JA" },
+  { code: "ko", label: "Coreano", short: "KO" },
+  { code: "zh-CN", label: "Chino", short: "ZH" },
+  { code: "ru", label: "Ruso", short: "RU" },
+];
+
+function lyricsTranslationHash(lines) {
+  let hash = 2166136261;
+  const joined = lines.join("\n");
+  for (let i = 0; i < joined.length; i += 1) {
+    hash ^= joined.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  return (hash >>> 0).toString(16);
+}
+
+function lyricsTranslationCacheUrl(track, targetLang, lines) {
+  const idPart = encodeURIComponent(track?.uid || track?.id || "track");
+  const langPart = encodeURIComponent(targetLang || "es");
+  const sig = lyricsTranslationHash(lines);
+  return `https://sonora.local/__lyrics_tr__/${idPart}/${langPart}/${sig}`;
+}
+
+async function getCachedLyricsTranslation(track, targetLang, lines) {
+  if (!("caches" in window)) return null;
+  try {
+    const cache = await caches.open(LYRICS_TRANSLATION_CACHE_NAME);
+    const res = await cache.match(lyricsTranslationCacheUrl(track, targetLang, lines));
+    if (!res) return null;
+    const saved = await res.json().catch(() => null);
+    if (!saved || !Array.isArray(saved.translations) || saved.translations.length !== lines.length) {
+      return null;
+    }
+    if (saved.savedAt && Date.now() - saved.savedAt > LYRICS_TRANSLATION_TTL_MS) {
+      return null;
+    }
+    return saved;
+  } catch {
+    return null;
+  }
+}
+
+async function saveCachedLyricsTranslation(track, targetLang, lines, result) {
+  if (!("caches" in window) || !result?.translations?.length) return;
+  try {
+    const cache = await caches.open(LYRICS_TRANSLATION_CACHE_NAME);
+    const payload = {
+      target: targetLang,
+      detectedLang: result.detectedLang || "",
+      sameLanguage: Boolean(result.sameLanguage),
+      provider: result.provider || "google",
+      translations: result.translations,
+      savedAt: Date.now(),
+    };
+    const res = new Response(JSON.stringify(payload), {
+      headers: { "Content-Type": "application/json; charset=utf-8" },
+    });
+    await cache.put(lyricsTranslationCacheUrl(track, targetLang, lines), res);
+  } catch {
+    /* noop */
+  }
+}
+
+async function translateLyricsDirectBrowser(lines, targetLang, signal) {
+  const translatableRe = /[\p{L}\p{N}]/u;
+  const workIndices = [];
+  for (let i = 0; i < lines.length; i += 1) {
+    const t = String(lines[i] || "").trim();
+    if (t && translatableRe.test(t)) workIndices.push(i);
+  }
+  const translations = Array(lines.length).fill("");
+  if (!workIndices.length) {
+    return { target: targetLang, detectedLang: "", sameLanguage: false, provider: "none", translations };
+  }
+
+  const chunks = [];
+  let cur = [];
+  let curLen = 0;
+  for (const idx of workIndices) {
+    const len = lines[idx].length + 1;
+    if (cur.length && (curLen + len > 900 || cur.length >= 24)) {
+      chunks.push(cur);
+      cur = [];
+      curLen = 0;
+    }
+    cur.push(idx);
+    curLen += len;
+  }
+  if (cur.length) chunks.push(cur);
+
+  const detectedCounts = {};
+  const translateChunk = async (chunkTexts) => {
+    const q = encodeURIComponent(chunkTexts.join("\n"));
+    const tl = encodeURIComponent(targetLang);
+    let joined = "";
+    let detected = "";
+    try {
+      const fastRes = await fetch(`https://clients5.google.com/translate_a/t?client=dict-chrome-ex&sl=auto&tl=${tl}&q=${q}`, { signal });
+      if (fastRes.ok) {
+        const fastData = await fastRes.json();
+        if (Array.isArray(fastData) && fastData.length) {
+          if (Array.isArray(fastData[0])) {
+            joined = String(fastData[0][0] || "");
+            detected = typeof fastData[0][1] === "string" ? fastData[0][1].trim() : "";
+          } else if (typeof fastData[0] === "string") {
+            joined = fastData[0];
+          }
+        }
+      }
+    } catch (err) {
+      if (err?.name === "AbortError" || signal?.aborted) throw err;
+    }
+    if (!joined) {
+      const url = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=${tl}&dt=t&q=${q}`;
+      const res = await fetch(url, { signal });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = await res.json();
+      joined = Array.isArray(data?.[0])
+        ? data[0].map((seg) => (Array.isArray(seg) && seg[0] ? String(seg[0]) : "")).join("")
+        : "";
+      detected = typeof data?.[2] === "string" ? data[2].trim() : "";
+    }
+    if (detected) detectedCounts[detected] = (detectedCounts[detected] || 0) + chunkTexts.length;
+    const parts = joined.replace(/\r\n/g, "\n").split("\n").map((s) => s.trim());
+    if (parts.length === chunkTexts.length) return parts;
+    if (chunkTexts.length === 1) return [parts.filter(Boolean).join(" ").trim()];
+    const mid = Math.floor(chunkTexts.length / 2);
+    const left = await translateChunk(chunkTexts.slice(0, mid));
+    const right = await translateChunk(chunkTexts.slice(mid));
+    return [...left, ...right];
+  };
+
+  for (const chunkIndices of chunks) {
+    const chunkOut = await translateChunk(chunkIndices.map((i) => lines[i]));
+    chunkIndices.forEach((idx, pos) => {
+      translations[idx] = chunkOut[pos] || "";
+    });
+  }
+
+  let detectedLang = "";
+  let bestCount = 0;
+  for (const [lang, count] of Object.entries(detectedCounts)) {
+    if (count > bestCount) {
+      bestCount = count;
+      detectedLang = lang;
+    }
+  }
+  const base = (c) => String(c || "").trim().toLowerCase().split("-")[0];
+  return {
+    target: targetLang,
+    detectedLang,
+    sameLanguage: Boolean(detectedLang && base(detectedLang) === base(targetLang)),
+    provider: "google-direct",
+    translations,
+  };
+}
+
+export async function translateLyrics(track, lines, targetLang = "es", { signal } = {}) {
+  const cleanLines = (Array.isArray(lines) ? lines : []).map((l) =>
+    String(l || "").replace(/\r?\n/g, " ").trim().slice(0, 500)
+  );
+  if (!cleanLines.length) {
+    return { target: targetLang, detectedLang: "", sameLanguage: false, provider: "none", translations: [] };
+  }
+
+  const cached = await getCachedLyricsTranslation(track, targetLang, cleanLines);
+  if (cached) return { ...cached, fromCache: true };
+
+  // 1) Backend local (PC/Web o Android): sin CORS, con respaldo automático MyMemory
+  try {
+    const res = await fetch(`${getBackendBase()}/api/translate-lyrics`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Accept: "application/json" },
+      body: JSON.stringify({ lines: cleanLines, target: targetLang }),
+      signal,
+    });
+    if (res.ok) {
+      const data = await res.json();
+      if (data && Array.isArray(data.translations) && data.translations.length === cleanLines.length) {
+        await saveCachedLyricsTranslation(track, targetLang, cleanLines, data);
+        return data;
+      }
+    }
+  } catch (err) {
+    if (err?.name === "AbortError" || signal?.aborted) throw err;
+  }
+
+  // 2) Respaldo directo en navegador si el backend no tiene el endpoint aún
+  const direct = await translateLyricsDirectBrowser(cleanLines, targetLang, signal);
+  await saveCachedLyricsTranslation(track, targetLang, cleanLines, direct);
+  return direct;
+}
+
 /* ----------------------------- Respaldo y QR -------------------------------- */
 
 export async function createBackupShare(payload) {

@@ -36,6 +36,28 @@ const updaterState = {
 };
 
 let winPollTimer = null;
+let autoShownVersion = "";
+
+function dismissLatestUpdate() {
+  if (updaterState.latestVersion) {
+    try {
+      localStorage.setItem(KEY_DISMISSED, updaterState.latestVersion);
+    } catch {
+      /* noop */
+    }
+  }
+}
+
+function shouldAutoOpenDialog(version) {
+  if (!version) return false;
+  if (autoShownVersion === version) return false;
+  try {
+    if ((localStorage.getItem(KEY_DISMISSED) || "") === version) return false;
+  } catch {
+    /* noop */
+  }
+  return true;
+}
 
 function detectPlatform() {
   if (typeof window !== "undefined") {
@@ -470,8 +492,8 @@ export async function checkForUpdates({ manual = false, onStartup = false } = {}
       updaterState.status = "available";
       renderUpdaterUI();
 
-      const dismissed = localStorage.getItem(KEY_DISMISSED) || "";
-      if (manual || dismissed !== latest) {
+      if (manual || shouldAutoOpenDialog(latest)) {
+        autoShownVersion = latest;
         openUpdateDialog();
       }
     } else {
@@ -532,12 +554,14 @@ export function triggerUpdateAction() {
 
   // Windows nativo (.exe o backend local en Windows): descarga con progreso y abre el instalador directo
   if (updaterState.canWinSelfUpdate && updaterState.downloadUrl && /\.exe$/i.test(updaterState.downloadUrl)) {
+    dismissLatestUpdate();
     startWindowsSelfUpdate(updaterState.downloadUrl, updaterState.latestVersion || "");
     return;
   }
 
   // Descarga directa del instalador (Windows .exe / Android .apk) sin exponer la página del repositorio
   if (updaterState.downloadUrl) {
+    dismissLatestUpdate();
     const link = document.createElement("a");
     link.href = updaterState.downloadUrl;
     link.rel = "noopener noreferrer";
@@ -546,6 +570,7 @@ export function triggerUpdateAction() {
     document.body.appendChild(link);
     link.click();
     link.remove();
+    closeUpdateDialog();
     toast("Descargando el instalador de Sonora…", "success", 3200);
     return;
   }
@@ -563,6 +588,9 @@ async function detectWindowsUpdaterCapability() {
       updaterState.canWinSelfUpdate = Boolean(data.canSelfUpdate);
       if (data.desktop || data.canSelfUpdate) {
         updaterState.platform = "windows";
+      }
+      if (data.version && compareVersions(data.version, updaterState.currentVersion) > 0) {
+        updaterState.currentVersion = cleanVersion(data.version);
       }
       renderUpdaterUI();
     }
@@ -642,8 +670,8 @@ function bindElectronBridge() {
     renderUpdaterUI();
 
     if (status === "available") {
-      const dismissed = localStorage.getItem(KEY_DISMISSED) || "";
-      if (dismissed !== updaterState.latestVersion) {
+      if (shouldAutoOpenDialog(updaterState.latestVersion)) {
+        autoShownVersion = updaterState.latestVersion;
         openUpdateDialog();
       }
     } else if (status === "downloaded") {
@@ -692,10 +720,15 @@ export function initUpdater() {
   });
 
   el("updateDialogLater")?.addEventListener("click", () => {
-    if (updaterState.latestVersion) {
-      localStorage.setItem(KEY_DISMISSED, updaterState.latestVersion);
-    }
+    dismissLatestUpdate();
     closeUpdateDialog();
+  });
+
+  // Cerrar con la X, Escape o clic fuera también silencia esa versión para evitar bucles infinitos.
+  el("updateDialog")?.addEventListener("close", () => {
+    if (updaterState.status === "available" || updaterState.status === "installing" || updaterState.status === "downloading") {
+      dismissLatestUpdate();
+    }
   });
 
   renderUpdaterUI();

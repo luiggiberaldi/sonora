@@ -81,7 +81,7 @@ def _resolve_downloads_dir() -> Path:
 
 DOWNLOADS_DIR = _resolve_downloads_dir()
 
-APP_VERSION = "1.1.11"
+APP_VERSION = "1.1.13"
 SOURCES = ("youtube",)
 YT_ID_RE = re.compile(r"^[A-Za-z0-9_-]{6,20}$")
 ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
@@ -3002,6 +3002,213 @@ async def api_backup_get(token: str) -> dict[str, Any]:
     return {"ok": True, "backup": entry[1]}
 
 
+TRANSLATE_ALLOWED_LANGS = {"es", "en", "pt", "fr", "it", "de", "ja", "ko", "zh-CN", "ru"}
+TRANSLATE_CACHE_TTL = 24 * 3600.0
+TRANSLATE_CACHE_MAX = 200
+_translate_cache: dict[str, tuple[float, dict[str, Any]]] = {}
+_TRANSLATABLE_LINE_RE = re.compile(r"[\w\u00C0-\u024F\u0400-\u04FF\u3040-\u30FF\u3400-\u9FFF\uAC00-\uD7AF]")
+
+
+def _lang_base(code: str) -> str:
+    return (code or "").strip().lower().split("-")[0]
+
+
+async def _google_translate_text(
+    client: httpx.AsyncClient,
+    text: str,
+    target: str,
+) -> tuple[str, str]:
+    headers = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+        "Accept": "application/json, text/plain, */*",
+    }
+    # 1) Endpoint rápido dict-chrome-ex (devuelve [["texto traducido", "idioma_detectado"]])
+    try:
+        resp = await client.post(
+            "https://clients5.google.com/translate_a/t",
+            params={"client": "dict-chrome-ex", "sl": "auto", "tl": target},
+            data={"q": text},
+            headers=headers,
+            timeout=12.0,
+        )
+        if resp.status_code == 200:
+            data = resp.json()
+            if isinstance(data, list) and data:
+                first = data[0]
+                if isinstance(first, list) and first and isinstance(first[0], str):
+                    detected = str(first[1]).strip() if len(first) > 1 and isinstance(first[1], str) else ""
+                    return first[0], detected
+                if isinstance(first, str):
+                    return first, ""
+    except Exception:  # noqa: BLE001
+        pass
+
+    # 2) Respaldo translate_a/single (gtx)
+    resp = await client.post(
+        "https://translate.googleapis.com/translate_a/single",
+        params={"client": "gtx", "sl": "auto", "tl": target, "dt": "t"},
+        data={"q": text},
+        headers=headers,
+        timeout=12.0,
+    )
+    if resp.status_code >= 400:
+        raise RuntimeError(f"Google Translate HTTP {resp.status_code}")
+    data = resp.json()
+    if not isinstance(data, list) or not data or not isinstance(data[0], list):
+        raise RuntimeError("Respuesta inesperada de Google Translate")
+    translated = "".join(
+        str(seg[0]) for seg in data[0] if isinstance(seg, list) and seg and seg[0] is not None
+    )
+    detected = str(data[2]).strip() if len(data) > 2 and isinstance(data[2], str) else ""
+    return translated, detected
+
+
+async def _mymemory_translate_line(
+    client: httpx.AsyncClient,
+    text: str,
+    target: str,
+) -> str:
+    resp = await client.get(
+        "https://api.mymemory.translated.net/get",
+        params={"q": text[:450], "langpair": f"autodetect|{target}"},
+        timeout=10.0,
+    )
+    if resp.status_code >= 400:
+        raise RuntimeError(f"MyMemory HTTP {resp.status_code}")
+    data = resp.json()
+    out = ((data.get("responseData") or {}).get("translatedText") or "").strip()
+    if not out or out.upper().startswith("MYMEMORY WARNING"):
+        raise RuntimeError("MyMemory sin traducción")
+    return out
+
+
+async def _translate_chunk_aligned(
+    client: httpx.AsyncClient,
+    chunk: list[str],
+    target: str,
+    detected_counts: dict[str, int],
+) -> tuple[list[str], str]:
+    joined = "\n".join(chunk)
+    try:
+        translated, detected = await _google_translate_text(client, joined, target)
+        if detected:
+            detected_counts[detected] = detected_counts.get(detected, 0) + len(chunk)
+        parts = [p.strip() for p in translated.replace("\r\n", "\n").split("\n")]
+        if len(parts) == len(chunk):
+            return parts, "google"
+        if len(chunk) == 1:
+            return [" ".join(p for p in parts if p).strip()], "google"
+        mid = len(chunk) // 2
+        (left, prov_l), (right, prov_r) = await asyncio.gather(
+            _translate_chunk_aligned(client, chunk[:mid], target, detected_counts),
+            _translate_chunk_aligned(client, chunk[mid:], target, detected_counts),
+        )
+        return left + right, prov_l or prov_r
+    except Exception:  # noqa: BLE001
+        # Respaldo MyMemory por línea si Google Translate falla o limita
+        fallback_out: list[str] = []
+        for line in chunk:
+            fallback_out.append(await _mymemory_translate_line(client, line, target))
+        return fallback_out, "mymemory"
+
+
+@app.post("/api/translate-lyrics")
+async def api_translate_lyrics(request: Request) -> dict[str, Any]:
+    import hashlib
+
+    try:
+        payload = await request.json()
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=400, detail="Solicitud de traducción no válida.") from exc
+    if not isinstance(payload, dict):
+        raise HTTPException(status_code=400, detail="Formato de traducción no válido.")
+
+    target = str(payload.get("target") or "es").strip()
+    if target not in TRANSLATE_ALLOWED_LANGS:
+        raise HTTPException(status_code=400, detail="Idioma de destino no soportado.")
+
+    raw_lines = payload.get("lines")
+    if not isinstance(raw_lines, list) or not raw_lines:
+        raise HTTPException(status_code=400, detail="No hay líneas de letra para traducir.")
+    if len(raw_lines) > 400:
+        raw_lines = raw_lines[:400]
+
+    lines = [str(line or "").replace("\r", " ").replace("\n", " ").strip()[:500] for line in raw_lines]
+    cache_key = hashlib.sha1(f"{target}\n" .encode("utf-8") + "\n".join(lines).encode("utf-8")).hexdigest()
+    now = time.time()
+    cached = _translate_cache.get(cache_key)
+    if cached and now - cached[0] < TRANSLATE_CACHE_TTL:
+        return cached[1]
+
+    # Seleccionar índices traducibles (saltar líneas vacías o solo símbolos musicales)
+    work_indices: list[int] = [i for i, line in enumerate(lines) if line and _TRANSLATABLE_LINE_RE.search(line)]
+    translations = [""] * len(lines)
+    if not work_indices:
+        return {
+            "ok": True,
+            "target": target,
+            "detectedLang": "",
+            "sameLanguage": False,
+            "provider": "none",
+            "translations": translations,
+        }
+
+    # Agrupar en bloques de ~1100 caracteres para mantener contexto natural por estrofa
+    chunks: list[list[int]] = []
+    current_chunk: list[int] = []
+    current_len = 0
+    for idx in work_indices:
+        line_len = len(lines[idx]) + 1
+        if current_chunk and (current_len + line_len > 1100 or len(current_chunk) >= 28):
+            chunks.append(current_chunk)
+            current_chunk = []
+            current_len = 0
+        current_chunk.append(idx)
+        current_len += line_len
+    if current_chunk:
+        chunks.append(current_chunk)
+
+    client = _get_http_client()
+    detected_counts: dict[str, int] = {}
+    provider = "google"
+    sem = asyncio.Semaphore(4)
+
+    async def _run_chunk(chunk_indices: list[int]) -> tuple[list[int], list[str], str]:
+        async with sem:
+            chunk_texts = [lines[i] for i in chunk_indices]
+            chunk_out, prov = await _translate_chunk_aligned(client, chunk_texts, target, detected_counts)
+            return chunk_indices, chunk_out, prov
+
+    try:
+        chunk_results = await asyncio.gather(*(_run_chunk(ci) for ci in chunks))
+        for chunk_indices, chunk_out, prov in chunk_results:
+            provider = prov
+            for idx, tr in zip(chunk_indices, chunk_out):
+                translations[idx] = tr
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(
+            status_code=502,
+            detail="No se pudo traducir la letra en este momento. Comprueba tu conexión a internet.",
+        ) from exc
+
+    detected_lang = max(detected_counts.items(), key=lambda kv: kv[1])[0] if detected_counts else ""
+    same_language = bool(detected_lang and _lang_base(detected_lang) == _lang_base(target))
+    result = {
+        "ok": True,
+        "target": target,
+        "detectedLang": detected_lang,
+        "sameLanguage": same_language,
+        "provider": provider,
+        "translations": translations,
+    }
+    if len(_translate_cache) >= TRANSLATE_CACHE_MAX:
+        oldest = sorted(_translate_cache.items(), key=lambda item: item[1][0])[: len(_translate_cache) - TRANSLATE_CACHE_MAX + 1]
+        for k, _ in oldest:
+            _translate_cache.pop(k, None)
+    _translate_cache[cache_key] = (now, result)
+    return result
+
+
 TRANSFER_TOPIC_RE = re.compile(r"^sonora-bk-[a-f0-9]{18}$")
 TRANSFER_MAX_BYTES = 4 * 1024 * 1024
 TRANSFER_RELAY_BASE = "https://ntfy.sh"
@@ -4372,7 +4579,7 @@ def _download_and_launch_windows_installer(url: str, version: str) -> None:
 @app.get("/api/updater/status")
 async def api_updater_status() -> dict[str, Any]:
     with _updater_lock:
-        return {"ok": True, **_updater_state}
+        return {"ok": True, "version": APP_VERSION, **_updater_state}
 
 
 @app.post("/api/updater/install")
