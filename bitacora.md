@@ -957,3 +957,17 @@
 - **Versión `1.1.16` (`versionCode = 10116`) y sincronización Android:** activos web sincronizados en `android/app/src/main/assets/www/` y `sw.js` actualizado a `sonora-v1.1.16-r1`.
 **Casos y errores:** ninguno nuevo.
 **Verificación:** `bump_version.py --check`, `node --check`, `npm test` (`24/24` core + `6/6` video), `npm run docs:check`, compilación e instalación/prueba en vivo en el Galaxy S22 (`SM_S901W`).
+
+
+## 2027-01-01 — Arreglo de videos sin sonido, cruce Música↔Video y regresiones visuales S22 (`v1.1.17`)
+
+**Contexto:** al re-auditar `v1.1.16` en el Galaxy S22 real (`SM_S901W`), el dueño reportó que los videos dejaban de sonar, pidió revisar qué pasa al activar un video con música sonando y señaló que `Tus favoritos` y `Descargas` seguían recortados. Además se detectaron la barra inferior transparente, el mini-reproductor de video encima de la navegación y las pestañas de Biblioteca de Video sin resalte activo.
+**Cambios:**
+- **Videos sin sonido / bloqueo mudo en modo dual** (`js/video-player.js`): eliminada la pausa mutua en bucle (`audioEl` `waiting` pausaba `videoEl` y `videoEl` `pause` pausaba `audioEl` dejando ambos detenidos en silencio). Ahora `videoEl` `pause` ignora la pausa temporal de espera del audio, `audioEl` reanuda `videoEl` tanto en `playing` como en `canplay` (`readyState >= 3`), los fallos transitorios de `audioEl.play()` (ej. `AbortError`) se reintentan en `canplay`, y `closeVideoPlayer()` libera también `currentOfflineAudioUrl` y el vigilante.
+- **Relevo limpio Música ↔ Video con doble reproductor** (`js/audio.js`, `js/app.js`, `js/video-player.js`): exportado `pauseMusic()` que cancela cualquier fundido (crossfade), pausa **ambos** decks (`deckA` y `deckB`) y marca pausa manual para que *«Seguir sonando al grabar video»* no reanude la música encima del video. `js/audio.js` emite `audio:play` en el deck activo y `js/app.js` escucha ese evento en vez de solo `#audio` (`deckA`), garantizando que la música en `deckB` también pause el video.
+- **Barras opacas y mini-reproductor en móvil** (`css/components.css`, `css/layout.css`, `css/player.css`, `css/video.css`): fondos opacos sólidos en `.mobile-topbar`, `.bottom-nav`, `.player-bar`, `.v-topbar` y `.v-mini-bar` (sin texto transparente detrás) y corrección de especificidad/área segura en `.v-mini-bar` para que quede siempre encima de `.bottom-nav` (y de `.player-bar` en Zona Música).
+- **Tarjetas `Tus favoritos` y `Descargas` en 360 px** (`css/components.css`): movida la regla `@media (max-width: 520px)` después de los estilos base (antes quedaba anulada por orden de cascada), ocultando el botón circular de play redundante y extendiendo `.home-quick-art` al alto completo para que ambos títulos y subtítulos se lean completos en el S22.
+- **Pulido de Biblioteca de Video y fechas** (`css/components.css`, `js/video-views.js`): resalte activo visible para `.mood-chip[aria-selected="true"]` y `.mood-chip.is-active`, placeholder acortado (`Nueva lista de video…`) y traducción de fechas relativas en inglés (`5 days ago` → `hace 5 días`).
+- **Versión `1.1.17` (`versionCode = 10117`) y sincronización Android:** `sw.js` actualizado a `sonora-v1.1.17-r1` y activos sincronizados en `android/app/src/main/assets/www/`.
+**Casos y errores:** ninguno nuevo.
+**Verificación:** `bump_version.py --check`, `node --check`, `test-core.mjs` (`24/24`), `test-video.mjs` (`6/6`) y `docs-check.mjs`. Pendiente verificar en vivo `v1.1.17` en el Galaxy S22 (actualmente con pantalla bloqueada).

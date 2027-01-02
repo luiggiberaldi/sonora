@@ -2322,6 +2322,7 @@ function isAndroidInPhoneCall() {
 function bindDeckEvents(deck) {
   deck.addEventListener("play", () => {
     if (deck !== activeDeck) return;
+    emit("audio:play");
     clearCameraResume();
     resumeAudioContextIfNeeded();
     const p = state.player;
@@ -2650,6 +2651,23 @@ export function initAudio() {
 
 export function getAudioElement() {
   return activeDeck;
+}
+
+export function pauseMusic() {
+  markManualPause();
+  cancelCrossfade();
+  let pausedAny = false;
+  for (const deck of [deckA, deckB]) {
+    if (deck && !deck.paused) {
+      deck.pause();
+      pausedAny = true;
+    }
+  }
+  if (pausedAny || state.player.playing || state.player.buffering) {
+    state.player.playing = false;
+    state.player.buffering = false;
+    emitPlayerState();
+  }
 }
 
 // Aplica estado remoto de Sala Sonora en modo invitado sin disparar bucles ni perder tono.

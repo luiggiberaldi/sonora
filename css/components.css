@@ -3273,7 +3273,9 @@ dialog::backdrop {
   background: rgba(255, 255, 255, 0.14);
 }
 
-.mood-chip[aria-pressed="true"] {
+.mood-chip[aria-pressed="true"],
+.mood-chip[aria-selected="true"],
+.mood-chip.is-active {
   background: var(--text);
   border-color: var(--text);
   color: #0b0c10;
@@ -6615,30 +6617,6 @@ dialog::backdrop {
   }
 }
 
-@media (max-width: 520px) {
-  .home-quick-art {
-    width: 40px;
-    height: 40px;
-  }
-
-  .home-quick-main {
-    gap: 8px;
-    padding-right: 10px;
-  }
-
-  .home-quick-play {
-    display: none;
-  }
-
-  .home-quick-title {
-    font-size: 0.84rem;
-  }
-
-  .home-quick-sub {
-    font-size: 0.72rem;
-  }
-}
-
 .home-quick-card {
   position: relative;
   display: flex;
@@ -6744,6 +6722,36 @@ dialog::backdrop {
 .home-quick-play .ic {
   width: 16px;
   height: 16px;
+}
+
+@media (max-width: 520px) {
+  .home-quick-card {
+    min-height: 50px;
+  }
+
+  .home-quick-art {
+    width: 40px;
+    height: auto;
+    min-height: 50px;
+    align-self: stretch;
+  }
+
+  .home-quick-main {
+    gap: 8px;
+    padding-right: 10px;
+  }
+
+  .home-quick-play {
+    display: none;
+  }
+
+  .home-quick-title {
+    font-size: 0.82rem;
+  }
+
+  .home-quick-sub {
+    font-size: 0.7rem;
+  }
 }
 
 /* --------------------- Filtro interno de playlists (#6) y modal Sonora (#1) --------------------- */
@@ -7051,7 +7059,8 @@ html[data-station-video="locked"] [data-zone-switch="video"]::after {
     display: none;
   }
 
-  /* Evitar desenfoques costosos en Android WebView al hacer scroll */
+  /* Evitar desenfoques costosos en Android WebView al hacer scroll, manteniendo fondos opacos limpios */
+  .mobile-topbar,
   .topbar,
   .bottom-nav,
   .mood-chip,
@@ -7059,6 +7068,11 @@ html[data-station-video="locked"] [data-zone-switch="video"]::after {
   .home-quick-card {
     backdrop-filter: none !important;
     -webkit-backdrop-filter: none !important;
+  }
+
+  .mobile-topbar,
+  .bottom-nav {
+    background: rgba(11, 13, 20, 0.97) !important;
   }
 
   /* Cuadrícula 2×2 equilibrada para los 4 colores de acento (evita Orquídea huérfano) */

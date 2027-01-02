@@ -349,7 +349,7 @@
     justify-content: space-between;
     height: calc(var(--topbar-h) + var(--safe-top));
     padding: var(--safe-top) 16px 0;
-    background: rgba(8, 9, 13, 0.82);
+    background: rgba(11, 13, 20, 0.97);
     border-bottom: 1px solid var(--line);
     backdrop-filter: blur(18px);
   }
@@ -410,7 +410,7 @@
     justify-content: space-around;
     height: calc(var(--bottom-nav-h) + var(--safe-bottom));
     padding: 4px 8px var(--safe-bottom);
-    background: rgba(10, 11, 15, 0.72);
+    background: #0b0d14;
     border-top: 1px solid rgba(255, 255, 255, 0.07);
     backdrop-filter: blur(22px) saturate(150%);
     -webkit-backdrop-filter: blur(22px) saturate(150%);

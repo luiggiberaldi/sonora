@@ -693,6 +693,7 @@ function registerBusHandlers() {
     syncOfflineBanner();
     syncAllUI();
   });
+  on("audio:play", () => pauseVideoIfPlaying());
   on("ui:refresh", syncAllUI);
   on("queuechange", syncAllUI);
   on("networkchange", () => {
@@ -833,7 +834,6 @@ function boot() {
   initViews();
   initVideoZone();
   initStation();
-  document.getElementById("audio")?.addEventListener("play", () => pauseVideoIfPlaying());
   registerBusHandlers();
 
   document.addEventListener("click", (event) => {

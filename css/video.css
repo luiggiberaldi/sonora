@@ -2184,8 +2184,12 @@ body[data-zone="video"] .v-mini-bar {
   .v-mini-bar {
     left: 10px;
     right: 10px;
-    bottom: 72px;
+    bottom: calc(var(--player-h-mobile, 64px) + var(--bottom-nav-h, 56px) + var(--safe-bottom, 0px) + 10px);
     max-width: none;
+  }
+
+  body[data-zone="video"] .v-mini-bar {
+    bottom: calc(var(--bottom-nav-h, 56px) + var(--safe-bottom, 0px) + 10px);
   }
 
   .zone-switch--mobile .zone-switch-btn {
@@ -2220,6 +2224,14 @@ body[data-zone="video"] .v-mini-bar {
   .vw-center-btn {
     backdrop-filter: none !important;
     -webkit-backdrop-filter: none !important;
+  }
+
+  .v-topbar {
+    background: var(--bg, #0a0b0e);
+  }
+
+  .v-mini-bar {
+    background: rgba(18, 20, 28, 0.98);
   }
 
   .vw-actions-row {

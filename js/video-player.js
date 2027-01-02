@@ -4,7 +4,7 @@
 
 import { emit } from "./bus.js";
 import { fetchVideoInfo, fetchVideoRelated, streamUrlFor, videoStreamUrlFor } from "./api.js";
-import { getAudioElement } from "./audio.js";
+import { pauseMusic } from "./audio.js";
 import { toast } from "./ui.js";
 import {
   getVideoProgress,
@@ -24,6 +24,7 @@ let progressTimer = null;
 let dualSyncTimer = null;
 let stallWatchdogTimer = null;
 let audioBufferingPausedVideo = false;
+let audioRetryHandler = null;
 let fallbackTriedQualities = new Set();
 let loadSeq = 0;
 let pinnedOnTop = false;
@@ -75,10 +76,7 @@ export function pauseVideoIfPlaying() {
 }
 
 export function pauseMusicIfPlaying() {
-  const musicAudio = getAudioElement?.();
-  if (musicAudio && !musicAudio.paused) {
-    musicAudio.pause();
-  }
+  pauseMusic?.();
 }
 
 function applyVolumeAndMute() {
@@ -248,10 +246,18 @@ function armStallWatchdog() {
   }, 12000);
 }
 
+function detachAudioRetry() {
+  if (audioEl && audioRetryHandler) {
+    audioEl.removeEventListener("canplay", audioRetryHandler);
+    audioRetryHandler = null;
+  }
+}
+
 function playActiveMedia() {
   if (!videoEl) return;
   pauseMusicIfPlaying();
   audioBufferingPausedVideo = false;
+  detachAudioRetry();
   const p = videoEl.play();
   if (p && typeof p.catch === "function") {
     p.catch((err) => {
@@ -265,13 +271,31 @@ function playActiveMedia() {
       try { audioEl.currentTime = videoEl.currentTime || 0; } catch { /* noop */ }
     }
     audioEl.playbackRate = videoEl.playbackRate || 1;
+    const expectedSeq = loadSeq;
     const ap = audioEl.play();
     if (ap && typeof ap.catch === "function") {
       ap.catch((err) => {
+        if (expectedSeq !== loadSeq) return;
         if (err?.name === "NotAllowedError") {
           // Evita que el video corra mudo si el navegador móvil bloqueó la pista de audio
           try { videoEl.pause(); } catch { /* noop */ }
           emit("video:autoplayblocked");
+        } else if (dualMode && videoEl && !videoEl.paused) {
+          // Si falló de forma transitoria (ej. AbortError mientras carga), reintentar al estar listo
+          const retryFn = () => {
+            audioRetryHandler = null;
+            if (expectedSeq !== loadSeq || !dualMode || !videoEl || videoEl.paused || !audioEl.paused) return;
+            try { audioEl.currentTime = videoEl.currentTime || 0; } catch { /* noop */ }
+            audioEl.playbackRate = videoEl.playbackRate || 1;
+            audioEl.play().catch((e2) => {
+              if (e2?.name === "NotAllowedError") {
+                try { videoEl.pause(); } catch { /* noop */ }
+                emit("video:autoplayblocked");
+              }
+            });
+          };
+          audioRetryHandler = retryFn;
+          audioEl.addEventListener("canplay", retryFn, { once: true });
         }
       });
     }
@@ -280,6 +304,7 @@ function playActiveMedia() {
 
 function pauseActiveMedia() {
   clearStallWatchdog();
+  detachAudioRetry();
   audioBufferingPausedVideo = false;
   if (videoEl) videoEl.pause();
   if (audioEl) audioEl.pause();
@@ -325,6 +350,8 @@ export function initVideoPlayer(el, companionAudioEl = null) {
   });
 
   videoEl.addEventListener("pause", () => {
+    // Si el video se pausó solo para esperar buffer del audio, JAMÁS pausar audioEl (evita bloqueo mudo total)
+    if (audioBufferingPausedVideo) return;
     if (dualMode && audioEl && !audioEl.paused) audioEl.pause();
     setKeepScreenOn(false);
     if (videoState.currentVideo && videoEl.currentTime > 2) {
@@ -373,6 +400,15 @@ export function initVideoPlayer(el, companionAudioEl = null) {
   });
 
   if (audioEl) {
+    const resumeVideoIfAudioReady = () => {
+      clearStallWatchdog();
+      if (dualMode && audioBufferingPausedVideo && videoEl && videoEl.paused && !audioEl.paused) {
+        audioBufferingPausedVideo = false;
+        try { videoEl.currentTime = audioEl.currentTime || 0; } catch { /* noop */ }
+        videoEl.play().catch(() => {});
+        emit("video:buffering", { buffering: false });
+      }
+    };
     audioEl.addEventListener("waiting", () => {
       if (!dualMode || !videoEl || videoEl.paused) return;
       audioBufferingPausedVideo = true;
@@ -383,14 +419,9 @@ export function initVideoPlayer(el, companionAudioEl = null) {
     audioEl.addEventListener("stalled", () => {
       if (dualMode && !audioEl.paused) armStallWatchdog();
     });
-    audioEl.addEventListener("playing", () => {
-      clearStallWatchdog();
-      if (dualMode && audioBufferingPausedVideo && videoEl && videoEl.paused) {
-        audioBufferingPausedVideo = false;
-        try { videoEl.currentTime = audioEl.currentTime || 0; } catch { /* noop */ }
-        videoEl.play().catch(() => {});
-        emit("video:buffering", { buffering: false });
-      }
+    audioEl.addEventListener("playing", resumeVideoIfAudioReady);
+    audioEl.addEventListener("canplay", () => {
+      if (audioEl.readyState >= 3) resumeVideoIfAudioReady();
     });
     audioEl.addEventListener("error", () => {
       if (!dualMode || !videoState.currentVideo) return;
@@ -809,9 +840,16 @@ export function toggleVideoAudioOnly() {
 }
 
 export function closeVideoPlayer() {
+  clearStallWatchdog();
+  detachAudioRetry();
+  audioBufferingPausedVideo = false;
   if (currentOfflineObjectUrl) {
     try { URL.revokeObjectURL(currentOfflineObjectUrl); } catch { /* noop */ }
     currentOfflineObjectUrl = "";
+  }
+  if (currentOfflineAudioUrl) {
+    try { URL.revokeObjectURL(currentOfflineAudioUrl); } catch { /* noop */ }
+    currentOfflineAudioUrl = "";
   }
   if (videoEl) {
     if (videoState.currentVideo && videoEl.currentTime > 2) {

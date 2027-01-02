@@ -196,12 +196,34 @@ function formatIsoRelative(isoText) {
   return y === 1 ? "hace 1 año" : `hace ${y} años`;
 }
 
+function translateEnglishRelative(text) {
+  const s = String(text || "").trim();
+  if (!s) return "";
+  const lower = s.toLowerCase();
+  if (lower === "just now") return "hace un momento";
+  if (lower === "yesterday") return "ayer";
+  const m = lower.match(/(?:streamed\s+)?(\d+)\s+(second|minute|hour|day|week|month|year)s?\s+ago/);
+  if (!m) return s;
+  const n = Number(m[1]);
+  const unit = m[2];
+  const map = {
+    second: n === 1 ? "segundo" : "segundos",
+    minute: "min",
+    hour: n === 1 ? "hora" : "horas",
+    day: n === 1 ? "día" : "días",
+    week: n === 1 ? "semana" : "semanas",
+    month: n === 1 ? "mes" : "meses",
+    year: n === 1 ? "año" : "años",
+  };
+  return `hace ${n} ${map[unit] || unit}`;
+}
+
 function formatUploadedLabel(uploaded, publishedAt = "") {
   const fromPub = formatIsoRelative(publishedAt);
   if (fromPub) return fromPub;
   const fromUp = formatIsoRelative(uploaded);
   if (fromUp) return fromUp;
-  return String(uploaded || "").trim();
+  return translateEnglishRelative(uploaded);
 }
 
 function renderVideoCard(v, { layout = "grid", showProgress = false, showOfflineBadge = false } = {}) {
@@ -1696,7 +1718,7 @@ function renderVideoLibrary() {
     }
     body.innerHTML = `
       <form class="v-new-playlist-form" id="vNewPlaylistForm" autocomplete="off">
-        <input type="text" id="vNewPlaylistInput" maxlength="60" placeholder="Nombre de nueva lista de video…" required>
+        <input type="text" id="vNewPlaylistInput" maxlength="60" placeholder="Nueva lista de video…" required>
         <button class="btn btn-primary btn-sm" type="submit">${icon("plus")} Crear lista</button>
       </form>
       ${
