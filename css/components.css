@@ -7040,7 +7040,6 @@ html[data-station-video="locked"] [data-zone-switch="video"]::after {
   .library-tabs,
   .search-filters,
   .v-cat-bar,
-  .v-lib-tabs,
   .mood-bar,
   .mood-chips {
     -webkit-mask-image: linear-gradient(90deg, #000 0%, #000 90%, transparent 100%);
@@ -7053,7 +7052,6 @@ html[data-station-video="locked"] [data-zone-switch="video"]::after {
   .library-tabs::-webkit-scrollbar,
   .search-filters::-webkit-scrollbar,
   .v-cat-bar::-webkit-scrollbar,
-  .v-lib-tabs::-webkit-scrollbar,
   .mood-bar::-webkit-scrollbar,
   .mood-chips::-webkit-scrollbar {
     display: none;
@@ -7072,7 +7070,7 @@ html[data-station-video="locked"] [data-zone-switch="video"]::after {
 
   .mobile-topbar,
   .bottom-nav {
-    background: rgba(11, 13, 20, 0.97) !important;
+    background: #0b0d14 !important;
   }
 
   /* Cuadrícula 2×2 equilibrada para los 4 colores de acento (evita Orquídea huérfano) */

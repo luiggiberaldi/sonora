@@ -453,6 +453,12 @@
     background: rgba(var(--accent-rgb), 0.13);
   }
 
+  body.is-keyboard-open .bottom-nav,
+  body.is-keyboard-open .player-bar,
+  body.is-keyboard-open .v-mini-bar {
+    display: none !important;
+  }
+
   .toasts {
     left: 12px;
     right: 12px;

@@ -1412,6 +1412,9 @@ body.has-pseudo-fullscreen {
 /* Menú de calidad y velocidad 100% redondeado dentro del reproductor */
 .vw-qmenu-wrap {
   position: relative;
+  display: inline-flex;
+  align-items: center;
+  flex: none;
 }
 
 .vw-qmenu-btn {
@@ -1548,6 +1551,18 @@ body.has-pseudo-fullscreen {
 
   .vw-center-controls {
     display: flex;
+    bottom: 62px;
+    gap: 20px;
+  }
+
+  .vw-center-btn {
+    width: 42px;
+    height: 42px;
+  }
+
+  .vw-center-btn--play {
+    width: 52px;
+    height: 52px;
   }
 
   .vw-stage.is-loading .vw-center-controls,
@@ -1610,17 +1625,41 @@ body.has-pseudo-fullscreen {
 }
 
 @media (max-width: 600px) {
+  .vw-loading-overlay {
+    top: 44%;
+    padding: 9px 14px;
+    gap: 7px;
+    border-radius: 14px;
+  }
+  .vw-spinner {
+    width: 24px;
+    height: 24px;
+    border-width: 2.5px;
+  }
+  .vw-loading-text {
+    font-size: 0.76rem;
+  }
+  .vw-controls {
+    padding: 14px 8px 6px;
+    gap: 2px;
+  }
+  .vw-progress-wrap {
+    height: 20px;
+  }
   .vw-ctrl-row {
     gap: 2px;
+    align-items: center;
   }
   .vw-ctrl-left,
   .vw-ctrl-right {
+    align-items: center;
     gap: 2px;
     min-width: 0;
   }
   .vw-ctrl-btn {
-    width: 40px;
-    height: 40px;
+    width: 34px;
+    height: 34px;
+    flex: none;
   }
   #vwCtrlBack10,
   #vwCtrlFwd10 {
@@ -1630,13 +1669,17 @@ body.has-pseudo-fullscreen {
     display: none;
   }
   .vw-qmenu-btn {
-    padding: 0 10px;
-    min-width: 38px;
-    min-height: 40px;
-    height: 40px;
+    width: 34px;
+    height: 34px;
+    min-width: 34px;
+    min-height: 34px;
+    padding: 0;
+    gap: 0;
+    justify-content: center;
+    flex: none;
   }
   .vw-ctrl-time {
-    font-size: 0.72rem;
+    font-size: 0.7rem;
     margin-left: 2px;
   }
 }
@@ -2231,7 +2274,7 @@ body[data-zone="video"] .v-mini-bar {
   }
 
   .v-mini-bar {
-    background: rgba(18, 20, 28, 0.98);
+    background: #12141c;
   }
 
   .vw-actions-row {

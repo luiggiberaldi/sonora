@@ -981,3 +981,16 @@
 - **Versión `1.1.18` (`versionCode = 10118`) y sincronización Android:** `sw.js` actualizado a `sonora-v1.1.18-r1` y sincronizado en `android/app/src/main/assets/www/`.
 **Casos y errores:** ninguno nuevo.
 **Verificación:** `bump_version.py --check`, `docs-check.mjs` y compilación en GitHub Actions + prueba en vivo en Galaxy S22 (`SM_S901W`) desbloqueado.
+
+
+## 2027-01-02 — Pulido fino de controles de video, barras 100% sólidas y teclado móvil (`v1.1.19`)
+
+**Contexto:** tras confirmar en el Galaxy S22 real (`v1.1.18`) que el video suena en 48 kHz a `3.11 MB/s` y que los tirones bajaron de `10.95%` a `1.36%`, el dueño pidió corregir hasta el más mínimo detalle visual restante.
+**Cambios:**
+- **Controles de Video Watch en `360 px`** (`css/video.css`): `.vw-center-controls` subido (`bottom: 62px`) con botones compactos (`42 px` / `52 px`) para que `-10s / Pausa / +10s` nunca rocen la barra de progreso; `.vw-qmenu-wrap` en línea y `.vw-qmenu-btn` igualado a `.vw-ctrl-btn` (`34×34 px`, `padding: 0`) para alineación perfecta sin desbordar; cartel *«Almacenando en búfer…»* compacto y ligeramente elevado (`top: 44%`).
+- **Barras 100% opacas sin texto fantasma** (`css/components.css`, `css/video.css`): `.mobile-topbar` y `.bottom-nav` con `#0b0d14 !important`, y `.v-mini-bar` con `#12141c` (eliminando el 3% residual de transparencia).
+- **Ocultar barras fijas cuando se abre el teclado móvil** (`js/app.js`, `css/layout.css`): `focusin`/`focusout` en campos de texto activa `body.is-keyboard-open` en `<= 980 px` y oculta `.bottom-nav`, `.player-bar` y `.v-mini-bar` para que nunca tapen el campo donde escribes.
+- **Biblioteca de Video sin degradado innecesario** (`css/components.css`): retirada `.v-lib-tabs` de la máscara horizontal porque sus 4 pestañas se muestran completas en 2 filas.
+- **Versión `1.1.19` (`versionCode = 10119`) y sincronización Android:** `sw.js` actualizado a `sonora-v1.1.19-r1` y activos sincronizados en `android/app/src/main/assets/www/`.
+**Casos y errores:** ninguno nuevo.
+**Verificación:** `bump_version.py --check`, `node --check`, `test-core.mjs`, `test-video.mjs`, `docs-check.mjs` y verificación en vivo en el Galaxy S22 (`SM_S901W`) tras compilar `v1.1.19`.

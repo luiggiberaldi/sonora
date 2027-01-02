@@ -847,6 +847,31 @@ function boot() {
   window.addEventListener("hashchange", syncFromHash);
   bindHoverPrefetch();
 
+  // Ocultar barras inferiores fijas en móvil mientras el teclado está abierto para no tapar campos de texto.
+  let kbTimer = null;
+  const isTextField = (el) => {
+    if (!el || typeof el.tagName !== "string") return false;
+    const tag = el.tagName.toUpperCase();
+    if (tag === "TEXTAREA") return true;
+    if (tag !== "INPUT") return false;
+    const t = String(el.type || "text").toLowerCase();
+    return !["range", "checkbox", "radio", "button", "submit", "reset", "file", "color"].includes(t);
+  };
+  document.addEventListener("focusin", (ev) => {
+    if (window.innerWidth > 980 || !isTextField(ev.target)) return;
+    if (kbTimer) { clearTimeout(kbTimer); kbTimer = null; }
+    document.body.classList.add("is-keyboard-open");
+  });
+  document.addEventListener("focusout", () => {
+    if (kbTimer) clearTimeout(kbTimer);
+    kbTimer = setTimeout(() => {
+      kbTimer = null;
+      if (!isTextField(document.activeElement)) {
+        document.body.classList.remove("is-keyboard-open");
+      }
+    }, 120);
+  });
+
   syncAllUI();
   syncOfflineBanner();
   syncFromHash();
