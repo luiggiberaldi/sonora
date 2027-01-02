@@ -945,3 +945,15 @@
 - [css/player.css](css/player.css) (y copia sincronizada en `android/app/src/main/assets/www/css/player.css`): en `@media (max-width: 640px)`, `#npEqMenu` ahora se alinea de borde a borde con la fila de acciones (`.np-actions`, `left: 0; right: 0; width: auto`), quedando perfectamente centrado encima de los botones sin salirse por ningún lado.
 **Casos y errores:** ninguno nuevo.
 **Verificación:** sincronización Android aplicada; pendiente publicar versión o probar en S22 tras revisar si hay otro ajuste en móvil.
+
+
+## 2027-01-01 — Corrección integral de la auditoría en Galaxy S22 (`v1.1.16`)
+
+**Contexto:** auditoría profunda de solo lectura en un Galaxy S22 real (`SM_S901W`, `360×780`, `v1.1.15`) detectó 7 puntos concretos de reproducción en ventana pequeña (PiP), descripciones HTML crudas, cortes visuales en `360 px` y fluidez en 120 Hz.
+**Cambios:**
+- **PiP nativo limpio en Android** (`MainActivity.kt`, `css/video.css`): `enterPictureInPicture()` y `onPictureInPictureModeChanged()` activan `body.is-android-pip` para ocultar barras/navegación y mostrar **solo el video** a pantalla completa dentro de la ventana flotante.
+- **Descripciones de video sin HTML crudo** (`js/video-views.js`): `sanitizeVideoDescriptionText()` decodifica entidades (`&apos;`, `&amp;`, etc.) y limpia etiquetas `<a href="...">`/`<br>` entregadas por NewPipe antes de formatear enlaces, capítulos y hashtags.
+- **Accesos rápidos, vistas, Biblioteca y pulido `360×780`** (`css/components.css`, `js/utils.js`, `js/views.js`, `index.html`, `css/player.css`, `css/video.css`): tarjetas rápidas de Principal legibles sin `...` en `<= 520 px`, `fmtCount` formatea `>= 10^9` como `1,4 MM` (en vez de `1405,4 M`), pestañas de Biblioteca se auto-centran al tocarlas, botón `Vaciar` separado a la derecha en Descargas, menú `⋮` de Pantalla Completa ahora incluye **Ir al álbum**, placeholders acortados, cuadrícula 2×2 para colores de acento en móvil, barra de acciones de Video Watch deslizable en 1 fila, altura uniforme de `.vw-qmenu-btn`, degradado suave arriba/abajo en Letras, barras grises nativas ocultas y reducción de `backdrop-filter` en scroll móvil para mejorar fluidez en 120 Hz.
+- **Versión `1.1.16` (`versionCode = 10116`) y sincronización Android:** activos web sincronizados en `android/app/src/main/assets/www/` y `sw.js` actualizado a `sonora-v1.1.16-r1`.
+**Casos y errores:** ninguno nuevo.
+**Verificación:** `bump_version.py --check`, `node --check`, `npm test` (`24/24` core + `6/6` video), `npm run docs:check`, compilación e instalación/prueba en vivo en el Galaxy S22 (`SM_S901W`).

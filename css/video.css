@@ -1630,8 +1630,10 @@ body.has-pseudo-fullscreen {
     display: none;
   }
   .vw-qmenu-btn {
-    padding: 0 8px;
-    min-width: 34px;
+    padding: 0 10px;
+    min-width: 38px;
+    min-height: 40px;
+    height: 40px;
   }
   .vw-ctrl-time {
     font-size: 0.72rem;
@@ -2205,4 +2207,90 @@ body[data-zone="video"] .v-mini-bar {
     padding: 5px 8px;
     font-size: 0.72rem;
   }
+}
+
+/* Pulido y fluidez móvil (Zona Video) */
+@media (max-width: 760px) {
+  /* Evitar sobrecarga de desenfoque en WebView móvil (mejora fluidez en pantallas 120 Hz) */
+  .v-topbar,
+  .v-mini-bar,
+  .v-cat-chip,
+  .vw-qmenu-btn,
+  .vw-dock-btn,
+  .vw-center-btn {
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+  }
+
+  .vw-actions-row {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: none;
+    padding-bottom: 2px;
+    padding-right: 22px;
+    -webkit-mask-image: linear-gradient(90deg, #000 0%, #000 92%, transparent 100%);
+    mask-image: linear-gradient(90deg, #000 0%, #000 92%, transparent 100%);
+  }
+
+  .vw-actions-row::-webkit-scrollbar {
+    display: none;
+  }
+
+  .vw-actions-row .vw-pill,
+  .vw-actions-row .vw-dl-wrap {
+    flex: none;
+    white-space: nowrap;
+  }
+}
+
+/* Android Picture-in-Picture (PiP nativo): ocultar toda la interfaz y mostrar SOLO el video limpio */
+body.is-android-pip {
+  overflow: hidden !important;
+  background: #000 !important;
+}
+
+body.is-android-pip .sidebar,
+body.is-android-pip .topbar,
+body.is-android-pip .bottom-nav,
+body.is-android-pip .player-bar,
+body.is-android-pip .v-topbar,
+body.is-android-pip .v-mini-bar,
+body.is-android-pip .vw-controls,
+body.is-android-pip .vw-center-controls,
+body.is-android-pip .vw-dock-actions,
+body.is-android-pip .vw-lock-overlay,
+body.is-android-pip .vw-tap-zone,
+body.is-android-pip .vw-seek-badge,
+body.is-android-pip .vw-qmenu,
+body.is-android-pip .vw-qmenu-backdrop,
+body.is-android-pip .vw-title,
+body.is-android-pip .vw-channel-bar,
+body.is-android-pip .vw-actions-row,
+body.is-android-pip .vw-desc-box,
+body.is-android-pip .vw-comments,
+body.is-android-pip .vw-side {
+  display: none !important;
+}
+
+body.is-android-pip .vw-stage {
+  position: fixed !important;
+  inset: 0 !important;
+  top: 0 !important;
+  left: 0 !important;
+  right: 0 !important;
+  bottom: 0 !important;
+  width: 100vw !important;
+  height: 100vh !important;
+  max-height: none !important;
+  aspect-ratio: auto !important;
+  border-radius: 0 !important;
+  z-index: 99999 !important;
+  background: #000 !important;
+}
+
+body.is-android-pip .vw-stage video {
+  width: 100% !important;
+  height: 100% !important;
+  object-fit: contain !important;
+  opacity: 1 !important;
 }

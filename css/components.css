@@ -6615,6 +6615,30 @@ dialog::backdrop {
   }
 }
 
+@media (max-width: 520px) {
+  .home-quick-art {
+    width: 40px;
+    height: 40px;
+  }
+
+  .home-quick-main {
+    gap: 8px;
+    padding-right: 10px;
+  }
+
+  .home-quick-play {
+    display: none;
+  }
+
+  .home-quick-title {
+    font-size: 0.84rem;
+  }
+
+  .home-quick-sub {
+    font-size: 0.72rem;
+  }
+}
+
 .home-quick-card {
   position: relative;
   display: flex;
@@ -7015,5 +7039,55 @@ html[data-station-video="locked"] [data-zone-switch="video"]::after {
     mask-image: linear-gradient(90deg, #000 0%, #000 90%, transparent 100%);
     padding-right: 26px;
     scroll-padding-inline-end: 26px;
+    scrollbar-width: none;
+  }
+
+  .library-tabs::-webkit-scrollbar,
+  .search-filters::-webkit-scrollbar,
+  .v-cat-bar::-webkit-scrollbar,
+  .v-lib-tabs::-webkit-scrollbar,
+  .mood-bar::-webkit-scrollbar,
+  .mood-chips::-webkit-scrollbar {
+    display: none;
+  }
+
+  /* Evitar desenfoques costosos en Android WebView al hacer scroll */
+  .topbar,
+  .bottom-nav,
+  .mood-chip,
+  .library-tab,
+  .home-quick-card {
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+  }
+
+  /* Cuadrícula 2×2 equilibrada para los 4 colores de acento (evita Orquídea huérfano) */
+  .accent-swatches {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .accent-swatch {
+    justify-content: flex-start;
+  }
+
+  /* Separar el botón destructivo "Vaciar" de "+ Importar MP3/FLAC" en Descargas */
+  .toolbar-action-danger {
+    margin-left: auto;
+  }
+
+  /* Ocultar barra gris nativa de scroll en pantallas táctiles */
+  html,
+  body,
+  .main,
+  .settings-body {
+    scrollbar-width: none;
+  }
+
+  html::-webkit-scrollbar,
+  body::-webkit-scrollbar,
+  .main::-webkit-scrollbar,
+  .settings-body::-webkit-scrollbar {
+    display: none;
   }
 }

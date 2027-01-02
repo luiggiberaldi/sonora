@@ -2005,7 +2005,15 @@ function renderLibrary() {
   if (!dom.libraryBody) return;
 
   dom.libraryTabs?.querySelectorAll("[data-library-tab]").forEach((btn) => {
-    btn.setAttribute("aria-pressed", String(btn.dataset.libraryTab === libraryTab));
+    const active = btn.dataset.libraryTab === libraryTab;
+    btn.setAttribute("aria-pressed", String(active));
+    if (active && typeof btn.scrollIntoView === "function") {
+      try {
+        btn.scrollIntoView({ inline: "center", block: "nearest", behavior: "smooth" });
+      } catch {
+        /* noop */
+      }
+    }
   });
 
   const query = libraryQuery.trim();

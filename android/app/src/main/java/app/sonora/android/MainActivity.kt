@@ -9,6 +9,7 @@ import android.app.PendingIntent
 import android.app.PictureInPictureParams
 import android.content.Context
 import android.content.Intent
+import android.content.res.Configuration
 import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.graphics.Color
@@ -187,10 +188,22 @@ class MainActivity : AppCompatActivity() {
             return try {
                 handler.post {
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                        if (::webView.isInitialized) {
+                            webView.evaluateJavascript(
+                                "document.body.classList.add('is-android-pip');",
+                                null
+                            )
+                        }
                         val params = PictureInPictureParams.Builder()
                             .setAspectRatio(Rational(16, 9))
                             .build()
-                        enterPictureInPictureMode(params)
+                        val entered = enterPictureInPictureMode(params)
+                        if (!entered && ::webView.isInitialized) {
+                            webView.evaluateJavascript(
+                                "document.body.classList.remove('is-android-pip');",
+                                null
+                            )
+                        }
                     }
                 }
                 true
@@ -1083,6 +1096,27 @@ class MainActivity : AppCompatActivity() {
             if (req != null) {
                 if (ok) req.grant(req.resources) else req.deny()
             }
+        }
+    }
+
+    override fun onPictureInPictureModeChanged(
+        isInPictureInPictureMode: Boolean,
+        newConfig: Configuration
+    ) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        if (::webView.isInitialized) {
+            val active = if (isInPictureInPictureMode) "true" else "false"
+            webView.evaluateJavascript(
+                "document.body.classList.toggle('is-android-pip', $active);" +
+                    "if($active){document.getElementById('vwOverlayQMenu')?.setAttribute('hidden','');" +
+                    "document.getElementById('vwQMenuBackdrop')?.setAttribute('hidden','');}",
+                null
+            )
+        }
+        if (isInPictureInPictureMode) {
+            window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        } else if (!keepScreenOnRequested && customFullscreenView == null) {
+            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         }
     }
 

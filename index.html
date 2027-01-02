@@ -246,7 +246,7 @@
           <form id="searchForm" class="search-bar search-bar--ytm" role="search" autocomplete="off">
             <span class="search-icon" data-icon="search" aria-hidden="true"></span>
             <label class="sr-only" for="searchInput">Buscar canciones, artistas o álbumes</label>
-            <input id="searchInput" name="q" type="search" placeholder="Buscar canciones, artistas, álbumes…" maxlength="80" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="search" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="searchSuggestDropdown">
+            <input id="searchInput" name="q" type="search" placeholder="Buscar música o artistas…" maxlength="80" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="search" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="searchSuggestDropdown">
             <button id="searchClear" class="search-clear" type="button" data-action="clear-search" aria-label="Limpiar búsqueda" hidden>
               <span data-icon="close"></span>
             </button>
@@ -330,7 +330,7 @@
         <header class="v-topbar" id="videoTopBar">
           <form class="v-global-search" id="videoGlobalSearchForm" autocomplete="off" role="search">
             <div class="v-global-search-box">
-              <input id="videoGlobalSearchInput" type="search" placeholder="Buscar videos, podcasts, canales…" maxlength="140" aria-label="Buscar videos" aria-autocomplete="list" aria-controls="videoSuggestDropdown">
+              <input id="videoGlobalSearchInput" type="search" placeholder="Buscar videos o canales…" maxlength="140" aria-label="Buscar videos" aria-autocomplete="list" aria-controls="videoSuggestDropdown">
               <button class="v-global-search-clear" id="videoGlobalSearchClear" type="button" aria-label="Limpiar búsqueda" hidden>×</button>
               <button class="v-global-search-submit" type="submit" aria-label="Buscar">
                 <span data-icon="search"></span>
@@ -1257,6 +1257,9 @@
                   <span data-icon="more"></span>
                 </button>
                 <div class="np-popover np-popover--more" id="npMoreMenu" role="menu" hidden>
+                  <button class="np-menu-item" id="npAlbumMenuBtn" type="button" data-action="np-open-album">
+                    <span data-icon="disc"></span><span>Ir al álbum</span>
+                  </button>
                   <button class="np-menu-item" id="npArtistMenuBtn" type="button" data-action="np-open-artist">
                     <span data-icon="users"></span><span>Ir al artista</span>
                   </button>

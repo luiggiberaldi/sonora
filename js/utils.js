@@ -28,6 +28,10 @@ export function fmtTime(totalSeconds) {
 let compactFormatter;
 export function fmtCount(n) {
   const value = Number(n) || 0;
+  if (value >= 1_000_000_000) {
+    const num = (value / 1_000_000_000).toFixed(1).replace(/\.0$/, "").replace(".", ",");
+    return `${num} MM`;
+  }
   try {
     compactFormatter ||= new Intl.NumberFormat("es", { notation: "compact", maximumFractionDigits: 1 });
     return compactFormatter.format(value);

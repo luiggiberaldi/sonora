@@ -1316,8 +1316,42 @@ async function loadVideoComments(videoId, page = 1) {
   }
 }
 
+function sanitizeVideoDescriptionText(rawText) {
+  let text = String(rawText || "");
+  if (!text) return "";
+  // NewPipe en Android entrega descripciones como HTML (&apos;, <a href="...">, <br>, etc.).
+  if (/<\/?[a-z][^>]*>|&(?:#\d+|#x[\da-f]+|[a-z]+);/i.test(text)) {
+    text = text
+      .replace(/<br\s*\/?>/gi, "\n")
+      .replace(/<\/(?:p|div|li|h[1-6])>/gi, "\n")
+      .replace(/<a\b[^>]*href=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi, (_m, href, label) => {
+        const cleanHref = String(href || "").trim();
+        const plainLabel = String(label || "").replace(/<[^>]+>/g, "").trim();
+        if (cleanHref && (!plainLabel || plainLabel.includes("…") || plainLabel.includes("...") || /^https?:\/\//i.test(plainLabel))) {
+          return cleanHref;
+        }
+        return plainLabel || cleanHref;
+      })
+      .replace(/<[^>]+>/g, "");
+    if (typeof document !== "undefined") {
+      const ta = document.createElement("textarea");
+      ta.innerHTML = text;
+      text = ta.value;
+    } else {
+      text = text
+        .replace(/&apos;|&#0*39;/gi, "'")
+        .replace(/&quot;|&#0*34;/gi, '"')
+        .replace(/&amp;/gi, "&")
+        .replace(/&lt;/gi, "<")
+        .replace(/&gt;/gi, ">")
+        .replace(/&nbsp;/gi, " ");
+    }
+  }
+  return text.replace(/\n{3,}/g, "\n\n").trim();
+}
+
 function formatVideoDescriptionHtml(rawText) {
-  const clean = String(rawText || "").trim();
+  const clean = sanitizeVideoDescriptionText(rawText);
   if (!clean) return `<span style="opacity:0.65">Sin descripción disponible.</span>`;
   let html = escapeHtml(clean);
 
