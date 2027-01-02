@@ -1764,6 +1764,23 @@
   width: min(280px, 84vw);
 }
 
+@media (max-width: 640px) {
+  .np-actions {
+    position: relative;
+  }
+
+  #npEqWrap {
+    position: static;
+  }
+
+  .np-popover--eq {
+    left: 0;
+    right: 0;
+    width: auto;
+    min-width: 0;
+  }
+}
+
 .np-popover-head {
   display: flex;
   align-items: center;

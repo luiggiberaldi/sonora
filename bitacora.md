@@ -936,3 +936,12 @@
 - Pulido visual Zona Video (`css/video.css` y copia Android): hoja inferior de calidades por encima de la barra móvil (`z-index: 950`) y botón de candado oculto en escritorio (`>= 761px`).
 **Casos y errores:** ninguno nuevo.
 **Verificación:** `node --check`, `npm run docs:check`, despliegue en Cloudflare Workers y re-verificación en vivo en el navegador (EQ rápido + 10 bandas + traducción bilingüe con *Otherside*).
+
+
+## 2027-01-01 — Ajuste de encuadre del Ecualizador rápido en móvil (S22 / pantallas ≤ 640 px)
+
+**Contexto:** en pantallas angostas como Galaxy S22 (360 px), el menú emergente de **Ecualizador rápido** (`#npEqMenu`) se abría pegado al borde derecho del botón `EQ` y se salía cortado por el lado izquierdo (`:cualizador rápido`).
+**Cambios:**
+- [css/player.css](css/player.css) (y copia sincronizada en `android/app/src/main/assets/www/css/player.css`): en `@media (max-width: 640px)`, `#npEqMenu` ahora se alinea de borde a borde con la fila de acciones (`.np-actions`, `left: 0; right: 0; width: auto`), quedando perfectamente centrado encima de los botones sin salirse por ningún lado.
+**Casos y errores:** ninguno nuevo.
+**Verificación:** sincronización Android aplicada; pendiente publicar versión o probar en S22 tras revisar si hay otro ajuste en móvil.
