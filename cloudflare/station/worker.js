@@ -1067,6 +1067,239 @@ async function handleAdminApi(request, env, url) {
   return json({ ok: false, error: "not_found" }, 404);
 }
 
+/* --------------------- Traducción IA de Letras (Workers AI) --------------------- */
+
+const TRANSLATE_LANG_NAMES = {
+  es: "Español (latinoamericano natural)",
+  en: "English (natural)",
+  pt: "Português (natural)",
+  fr: "Français (naturel)",
+  it: "Italiano (naturale)",
+  de: "Deutsch (natürlich)",
+  ja: "日本語 (自然)",
+  ko: "한국어 (자연스러운)",
+  "zh-CN": "简体中文 (自然)",
+  ru: "Русский (естественный)",
+};
+
+const TRANSLATABLE_LINE_RE = /[\p{L}\p{N}]/u;
+
+function langBase(code) {
+  return String(code || "").trim().toLowerCase().split("-")[0];
+}
+
+function parseAiJsonResponse(raw) {
+  if (!raw) return null;
+  if (typeof raw === "object" && Array.isArray(raw.translations)) return raw;
+  const text = String(raw || "").trim();
+  const tryParse = (s) => {
+    try {
+      const parsed = JSON.parse(s);
+      return parsed && typeof parsed === "object" ? parsed : null;
+    } catch {
+      return null;
+    }
+  };
+  let obj = tryParse(text);
+  if (obj) return obj;
+  // Extraer bloque JSON si vino envuelto en ```json ... ``` o texto alrededor
+  const start = text.indexOf("{");
+  const end = text.lastIndexOf("}");
+  if (start !== -1 && end > start) {
+    obj = tryParse(text.slice(start, end + 1));
+    if (obj) return obj;
+  }
+  return null;
+}
+
+async function runWorkersAiChunk(env, chunkTexts, targetCode, titleHint = "", { allowSmallFallback = false } = {}) {
+  const targetName = TRANSLATE_LANG_NAMES[targetCode] || "Español";
+  const numbered = chunkTexts.map((line, i) => `${i + 1}: ${line}`);
+  const systemPrompt =
+    `Eres un traductor literario y musical de élite especializado en letras de canciones. Tu prioridad es que suene 100% natural, fiel al sentido real y emotivo en ${targetName}, JAMÁS traducción literal palabra por palabra.\n` +
+    `Reglas estrictas:\n` +
+    `1. Traduce al idioma destino: ${targetName}, con ortografía y puntuación impecables (en español cierra siempre '¿...?' y '¡...!', nunca mezcles '¿' con '!').\n` +
+    `2. Interpreta modismos, jerga, phrasal verbs, metáforas y contracciones según el contexto real de la canción (ej. "How long will I slide?" -> "¿Cuánto tiempo seguiré cayendo?", "let me down" -> "me defraudes", "fall for you" -> "enamorarme de ti", "Separate my side, I don't / believe it's bad" -> "Apártame de esto, no / creo que esté mal").\n` +
+    `3. Si una frase está partida en dos versos seguidos, traduce primero la idea completa en tu cabeza y luego repártela de forma natural y gramaticalmente coherente entre esos mismos dos versos.\n` +
+    `4. NO incluyas números de línea ni comentarios en las traducciones.\n` +
+    `5. Devuelve ÚNICAMENTE un objeto JSON válido con este formato exacto: {"detectedLang":"en","translations":[...]} donde "translations" tiene EXACTAMENTE ${chunkTexts.length} elementos en el mismo orden que las entradas.`;
+
+  const userPayload = titleHint
+    ? `Canción: ${titleHint}\nVersos (${chunkTexts.length}):\n${numbered.join("\n")}`
+    : `Versos (${chunkTexts.length}):\n${numbered.join("\n")}`;
+
+  const models = allowSmallFallback
+    ? ["@cf/meta/llama-3.3-70b-instruct-fp8-fast", "@cf/meta/llama-3.1-8b-instruct-fast"]
+    : ["@cf/meta/llama-3.3-70b-instruct-fp8-fast"];
+
+  let lastErr = null;
+  for (const model of models) {
+    try {
+      const out = await env.AI.run(model, {
+        messages: [
+          { role: "system", content: systemPrompt },
+          { role: "user", content: userPayload },
+        ],
+        temperature: 0.2,
+        max_tokens: Math.min(2048, Math.max(512, chunkTexts.length * 56)),
+      });
+      const rawResp = out?.response ?? out?.choices?.[0]?.message?.content ?? null;
+      const parsed = parseAiJsonResponse(rawResp);
+      if (parsed && Array.isArray(parsed.translations) && parsed.translations.length === chunkTexts.length) {
+        const clean = parsed.translations.map((t) =>
+          String(t ?? "")
+            .replace(/^\s*\d+\s*[:.)\-]\s*/, "")
+            .replace(/\r?\n/g, " ")
+            .trim()
+        );
+        const detected = typeof parsed.detectedLang === "string" ? parsed.detectedLang.trim() : "";
+        return { translations: clean, detectedLang: detected, model };
+      }
+      lastErr = new Error(`line_count_mismatch:${parsed?.translations?.length ?? "null"}!=${chunkTexts.length}`);
+    } catch (err) {
+      lastErr = err;
+    }
+  }
+  throw lastErr || new Error("workers_ai_failed");
+}
+
+async function translateChunkAiAligned(env, chunkTexts, targetCode, titleHint, detectedCounts) {
+  try {
+    // Priorizar siempre Llama 3.3 70B; solo usar modelo pequeño si ya no se puede dividir más
+    const res = await runWorkersAiChunk(env, chunkTexts, targetCode, titleHint, {
+      allowSmallFallback: chunkTexts.length <= 6,
+    });
+    if (res.detectedLang) {
+      detectedCounts[res.detectedLang] = (detectedCounts[res.detectedLang] || 0) + chunkTexts.length;
+    }
+    return res.translations;
+  } catch (err) {
+    if (chunkTexts.length > 6) {
+      const mid = Math.floor(chunkTexts.length / 2);
+      const [left, right] = await Promise.all([
+        translateChunkAiAligned(env, chunkTexts.slice(0, mid), targetCode, titleHint, detectedCounts),
+        translateChunkAiAligned(env, chunkTexts.slice(mid), targetCode, titleHint, detectedCounts),
+      ]);
+      return [...left, ...right];
+    }
+    throw err;
+  }
+}
+
+async function handleTranslateLyricsAi(request, env) {
+  if (!env.AI) {
+    return json({ ok: false, error: "ai_not_configured" }, 503);
+  }
+  const body = await request.json().catch(() => null);
+  if (!body || typeof body !== "object") {
+    return json({ ok: false, error: "invalid_json" }, 400);
+  }
+  const target = String(body.target || "es").trim();
+  if (!TRANSLATE_LANG_NAMES[target]) {
+    return json({ ok: false, error: "unsupported_target" }, 400);
+  }
+  const rawLines = Array.isArray(body.lines) ? body.lines.slice(0, 300) : [];
+  if (!rawLines.length) {
+    return json({ ok: false, error: "empty_lines" }, 400);
+  }
+
+  const lines = rawLines.map((l) => String(l || "").replace(/\r?\n/g, " ").trim().slice(0, 400));
+  const titleHint = cleanText(body.title || "", 120);
+
+  // Caché global en Cloudflare Edge (30 días): 0 neuronas para canciones ya traducidas
+  const cacheSig = await sha256Hex(`v2|${target}|${lines.join("\n")}`);
+  const cacheKey = new Request(`https://sonora-lyrics-ai.internal/${cacheSig}`, { method: "GET" });
+  try {
+    const cachedRes = await caches.default.match(cacheKey);
+    if (cachedRes) {
+      const cachedJson = await cachedRes.json().catch(() => null);
+      if (cachedJson?.ok && Array.isArray(cachedJson.translations) && cachedJson.translations.length === lines.length) {
+        return json({ ...cachedJson, edgeCache: true });
+      }
+    }
+  } catch {
+    /* noop */
+  }
+
+  const workIndices = [];
+  for (let i = 0; i < lines.length; i++) {
+    if (lines[i] && TRANSLATABLE_LINE_RE.test(lines[i])) workIndices.push(i);
+  }
+  const translations = Array(lines.length).fill("");
+  if (!workIndices.length) {
+    return json({ ok: true, target, detectedLang: "", sameLanguage: false, provider: "workers-ai", translations });
+  }
+
+  // Bloques de hasta 16 versos para que Llama 3.3 70B conserve el contexto y alineación 1:1 sin caer al modelo 8B
+  const chunks = [];
+  let cur = [];
+  let curLen = 0;
+  for (const idx of workIndices) {
+    const len = lines[idx].length + 4;
+    if (cur.length && (cur.length >= 16 || curLen + len > 900)) {
+      chunks.push(cur);
+      cur = [];
+      curLen = 0;
+    }
+    cur.push(idx);
+    curLen += len;
+  }
+  if (cur.length) chunks.push(cur);
+
+  const detectedCounts = {};
+  try {
+    const results = await Promise.all(
+      chunks.map(async (chunkIndices) => {
+        const texts = chunkIndices.map((i) => lines[i]);
+        const trs = await translateChunkAiAligned(env, texts, target, titleHint, detectedCounts);
+        return { chunkIndices, trs };
+      })
+    );
+    for (const { chunkIndices, trs } of results) {
+      for (let i = 0; i < chunkIndices.length; i++) {
+        translations[chunkIndices[i]] = trs[i] || "";
+      }
+    }
+  } catch (err) {
+    console.error(JSON.stringify({ level: "warn", event: "translate_ai_failed", message: err?.message || String(err) }));
+    return json({ ok: false, error: "ai_unavailable" }, 502);
+  }
+
+  let detectedLang = "";
+  let bestCount = 0;
+  for (const [lang, count] of Object.entries(detectedCounts)) {
+    if (count > bestCount) {
+      bestCount = count;
+      detectedLang = lang;
+    }
+  }
+  const sameLanguage = Boolean(detectedLang && langBase(detectedLang) === langBase(target));
+  const payload = {
+    ok: true,
+    target,
+    detectedLang,
+    sameLanguage,
+    provider: "workers-ai",
+    translations,
+  };
+
+  try {
+    await caches.default.put(
+      cacheKey,
+      new Response(JSON.stringify(payload), {
+        headers: {
+          "Content-Type": "application/json; charset=utf-8",
+          "Cache-Control": "public, max-age=2592000",
+        },
+      })
+    );
+  } catch {
+    /* noop */
+  }
+
+  return json(payload);
+}
+
 /* ------------------------------ Entrypoint ------------------------------ */
 
 export default {
@@ -1139,6 +1372,9 @@ export default {
       }
       if (path === "/api/station/activate" && request.method === "POST") {
         return await handleActivateLicense(request, env);
+      }
+      if (path === "/api/station/translate-lyrics" && request.method === "POST") {
+        return await handleTranslateLyricsAi(request, env);
       }
       if (path.startsWith("/api/admin/")) {
         return await handleAdminApi(request, env, url);

@@ -7,6 +7,7 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.PictureInPictureParams
+import android.content.Context
 import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
@@ -50,6 +51,7 @@ import androidx.core.content.FileProvider
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import okhttp3.Request
 import org.json.JSONObject
 import java.io.File
@@ -60,6 +62,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var webView: WebView
     private var customFullscreenView: View? = null
     private var customFullscreenCallback: WebChromeClient.CustomViewCallback? = null
+    private var keepScreenOnRequested = false
     private val handler = Handler(Looper.getMainLooper())
     private var loaded = false
     private var pendingWebPermission: PermissionRequest? = null
@@ -131,8 +134,9 @@ class MainActivity : AppCompatActivity() {
 
         @JavascriptInterface
         fun setKeepScreenOn(enabled: Boolean) {
+            keepScreenOnRequested = enabled
             handler.post {
-                if (enabled) {
+                if (enabled || customFullscreenView != null) {
                     window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                 } else {
                     window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -228,6 +232,20 @@ class MainActivity : AppCompatActivity() {
                     }
                 }
                 true
+            } catch (_: Exception) {
+                false
+            }
+        }
+
+        @JavascriptInterface
+        fun isInPhoneCall(): Boolean {
+            return try {
+                val am = getSystemService(Context.AUDIO_SERVICE) as? android.media.AudioManager ?: return false
+                val mode = am.mode
+                mode == android.media.AudioManager.MODE_IN_CALL ||
+                    mode == android.media.AudioManager.MODE_IN_COMMUNICATION ||
+                    mode == android.media.AudioManager.MODE_RINGTONE ||
+                    (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && mode == android.media.AudioManager.MODE_CALL_SCREENING)
             } catch (_: Exception) {
                 false
             }
@@ -670,6 +688,10 @@ class MainActivity : AppCompatActivity() {
                     )
                     requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
                     window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                    val controller = WindowInsetsControllerCompat(window, window.decorView)
+                    controller.systemBarsBehavior =
+                        WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                    controller.hide(WindowInsetsCompat.Type.systemBars())
                 }
 
                 override fun onHideCustomView() {
@@ -683,7 +705,11 @@ class MainActivity : AppCompatActivity() {
                     }
                     customFullscreenCallback = null
                     requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
-                    window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                    val controller = WindowInsetsControllerCompat(window, window.decorView)
+                    controller.show(WindowInsetsCompat.Type.systemBars())
+                    if (!keepScreenOnRequested) {
+                        window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                    }
                 }
 
                 override fun onShowFileChooser(

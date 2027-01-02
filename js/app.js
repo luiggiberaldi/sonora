@@ -52,6 +52,7 @@ import {
   initViews,
   navigateTo,
   openArtistPage,
+  openTrackAlbum,
   showView,
 } from "./views.js";
 import {
@@ -253,6 +254,13 @@ function handleActionClick(event) {
     handleOfflineToggle(el);
   } else if (action === "dismiss-rec") {
     handleDismissRec(el);
+  } else if (action === "open-album") {
+    const track = resolveTrack(el.dataset.uid || "") || currentTrack();
+    if (track) {
+      const np = document.getElementById("nowPlaying");
+      if (np && np.open) np.close();
+      openTrackAlbum(track);
+    }
   } else if (action === "open-artist") {
     const rawArtist = el.dataset.artist || resolveTrack(el.dataset.uid || "")?.artist || "";
     const clean = String(rawArtist).replace(/\s*-\s*Topic$/i, "").trim();

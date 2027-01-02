@@ -2300,9 +2300,29 @@ function scheduleTrackError() {
 
 /* ---------------------------------- Eventos por deck --------------------------- */
 
+let cameraResumeTimer = null;
+let cameraResumeWindowAt = 0;
+let cameraResumeAttempts = 0;
+
+function clearCameraResume() {
+  if (cameraResumeTimer) {
+    clearTimeout(cameraResumeTimer);
+    cameraResumeTimer = null;
+  }
+}
+
+function isAndroidInPhoneCall() {
+  try {
+    return typeof window !== "undefined" && window.SonoraAndroid?.isInPhoneCall?.() === true;
+  } catch {
+    return false;
+  }
+}
+
 function bindDeckEvents(deck) {
   deck.addEventListener("play", () => {
     if (deck !== activeDeck) return;
+    clearCameraResume();
     resumeAudioContextIfNeeded();
     const p = state.player;
     p.playing = true;
@@ -2315,19 +2335,49 @@ function bindDeckEvents(deck) {
   deck.addEventListener("pause", () => {
     if (deck !== activeDeck) return;
     clearStallWatchdog({ resetRetries: false });
+    const p = state.player;
+    const wasPlaying = Boolean(p.playing);
+    const isManual = Date.now() - manualPauseAtMs <= 1200;
     if (!deck.ended) {
-      const isManual = Date.now() - manualPauseAtMs <= 1200;
       if (isManual) {
+        clearCameraResume();
+        cameraResumeAttempts = 0;
         logPlaybackEvent("pause-manual");
       } else {
         logPlaybackEvent("pause-unexpected", { reason: "system-or-focus" }, { flushNow: true });
       }
     }
-    const p = state.player;
     p.playing = false;
     p.buffering = false;
     emitPlayerState();
     notifySyncHost("pause");
+
+    // Si el usuario activó «Seguir sonando al grabar video», reanudar pausas externas
+    // causadas por foco de audio (cámara/otras apps), respetando siempre llamadas telefónicas.
+    if (!deck.ended && !isManual && wasPlaying && state.settings.keepPlayingOnCamera === true && !isAndroidInPhoneCall()) {
+      const now = Date.now();
+      if (now - cameraResumeWindowAt > 5000) {
+        cameraResumeWindowAt = now;
+        cameraResumeAttempts = 0;
+      }
+      if (cameraResumeAttempts < 3) {
+        cameraResumeAttempts += 1;
+        clearCameraResume();
+        const attemptNum = cameraResumeAttempts;
+        cameraResumeTimer = setTimeout(() => {
+          cameraResumeTimer = null;
+          if (deck !== activeDeck || !activeDeck.paused || activeDeck.ended) return;
+          if (Date.now() - manualPauseAtMs <= 1200) return;
+          if (state.settings.keepPlayingOnCamera !== true) return;
+          if (isAndroidInPhoneCall()) {
+            logPlaybackEvent("camera-keep-playing-skip-call");
+            return;
+          }
+          logPlaybackEvent("camera-keep-playing-resume", { attempt: attemptNum });
+          playAudio();
+        }, 180);
+      }
+    }
   });
 
   deck.addEventListener("playing", () => {

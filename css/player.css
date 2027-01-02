@@ -59,6 +59,25 @@
   min-width: 0;
 }
 
+.pb-link-btn {
+  max-width: 100%;
+  cursor: inherit;
+  transition: color 0.16s ease;
+}
+
+@media (min-width: 769px) {
+  .pb-link-btn.is-link {
+    cursor: pointer;
+  }
+
+  .pb-link-btn.is-link:hover,
+  .pb-link-btn.is-link:focus-visible {
+    color: var(--accent);
+    text-decoration: underline;
+    text-underline-offset: 2px;
+  }
+}
+
 .pb-title {
   color: var(--text);
   font-size: 0.88rem;
@@ -1642,6 +1661,37 @@
 }
 
 /* --------------------- Pantalla Completa UX (Artista tocable, EQ rápido, Más) --------------------- */
+
+.np-title-wrap {
+  margin: 0;
+}
+
+.np-title-btn {
+  display: inline;
+  max-width: 100%;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  letter-spacing: inherit;
+  line-height: inherit;
+  text-align: left;
+  cursor: default;
+  transition: color 0.16s ease;
+}
+
+.np-title-btn.is-link {
+  cursor: pointer;
+}
+
+.np-title-btn.is-link:hover,
+.np-title-btn.is-link:focus-visible {
+  color: var(--accent);
+  text-decoration: underline;
+  text-underline-offset: 4px;
+}
 
 .np-artist-btn {
   display: inline-block;

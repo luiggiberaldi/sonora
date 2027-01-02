@@ -3,6 +3,7 @@
 import {
   LRCLIB_BASE,
   LYRICS_FALLBACK_BASE,
+  STATION_API_URL,
   STORAGE_PREFIX,
   defaultBackendBase,
   isLocalSource,
@@ -159,7 +160,8 @@ export function normalizeLocal(raw) {
     title,
     artist,
     artistHandle: "",
-    album: "",
+    album: typeof raw?.album === "string" ? raw.album.trim() : "",
+    albumId: typeof raw?.albumId === "string" ? raw.albumId.trim() : "",
     artwork,
     artworkLarge: artwork,
     duration: Math.max(0, Math.round(Number(raw?.duration) || 0)),
@@ -394,9 +396,17 @@ export async function suggestSearch(query, { signal } = {}) {
   return items;
 }
 
+const COLLECTION_MEM_TTL_MS = 15 * 60 * 1000;
+const collectionMemCache = new Map();
+const artistMemCache = new Map();
+
 export async function fetchCollection(id, { signal } = {}) {
   const cid = String(id || "").trim();
   if (!cid) throw new ApiError("Falta el identificador de colección.", "http");
+  const hit = collectionMemCache.get(cid);
+  if (hit && Date.now() - hit.at < COLLECTION_MEM_TTL_MS) {
+    return hit.data;
+  }
   const params = new URLSearchParams({ id: cid });
   const response = await fetch(`${getBackendBase()}/api/collection?${params}`, {
     signal,
@@ -409,7 +419,7 @@ export async function fetchCollection(id, { signal } = {}) {
   const tracks = (Array.isArray(data?.tracks) ? data.tracks : [])
     .map(normalizeLocal)
     .filter((track) => track.id && track.streamUrl);
-  return {
+  const result = {
     id: String(data?.id || cid),
     kind: data?.kind === "album" ? "album" : "playlist",
     title: String(data?.title || "Colección"),
@@ -419,11 +429,22 @@ export async function fetchCollection(id, { signal } = {}) {
     artwork: String(data?.artwork || ""),
     tracks,
   };
+  if (collectionMemCache.size >= 40) {
+    const firstKey = collectionMemCache.keys().next().value;
+    if (firstKey !== undefined) collectionMemCache.delete(firstKey);
+  }
+  collectionMemCache.set(cid, { at: Date.now(), data: result });
+  return result;
 }
 
 export async function fetchArtistProfile(name, { signal } = {}) {
   const clean = String(name || "").replace(/\s*-\s*Topic$/i, "").trim();
   if (!clean) throw new ApiError("Falta el nombre del artista.", "http");
+  const cacheKey = clean.toLowerCase();
+  const hit = artistMemCache.get(cacheKey);
+  if (hit && Date.now() - hit.at < COLLECTION_MEM_TTL_MS) {
+    return hit.data;
+  }
   const params = new URLSearchParams({ name: clean });
   const response = await fetch(`${getBackendBase()}/api/artist?${params}`, {
     signal,
@@ -438,13 +459,19 @@ export async function fetchArtistProfile(name, { signal } = {}) {
     .filter((track) => track.id && track.streamUrl);
   const albums = (Array.isArray(data?.albums) ? data.albums : []).map(normalizeCollection).filter(Boolean);
   const singles = (Array.isArray(data?.singles) ? data.singles : []).map(normalizeCollection).filter(Boolean);
-  return {
+  const result = {
     name: String(data?.name || clean),
     artwork: String(data?.artwork || albums[0]?.artwork || songs[0]?.artwork || ""),
     songs,
     albums,
     singles,
   };
+  if (artistMemCache.size >= 40) {
+    const firstKey = artistMemCache.keys().next().value;
+    if (firstKey !== undefined) artistMemCache.delete(firstKey);
+  }
+  artistMemCache.set(cacheKey, { at: Date.now(), data: result });
+  return result;
 }
 
 /* ------------------- Caché local de catálogo y backoff 429 ------------------ */
@@ -1303,7 +1330,7 @@ export async function fetchLyrics(track, { signal, bypassCache = false } = {}) {
 
 /* -------------------------- Traducción de letras ---------------------------- */
 
-export const LYRICS_TRANSLATION_CACHE_NAME = "sonora-lyrics-translations-v1";
+export const LYRICS_TRANSLATION_CACHE_NAME = "sonora-lyrics-translations-v3";
 const LYRICS_TRANSLATION_TTL_MS = 45 * 24 * 60 * 60 * 1000;
 
 export const LYRICS_TRANSLATION_LANGUAGES = [
@@ -1479,9 +1506,35 @@ export async function translateLyrics(track, lines, targetLang = "es", { signal 
   }
 
   const cached = await getCachedLyricsTranslation(track, targetLang, cleanLines);
-  if (cached) return { ...cached, fromCache: true };
+  if (cached && (cached.provider === "workers-ai" || (typeof navigator !== "undefined" && navigator.onLine === false))) {
+    return { ...cached, fromCache: true };
+  }
 
-  // 1) Backend local (PC/Web o Android): sin CORS, con respaldo automático MyMemory
+  // 1) Estación Sonora IA (Cloudflare Workers AI): traducción natural e idiomática (no literal)
+  if (STATION_API_URL) {
+    try {
+      const titleHint = track?.title
+        ? `${track.title}${track.artist ? ` - ${track.artist}` : ""}`.slice(0, 120)
+        : "";
+      const aiRes = await fetch(`${STATION_API_URL.replace(/\/+$/, "")}/api/station/translate-lyrics`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Accept: "application/json" },
+        body: JSON.stringify({ lines: cleanLines, target: targetLang, title: titleHint }),
+        signal,
+      });
+      if (aiRes.ok) {
+        const aiData = await aiRes.json();
+        if (aiData?.ok && Array.isArray(aiData.translations) && aiData.translations.length === cleanLines.length) {
+          await saveCachedLyricsTranslation(track, targetLang, cleanLines, aiData);
+          return aiData;
+        }
+      }
+    } catch (err) {
+      if (err?.name === "AbortError" || signal?.aborted) throw err;
+    }
+  }
+
+  // 2) Respaldo backend local (PC/Web o Android): Google Translate -> MyMemory
   try {
     const res = await fetch(`${getBackendBase()}/api/translate-lyrics`, {
       method: "POST",
@@ -1500,7 +1553,7 @@ export async function translateLyrics(track, lines, targetLang = "es", { signal 
     if (err?.name === "AbortError" || signal?.aborted) throw err;
   }
 
-  // 2) Respaldo directo en navegador si el backend no tiene el endpoint aún
+  // 3) Respaldo directo en navegador si el backend no tiene el endpoint aún
   const direct = await translateLyricsDirectBrowser(cleanLines, targetLang, signal);
   await saveCachedLyricsTranslation(track, targetLang, cleanLines, direct);
   return direct;

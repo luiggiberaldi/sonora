@@ -349,6 +349,7 @@ export function showVideoView(viewName) {
     ? viewName
     : "video-home";
   videoState.view = valid;
+  document.body.dataset.videoView = valid;
   if (valid !== "video-watch" && valid !== "video-channel") {
     writeStoredString(LAST_VIEW_KEY, valid);
   }
@@ -1801,9 +1802,23 @@ export function initVideoZone() {
     dockObserver.observe(stageSlot);
   }
 
-  // Controles de barra inferior (seek + volumen)
+  // Controles de barra inferior (seek con vista previa + volumen)
   const seekRange = document.getElementById("vwSeekRange");
+  const seekTooltip = document.getElementById("vwSeekTooltip");
   let draggingSeek = false;
+  const updateSeekTooltip = () => {
+    if (!seekRange || !seekTooltip) return;
+    const dur = videoEl?.duration || videoState.currentVideo?.duration || 0;
+    if (dur <= 0) return;
+    const pct = Math.max(0, Math.min(100, Number(seekRange.value) || 0));
+    const target = (pct / 100) * dur;
+    seekTooltip.textContent = fmtTime(target);
+    seekTooltip.style.left = `${Math.max(8, Math.min(92, pct))}%`;
+    seekTooltip.classList.add("is-visible");
+  };
+  const hideSeekTooltip = () => {
+    seekTooltip?.classList.remove("is-visible");
+  };
   seekRange?.addEventListener("input", () => {
     draggingSeek = true;
     const dur = videoEl?.duration || videoState.currentVideo?.duration || 0;
@@ -1811,12 +1826,47 @@ export function initVideoZone() {
       const target = (Number(seekRange.value) / 100) * dur;
       const timeEl = document.getElementById("vwCtrlTime");
       if (timeEl) timeEl.textContent = `${fmtTime(target)} / ${fmtTime(dur)}`;
+      updateSeekTooltip();
     }
   });
   seekRange?.addEventListener("change", () => {
     const dur = videoEl?.duration || videoState.currentVideo?.duration || 0;
     if (dur > 0) seekVideoTo((Number(seekRange.value) / 100) * dur);
     draggingSeek = false;
+    hideSeekTooltip();
+  });
+  seekRange?.addEventListener("pointerup", hideSeekTooltip);
+  seekRange?.addEventListener("touchend", hideSeekTooltip, { passive: true });
+  seekRange?.addEventListener("pointercancel", hideSeekTooltip);
+
+  // Candado anti-toques (bloqueo de pantalla durante videos largos)
+  let lockQuietTimer = null;
+  const lockOverlayEl = document.getElementById("vwLockOverlay");
+  const setStageLocked = (locked) => {
+    if (!stageEl) return;
+    stageEl.classList.toggle("is-locked", locked);
+    stageEl.classList.remove("is-lock-quiet");
+    if (lockOverlayEl) lockOverlayEl.hidden = !locked;
+    clearTimeout(lockQuietTimer);
+    if (locked) {
+      lockQuietTimer = setTimeout(() => {
+        stageEl.classList.add("is-lock-quiet");
+      }, 2200);
+    } else {
+      wakeControls();
+    }
+  };
+  lockOverlayEl?.addEventListener("click", (ev) => {
+    if (ev.target.closest("#vwUnlockBtn")) {
+      setStageLocked(false);
+      toast("Pantalla desbloqueada.");
+      return;
+    }
+    stageEl?.classList.remove("is-lock-quiet");
+    clearTimeout(lockQuietTimer);
+    lockQuietTimer = setTimeout(() => {
+      stageEl?.classList.add("is-lock-quiet");
+    }, 2400);
   });
 
   document.getElementById("vwCtrlVolume")?.addEventListener("input", (ev) => {
@@ -2299,21 +2349,45 @@ export function initVideoZone() {
       return;
     }
 
-    if (ev.target.closest("#vwCtrlPlay") || ev.target.closest("#vwTapCenter")) {
+    if (ev.target.closest("#vwCtrlPlay") || ev.target.closest("#vwCenterPlay")) {
       toggleVideoPlay();
       wakeControls();
       return;
     }
 
-    if (ev.target.closest("#vwCtrlBack10")) {
+    if (ev.target.closest("#vwTapCenter")) {
+      if (window.innerWidth <= 760) {
+        // En móvil, 1 toque en el video solo muestra u oculta controles (como YouTube móvil)
+        if (stageEl?.classList.contains("is-idle")) {
+          wakeControls();
+        } else if (isVideoPlaying()) {
+          clearTimeout(idleTimer);
+          stageEl?.classList.add("is-idle");
+        } else {
+          wakeControls();
+        }
+      } else {
+        toggleVideoPlay();
+        wakeControls();
+      }
+      return;
+    }
+
+    if (ev.target.closest("#vwCtrlBack10") || ev.target.closest("#vwCenterBack10")) {
       seekVideoBy(-10);
       wakeControls();
       return;
     }
 
-    if (ev.target.closest("#vwCtrlFwd10")) {
+    if (ev.target.closest("#vwCtrlFwd10") || ev.target.closest("#vwCenterFwd10")) {
       seekVideoBy(10);
       wakeControls();
+      return;
+    }
+
+    if (ev.target.closest("#vwLockBtn")) {
+      setStageLocked(true);
+      toast("Pantalla bloqueada. Toca para desbloquear.");
       return;
     }
 
@@ -2368,12 +2442,28 @@ export function initVideoZone() {
       return;
     }
 
+    const closeQMenu = () => {
+      const menu = document.getElementById("vwOverlayQMenu");
+      const backdrop = document.getElementById("vwQMenuBackdrop");
+      if (menu) menu.hidden = true;
+      if (backdrop) backdrop.hidden = true;
+      stageEl?.classList.remove("is-menu-open");
+      document.getElementById("vwOverlayQBtn")?.setAttribute("aria-expanded", "false");
+    };
+
+    if (ev.target.closest("#vwQMenuBackdrop") || ev.target.closest("#vwQMenuCloseBtn")) {
+      closeQMenu();
+      return;
+    }
+
     const qBtn = ev.target.closest("#vwOverlayQBtn") || ev.target.closest("#vwActionQualityBtn");
     if (qBtn) {
       const menu = document.getElementById("vwOverlayQMenu");
+      const backdrop = document.getElementById("vwQMenuBackdrop");
       if (menu) {
         const nextOpen = menu.hidden;
         menu.hidden = !nextOpen;
+        if (backdrop) backdrop.hidden = !nextOpen;
         stageEl?.classList.toggle("is-menu-open", nextOpen);
         document.getElementById("vwOverlayQBtn")?.setAttribute("aria-expanded", String(nextOpen));
       }
@@ -2385,10 +2475,7 @@ export function initVideoZone() {
     if (qItem) {
       const q = qItem.dataset.videoQ || "recommended";
       setVideoQuality(q);
-      const menu = document.getElementById("vwOverlayQMenu");
-      if (menu) menu.hidden = true;
-      stageEl?.classList.remove("is-menu-open");
-      document.getElementById("vwOverlayQBtn")?.setAttribute("aria-expanded", "false");
+      closeQMenu();
       renderWatchDetails();
       return;
     }
@@ -2583,6 +2670,8 @@ export function initVideoZone() {
     }
     const playBtn = playerEl("vwCtrlPlay");
     if (playBtn) playBtn.innerHTML = icon(playing ? "pause" : "play");
+    const centerPlayBtn = playerEl("vwCenterPlay");
+    if (centerPlayBtn) centerPlayBtn.innerHTML = icon(playing ? "pause" : "play");
     updateMiniVideoPlayer();
   });
   on("video:autoplayblocked", () => {

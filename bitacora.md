@@ -861,6 +861,17 @@
 **Casos y errores:** mejora directa de resiliencia de reproducción en PC.
 **Verificación:** `py_compile`, `node --check`, `npm test` (`24/24` core + `6/6` Video/Android en verde) y `npm run docs:check` (0 errores). Publicado tag `v1.1.11`.
 
+## 2026-12-31 — Opción «Seguir sonando al grabar video» en Ajustes → Sonido (`v1.1.12`)
+
+**Contexto:** el dueño pidió poder seguir escuchando música en el móvil al abrir la cámara para grabar video sin que Android pause la canción, y dejarlo publicado para auto-update.
+**Cambios:**
+- Android ([MainActivity.kt](android/app/src/main/java/app/sonora/android/MainActivity.kt)): añadido `@JavascriptInterface fun isInPhoneCall(): Boolean` usando `AudioManager.mode` para que las llamadas telefónicas siempre pausen la música aunque el modo esté activo.
+- Estado y audio ([js/store.js](js/store.js), [js/audio.js](js/audio.js)): nuevo ajuste `keepPlayingOnCamera` (apagado por defecto) y auto-reanudado seguro (180 ms, máx. 3 intentos en 5 s, sin interferir con pausas manuales ni llamadas) registrado en la Caja Negra (`camera-keep-playing-resume`).
+- Ajustes ([index.html](index.html), [js/overlays.js](js/overlays.js)): nuevo interruptor **Seguir sonando al grabar video** en **Ajustes → Sonido**.
+- Versión `1.1.12` (`versionCode = 10112`): alineada con `tools/bump_version.py 1.1.12` y publicada en GitHub Releases (APK + Windows `.exe` + `latest.json`).
+**Casos y errores:** ninguno nuevo.
+**Verificación:** `python3 tools/bump_version.py --check`, `node --check js/store.js js/audio.js js/overlays.js`, `npm test` (`30/30`) y `npm run docs:check` con `android/app/src/main/assets/www/` sincronizado. *No verificado:* prueba física en teléfono Android grabando video con la cámara.
+
 ## 2027-01-01 — Traducción bilingüe de letras en 1 toque (Web, PC y Android)
 
 **Contexto:** el dueño pidió poder traducir las letras de cualquier canción a otros idiomas de forma fácil y precisa, viendo la letra original arriba y la traducción más suave debajo, gratis sin configurar cuentas ni claves, con botón directo en Letras y menú redondeado de idiomas.
@@ -873,10 +884,55 @@
 
 ## 2027-01-01 — Corrección del bucle de actualización y publicación `v1.1.13`
 
-**Contexto:** el diálogo «Actualizar Sonora» volvía a aparecer en bucle al cerrarlo con `✕`, al actualizar o al recargar (porque el release `v1.1.12` en GitHub conservaba `1.1.11` internamente y cerrar con `✕` no silenciaba la versión).
+**Contexto:** el diálogo «Actualizar Sonora» volvía a aparecer en bucle al cerrarlo con `✕`, al actualizar o al recargar (porque cerrar con `✕` no silenciaba la versión y en local seguía corriendo `v1.1.11` frente a `v1.1.12` en GitHub).
 **Cambios:**
 - `js/updater.js` (y copia Android): cerrar el diálogo con `✕`, `Escape`, clic fuera o iniciar la actualización ahora silencia correctamente esa versión (`KEY_DISMISSED`), se evita reabrirlo varias veces en la misma sesión y se sincroniza `currentVersion` con la versión real reportada por `/api/updater/status` en `server/app.py`.
 - `sw.js`: actualizada versión de caché a `sonora-v1.1.13-r1` para refrescar el shell sin restos viejos.
 - Versión alineada a `1.1.13` con `python tools/bump_version.py 1.1.13` en `package.json`, `js/config.js`, `android/app/src/main/assets/www/js/config.js`, `server/app.py`, `android/app/build.gradle.kts` e `instalador-windows.iss`, y sincronizados todos los activos web de Android.
 **Casos y errores:** ninguno nuevo.
-**Verificación:** `python tools/bump_version.py --check`, `node --check js/updater.js`, `python -m py_compile server/app.py`, `node scripts/test-core.mjs` y `npm run docs:check`.
+**Verificación:** `python tools/bump_version.py --check`, `node --check js/updater.js`, `python -m py_compile server/app.py`, `npm test` (`30/30`) y `npm run docs:check`.
+
+## 2027-01-01 — Traducción natural e idiomática de letras con IA (Cloudflare Workers AI)
+
+**Contexto:** el dueño pidió traducciones más certeras y naturales (no literales, especialmente inglés → español) sin tener que configurar claves en cada dispositivo.
+**Cambios:**
+- Estación Sonora ([cloudflare/station/worker.js](cloudflare/station/worker.js), desplegado en vivo en `sonora-station` con binding `AI` y trazas activas): agregado endpoint `POST /api/station/translate-lyrics` usando `@cf/meta/llama-3.3-70b-instruct-fp8-fast` (con respaldo `@cf/meta/llama-3.1-8b-instruct-fast`), prompt especializado en letras (modismos, jerga, phrasal verbs y oraciones partidas entre versos), verificación estricta de alineación 1:1 y caché global en Cloudflare Edge (30 días, 0 neuronas para canciones ya traducidas).
+- Cliente Sonora ([js/api.js](js/api.js), [js/overlays.js](js/overlays.js) y copias sincronizadas en `android/app/src/main/assets/www/`): `translateLyrics` consulta primero Estación Sonora IA, guarda en caché offline `sonora-lyrics-translations-v2` (45 días), muestra etiqueta `IA · ES` y cae automáticamente al traductor local (Google → MyMemory) si el cupo o red fallan.
+- Documentación: actualizada [docs/ESTADO-ACTUAL.md](docs/ESTADO-ACTUAL.md).
+**Casos y errores:** ninguno nuevo.
+**Verificación:** prueba real en vivo contra `https://sonora-station.luiggiberaldi94.workers.dev/api/station/translate-lyrics` con modismos y frases partidas (6/6 alineadas, traducción natural), `node --check`, `npm test` (30/30) y `npm run docs:check`.
+
+
+## 2027-01-01 — Título tocable al álbum y artista tocable desde el reproductor y menú contextual
+
+**Contexto:** el dueño pidió poder pulsar el nombre de la canción para ir a su álbum oficial y el nombre del artista para abrir su Página de Artista de Música desde la barra inferior en PC, desde Pantalla Completa (PC y móvil) y desde el menú de tres puntos (`⋮`), manteniendo la barra inferior de celular para abrir Pantalla Completa.
+**Cambios:**
+- Backend PC y API cliente (`server/app.py`, `js/api.js`): `_parse_ytm_list_item` y `_ytm_browse_collection` ahora conservan `albumId` (`MPREb_…`) en cada pista, y `normalizeLocal` preserva tanto `album` como `albumId`.
+- Interfaz y estilos (`index.html`, `css/player.css`, `js/icons.js`): `#pbTitle`, `#pbArtist` y `#npTitle` convertidos en botones con subrayado suave al pasar el ratón en PC (sin alterar la tipografía ni el comportamiento táctil en pantallas pequeñas `<= 768px`), más nuevo ícono `disc` para el menú `⋮`.
+- Navegación inteligente (`js/views.js`, `js/overlays.js`, `js/app.js`): agregada `openTrackAlbum(track)` que abre el álbum al instante si la pista ya trae `albumId`, o limpia el título (quitando etiquetas como `(Official Music Video)` o `[HD]`) para localizar el álbum oficial en YouTube Music con caché en memoria; si es un tema suelto/remix sin álbum, abre automáticamente la Página de Artista con un aviso breve. Añadida también la opción **Ir al álbum** en el menú `⋮` y regreso limpio (`← Volver`) a la vista anterior.
+- Sincronización Android y documentación: copiados los archivos web actualizados a `android/app/src/main/assets/www/` y actualizada [docs/ESTADO-ACTUAL.md](docs/ESTADO-ACTUAL.md).
+**Casos y errores:** ninguno nuevo.
+**Verificación:** `python -m py_compile server/app.py`, `node --check` en los 5 módulos JS modificados, prueba real en vivo de resolución de álbum para *Red Hot Chili Peppers – Scar Tissue* (`Californication (Deluxe Version)`, 18 pistas, `albumId: MPREb_9zDg9WFf7KR`), `npm test` y `npm run docs:check`. Compilación de APK Android y ejecutable `.exe` no verificadas en esta sesión.
+
+
+## 2027-01-01 — Corrección de perfil de artista + Estabilidad y UX móvil de Zona Video
+
+**Contexto:** al probar en vivo la navegación al artista se detectó un error previo que congelaba la Página de Artista (`collectionsShelfHtml is not defined`) y recortaba títulos largos en la barra inferior; luego el dueño pidió revisar y corregir los problemas de reproducción de video en móvil junto con mejoras de UI/UX estilo YouTube móvil.
+**Cambios:**
+- Página de Artista y barra inferior (`js/views.js`, `js/api.js`, `server/app.py`, `index.html`, `css/player.css`): corregida la llamada `collectionsShelfHtml` → `collectionCardsHtml`, paralelizadas las búsquedas de canciones y álbumes en `_ytm_browse_artist`, añadido caché en memoria de cliente (15 min) para artistas y álbumes, y restaurados `#pbTitle` / `#pbArtist` a `<span>` para eliminar recortes en títulos largos.
+- Reproducción móvil en Zona Video (`js/video-player.js`, `android/app/src/main/java/app/sonora/android/MainActivity.kt`): protección contra video mudo en modo dual si el navegador bloquea `<audio>`, sincronización bidireccional de buffering (`waiting`/`playing`/`error` en `audioEl`), vigilante anti-atasco de 12 s con bajada automática de calidad (`720p → 480p → 360p` combinada), pantalla completa web en iOS cuando hay modo dual, y modo inmersivo real en Android (`WindowInsetsControllerCompat`) preservando `FLAG_KEEP_SCREEN_ON` al volver a vertical.
+- UI/UX móvil estilo YouTube (`index.html`, `css/video.css`, `js/video-views.js`, `js/icons.js`): 1 toque en móvil muestra/oculta controles sin pausar por accidente, controles centrales grandes (`-10s`, Play/Pausa, `+10s`), menú de Calidad y Velocidad en hoja inferior redondeada (`<= 760px`), botones táctiles de `40 px`, vista previa flotante del tiempo al arrastrar la barra, buscador oculto en `video-watch` móvil para liberar espacio y candado anti-toques (`#vwLockBtn` / `#vwUnlockBtn`).
+- Sincronización Android y documentación: sincronizados todos los activos web en `android/app/src/main/assets/www/` y actualizada [docs/ESTADO-ACTUAL.md](docs/ESTADO-ACTUAL.md).
+**Casos y errores:** ninguno nuevo.
+**Verificación:** `node --check`, `node scripts/test-core.mjs` (24/24 en verde), `node scripts/docs-check.mjs`, prueba en vivo del navegador para Álbum/Artista (5/5) y verificación en vivo de Zona Video móvil (`390×844`) y escritorio (`1280×800`). Compilación de APK Android nativa (`MainActivity.kt`) no verificada en esta sesión.
+
+
+## 2027-01-01 — Corrección de Ecualizador rápido y mejora de traducción IA (Llama 3.3 70B)
+
+**Contexto:** al verificar el Ecualizador rápido y la traducción de letras en vivo, se detectó que pulsar un perfil en el Ecualizador rápido fallaba (`preset.bands is not iterable`, ya que los perfiles usan `gains`) y que en canciones largas la traducción caía al modelo 8B pequeño produciendo frases literales o con signos mal cerrados.
+**Cambios:**
+- Ecualizador rápido (`js/overlays.js` y copia Android): corregida lectura `preset.gains` y desactivación automática de `pureMode` al elegir un perfil para que el cambio se escuche de inmediato.
+- Traducción IA (`cloudflare/station/worker.js`, `js/api.js` y copia Android): bloques reducidos a 16 versos priorizando siempre `@cf/meta/llama-3.3-70b-instruct-fp8-fast` (dividiendo en 70B antes de recurrir a 8B), prompt reforzado contra traducciones literales y signos mal cerrados, caché edge actualizado a `v2` y caché local `sonora-lyrics-translations-v3` (con actualización automática de traducciones antiguas no-IA cuando hay conexión).
+- Pulido visual Zona Video (`css/video.css` y copia Android): hoja inferior de calidades por encima de la barra móvil (`z-index: 950`) y botón de candado oculto en escritorio (`>= 761px`).
+**Casos y errores:** ninguno nuevo.
+**Verificación:** `node --check`, `npm run docs:check`, despliegue en Cloudflare Workers y re-verificación en vivo en el navegador (EQ rápido + 10 bandas + traducción bilingüe con *Otherside*).

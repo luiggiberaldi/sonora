@@ -22,6 +22,9 @@ let syncController = null;
 let applyingSync = false;
 let progressTimer = null;
 let dualSyncTimer = null;
+let stallWatchdogTimer = null;
+let audioBufferingPausedVideo = false;
+let fallbackTriedQualities = new Set();
 let loadSeq = 0;
 let pinnedOnTop = false;
 let docPipWin = null;
@@ -181,9 +184,74 @@ export function playPrevHistoryVideo() {
   return false;
 }
 
+function clearStallWatchdog() {
+  if (stallWatchdogTimer) {
+    clearTimeout(stallWatchdogTimer);
+    stallWatchdogTimer = null;
+  }
+}
+
+function tryAutoQualityFallback(reason = "error") {
+  if (!videoEl || !videoState.currentVideo || currentOfflineObjectUrl) return false;
+  const curH = activeQualityObj?.height || 1080;
+  const curQ = String(activeQualityObj?.quality || "").toLowerCase();
+  if (curQ) fallbackTriedQualities.add(curQ);
+
+  const ladder = reason === "audio_error" ? ["360p"] : ["720p", "480p", "360p"];
+  const nextQ = ladder.find((q) => {
+    const h = Number(q.replace(/[^0-9]/g, "")) || 360;
+    return (reason === "audio_error" || h < curH) && !fallbackTriedQualities.has(q);
+  });
+  if (!nextQ) return false;
+
+  fallbackTriedQualities.add(nextQ);
+  clearStallWatchdog();
+  const pos = Number.isFinite(videoEl.currentTime) ? videoEl.currentTime : 0;
+  const nextObj = pickQualityFromList(videoState.availableQualities, nextQ);
+  if (nextQ === "360p") nextObj.videoOnly = false;
+  const seq = ++loadSeq;
+  loadMediaSource({
+    videoId: videoState.currentVideo.id,
+    qualityObj: nextObj,
+    resumeSec: pos,
+    autoPlay: true,
+    seq,
+  });
+  toast(
+    nextQ === "360p"
+      ? "Cambiando a 360p (pista combinada) para mantener el video fluido…"
+      : `Bajando automáticamente a ${nextQ} para evitar cortes…`,
+    "info",
+    2600
+  );
+  emit("video:info", { video: videoState.currentVideo, qualities: videoState.availableQualities });
+  return true;
+}
+
+function armStallWatchdog() {
+  clearStallWatchdog();
+  if (!videoState.currentVideo || currentOfflineObjectUrl) return;
+  const expectedSeq = loadSeq;
+  stallWatchdogTimer = setTimeout(() => {
+    if (expectedSeq !== loadSeq || !videoEl || !videoState.currentVideo) return;
+    const videoStuck = !videoEl.paused && videoEl.readyState < 3;
+    const audioStuck = dualMode && audioEl && !audioEl.paused && audioEl.readyState < 3;
+    if (videoStuck || audioStuck || audioBufferingPausedVideo) {
+      if (!tryAutoQualityFallback("stall")) {
+        try {
+          const cur = videoEl.currentTime || 0;
+          videoEl.currentTime = Math.max(0, cur - 0.1);
+          playActiveMedia();
+        } catch { /* noop */ }
+      }
+    }
+  }, 12000);
+}
+
 function playActiveMedia() {
   if (!videoEl) return;
   pauseMusicIfPlaying();
+  audioBufferingPausedVideo = false;
   const p = videoEl.play();
   if (p && typeof p.catch === "function") {
     p.catch((err) => {
@@ -197,11 +265,22 @@ function playActiveMedia() {
       try { audioEl.currentTime = videoEl.currentTime || 0; } catch { /* noop */ }
     }
     audioEl.playbackRate = videoEl.playbackRate || 1;
-    audioEl.play().catch(() => {});
+    const ap = audioEl.play();
+    if (ap && typeof ap.catch === "function") {
+      ap.catch((err) => {
+        if (err?.name === "NotAllowedError") {
+          // Evita que el video corra mudo si el navegador móvil bloqueó la pista de audio
+          try { videoEl.pause(); } catch { /* noop */ }
+          emit("video:autoplayblocked");
+        }
+      });
+    }
   }
 }
 
 function pauseActiveMedia() {
+  clearStallWatchdog();
+  audioBufferingPausedVideo = false;
   if (videoEl) videoEl.pause();
   if (audioEl) audioEl.pause();
 }
@@ -260,6 +339,11 @@ export function initVideoPlayer(el, companionAudioEl = null) {
   videoEl.addEventListener("waiting", () => {
     if (dualMode && audioEl && !audioEl.paused) audioEl.pause();
     emit("video:buffering", { buffering: true });
+    armStallWatchdog();
+  });
+
+  videoEl.addEventListener("stalled", () => {
+    if (!videoEl.paused) armStallWatchdog();
   });
 
   videoEl.addEventListener("loadeddata", () => {
@@ -272,14 +356,47 @@ export function initVideoPlayer(el, companionAudioEl = null) {
   });
 
   videoEl.addEventListener("playing", () => {
+    clearStallWatchdog();
+    audioBufferingPausedVideo = false;
     if (dualMode && audioEl && audioEl.paused) {
       try { audioEl.currentTime = videoEl.currentTime || 0; } catch { /* noop */ }
       audioEl.playbackRate = Number(videoState.settings.speed || 1) || 1;
-      audioEl.play().catch(() => {});
+      audioEl.play().catch((err) => {
+        if (err?.name === "NotAllowedError") {
+          try { videoEl.pause(); } catch { /* noop */ }
+          emit("video:autoplayblocked");
+        }
+      });
     }
     emit("video:buffering", { buffering: false });
     emit("video:frameready");
   });
+
+  if (audioEl) {
+    audioEl.addEventListener("waiting", () => {
+      if (!dualMode || !videoEl || videoEl.paused) return;
+      audioBufferingPausedVideo = true;
+      videoEl.pause();
+      emit("video:buffering", { buffering: true });
+      armStallWatchdog();
+    });
+    audioEl.addEventListener("stalled", () => {
+      if (dualMode && !audioEl.paused) armStallWatchdog();
+    });
+    audioEl.addEventListener("playing", () => {
+      clearStallWatchdog();
+      if (dualMode && audioBufferingPausedVideo && videoEl && videoEl.paused) {
+        audioBufferingPausedVideo = false;
+        try { videoEl.currentTime = audioEl.currentTime || 0; } catch { /* noop */ }
+        videoEl.play().catch(() => {});
+        emit("video:buffering", { buffering: false });
+      }
+    });
+    audioEl.addEventListener("error", () => {
+      if (!dualMode || !videoState.currentVideo) return;
+      tryAutoQualityFallback("audio_error");
+    });
+  }
 
   videoEl.addEventListener("seeking", () => {
     if (dualMode && audioEl && Number.isFinite(videoEl.currentTime)) {
@@ -337,6 +454,8 @@ export function initVideoPlayer(el, companionAudioEl = null) {
   });
 
   videoEl.addEventListener("error", () => {
+    clearStallWatchdog();
+    if (tryAutoQualityFallback("video_error")) return;
     emit("video:error", { message: "No se pudo reproducir en esta calidad. Prueba cambiar a 720p o 360p." });
   });
 
@@ -472,6 +591,9 @@ export async function playVideo(rawVideo, { startSec = null, fromSync = false, a
   const clean = normalizeVideoMeta(rawVideo);
   if (!clean) return;
   const seq = ++loadSeq;
+  clearStallWatchdog();
+  audioBufferingPausedVideo = false;
+  fallbackTriedQualities = new Set();
   const wasInPiP = Boolean(videoEl && document.pictureInPictureElement === videoEl);
 
   if (videoEl && videoState.currentVideo && videoState.currentVideo.id !== clean.id) {
@@ -887,13 +1009,25 @@ export async function toggleVideoFullscreen(containerEl) {
   try {
     if (document.fullscreenElement) {
       await document.exitFullscreen();
+    } else if (target.classList?.contains("is-pseudo-fullscreen")) {
+      target.classList.remove("is-pseudo-fullscreen");
+      document.body.classList.remove("has-pseudo-fullscreen");
     } else if (target.requestFullscreen) {
       await target.requestFullscreen();
+    } else if (dualMode && target.classList) {
+      // En iOS/Safari, webkitEnterFullscreen abre solo <video> sin <audio> en modo dual:
+      // usamos pantalla completa web para mantener audio + controles sincronizados.
+      target.classList.add("is-pseudo-fullscreen");
+      document.body.classList.add("has-pseudo-fullscreen");
     } else if (videoEl?.webkitEnterFullscreen) {
       videoEl.webkitEnterFullscreen();
     }
   } catch {
-    // noop
+    if (target.classList) {
+      const next = !target.classList.contains("is-pseudo-fullscreen");
+      target.classList.toggle("is-pseudo-fullscreen", next);
+      document.body.classList.toggle("has-pseudo-fullscreen", next);
+    }
   }
 }
 

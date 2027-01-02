@@ -982,7 +982,11 @@ function renderOpenCollectionHtml() {
   const col = s.openCollection;
   if (!col) return "";
   const kindLabel = col.kind === "album" ? "Álbum" : "Playlist";
-  const backLabel = s.openArtist?.name ? `← Volver a ${escapeHtml(s.openArtist.name)}` : "← Volver a resultados";
+  const backLabel = s.openArtist?.name
+    ? `← Volver a ${escapeHtml(s.openArtist.name)}`
+    : s.collectionReturnView
+      ? "← Volver"
+      : "← Volver a resultados";
   const artistLink = col.artist
     ? `<button class="link-btn artist-inline-link" type="button" data-action="open-artist" data-artist="${escapeHtml(col.artist)}">${escapeHtml(col.artist)}</button>`
     : "";
@@ -1056,8 +1060,8 @@ function renderOpenArtistHtml() {
          ${trackList(artist.songs)}
        </section>`
     : "";
-  const albumsSection = artist.albums?.length ? collectionsShelfHtml(artist.albums, "Álbumes") : "";
-  const singlesSection = artist.singles?.length ? collectionsShelfHtml(artist.singles, "Sencillos y EP") : "";
+  const albumsSection = artist.albums?.length ? collectionCardsHtml(artist.albums, { grid: false, heading: "Álbumes" }) : "";
+  const singlesSection = artist.singles?.length ? collectionCardsHtml(artist.singles, { grid: false, heading: "Sencillos y EP" }) : "";
   const bodyHtml =
     songsSection || albumsSection || singlesSection
       ? `${songsSection}${albumsSection}${singlesSection}`
@@ -1419,6 +1423,172 @@ async function openSearchCollection(collectionId) {
   } finally {
     if (!controller.signal.aborted) {
       s.collectionLoading = false;
+      renderSearch();
+    }
+  }
+}
+
+const trackAlbumIdCache = new Map();
+
+function cleanTrackTitleForAlbum(title, artist) {
+  let clean = String(title || "").trim();
+  const cleanArtist = String(artist || "").replace(/\s*-\s*Topic$/i, "").replace(/\s*VEVO$/i, "").trim();
+  if (cleanArtist) {
+    const escaped = cleanArtist.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    clean = clean.replace(new RegExp(`^${escaped}\\s*[-–—:|]\\s*`, "i"), "");
+  }
+  clean = clean
+    .replace(/\s*[\(\[](?:official\s*(?:music\s*)?video|official\s*audio|lyric(?:s)?\s*video|lyrics?|audio|visualizer|hd|4k|hq|remaster(?:ed)?(?:\s*\d{4})?|video\s*oficial|audio\s*oficial|letra|en\s*vivo|live(?:\s+[^)\]]*)?)[\)\]]/gi, "")
+    .replace(/\s*[\(\[]\s*[\)\]]/g, "")
+    .replace(/\s{2,}/g, " ")
+    .trim();
+  return clean || String(title || "").trim();
+}
+
+export async function openTrackAlbum(track) {
+  if (!track || track.source === "local" || track.artist === "Archivo local") return;
+  const cleanArtist = String(track.artist || "")
+    .replace(/\s*-\s*Topic$/i, "")
+    .replace(/\s*VEVO$/i, "")
+    .trim();
+
+  if (isAppOffline()) {
+    if (cleanArtist && cleanArtist.toLowerCase() !== "youtube") {
+      toast("Sin conexión: abriendo tus canciones guardadas del artista.", "info", 2600);
+      openArtistPage(cleanArtist);
+    } else {
+      toast("Necesitas conexión a internet para abrir el álbum.", "info", 2600);
+    }
+    return;
+  }
+
+  const s = state.search;
+  if (state.view && state.view !== "search") {
+    s.collectionReturnView = state.view;
+  }
+
+  const cachedId = String(track.albumId || trackAlbumIdCache.get(track.uid || "") || "").trim();
+  if (cachedId) {
+    s.openArtist = null;
+    navigateTo("search");
+    openSearchCollection(cachedId);
+    return;
+  }
+
+  closeSuggestDropdown();
+  collectionAbort?.abort();
+  artistAbort?.abort();
+  const controller = new AbortController();
+  collectionAbort = controller;
+
+  s.openArtist = null;
+  s.artistLoading = false;
+  s.artistError = null;
+  s.openCollection = null;
+  s.collectionError = null;
+  s.collectionLoading = true;
+  navigateTo("search");
+  renderSearch();
+  window.scrollTo({ top: 0, behavior: "smooth" });
+
+  try {
+    const cleanTitle = cleanTrackTitleForAlbum(track.title, cleanArtist);
+    const artistNorm = normalizeSearchText(cleanArtist);
+    const titleNorm = normalizeSearchText(cleanTitle);
+    let resolvedId = "";
+
+    const pickMatchingAlbum = (collections, targetAlbumName = "") => {
+      const targetNorm = normalizeSearchText(targetAlbumName);
+      const albums = (collections || []).filter((c) => c?.id && c.kind === "album");
+      if (!albums.length) return "";
+      if (targetNorm) {
+        const exact = albums.find((c) => normalizeSearchText(c.title).includes(targetNorm) || targetNorm.includes(normalizeSearchText(c.title)));
+        if (exact) return exact.id;
+      }
+      if (artistNorm) {
+        const byArtist = albums.find((c) => normalizeSearchText(c.artist || c.subtitle).includes(artistNorm));
+        if (byArtist) return byArtist.id;
+      }
+      return targetNorm ? albums[0].id : "";
+    };
+
+    // 1. Si la canción ya trae nombre de álbum, buscar directamente ese álbum.
+    if (track.album) {
+      const res = await searchYouTubeRich(`${cleanArtist} ${track.album}`.trim(), {
+        filter: "albums",
+        limit: 8,
+        signal: controller.signal,
+      });
+      if (controller.signal.aborted) return;
+      resolvedId = pickMatchingAlbum(res?.collections, track.album);
+    }
+
+    // 2. Buscar la canción oficial en YouTube Music para obtener su albumId o nombre de álbum.
+    if (!resolvedId) {
+      const q = cleanArtist && !titleNorm.includes(artistNorm)
+        ? `${cleanArtist} ${cleanTitle}`.trim()
+        : cleanTitle;
+      const songRes = await searchYouTubeRich(q, {
+        filter: "songs",
+        limit: 8,
+        signal: controller.signal,
+      });
+      if (controller.signal.aborted) return;
+
+      const songs = Array.isArray(songRes?.results) ? songRes.results : [];
+      const bestSong =
+        songs.find((it) => it.id === track.id && (it.albumId || it.album)) ||
+        songs.find((it) => {
+          const tOk = titleNorm && normalizeSearchText(it.title).includes(titleNorm);
+          const aOk = !artistNorm || normalizeSearchText(it.artist).includes(artistNorm);
+          return tOk && aOk && (it.albumId || it.album);
+        }) ||
+        songs.find((it) => (!artistNorm || normalizeSearchText(it.artist).includes(artistNorm)) && (it.albumId || it.album));
+
+      if (bestSong?.albumId) {
+        resolvedId = bestSong.albumId;
+      } else if (bestSong?.album) {
+        const albRes = await searchYouTubeRich(`${cleanArtist || bestSong.artist} ${bestSong.album}`.trim(), {
+          filter: "albums",
+          limit: 6,
+          signal: controller.signal,
+        });
+        if (controller.signal.aborted) return;
+        resolvedId = pickMatchingAlbum(albRes?.collections, bestSong.album);
+      }
+    }
+
+    if (controller.signal.aborted) return;
+
+    if (resolvedId) {
+      if (track.uid) trackAlbumIdCache.set(track.uid, resolvedId);
+      track.albumId = resolvedId;
+      const col = await fetchCollection(resolvedId, { signal: controller.signal });
+      if (controller.signal.aborted) return;
+      s.openCollection = col;
+      s.collectionLoading = false;
+      renderSearch();
+      return;
+    }
+
+    // 3. Si es un tema suelto/remix sin álbum oficial, abrir el artista automáticamente.
+    s.collectionLoading = false;
+    s.collectionReturnView = "";
+    if (cleanArtist && cleanArtist.toLowerCase() !== "youtube") {
+      toast("No se encontró un álbum oficial; abriendo el artista…", "info", 2600);
+      openArtistPage(cleanArtist);
+    } else {
+      toast("Esta canción no tiene un álbum oficial asociado.", "info", 2600);
+      renderSearch();
+    }
+  } catch (error) {
+    if (controller.signal.aborted || error?.name === "AbortError") return;
+    s.collectionLoading = false;
+    if (cleanArtist && cleanArtist.toLowerCase() !== "youtube") {
+      toast("No se pudo abrir el álbum; abriendo el artista…", "info", 2600);
+      openArtistPage(cleanArtist);
+    } else {
+      s.collectionError = apiErrorMessage(error, "abrir este álbum");
       renderSearch();
     }
   }
@@ -2852,10 +3022,16 @@ function handleClick(event) {
     }
     case "close-collection": {
       collectionAbort?.abort();
+      const returnView = !state.search.openArtist ? state.search.collectionReturnView : "";
       state.search.openCollection = null;
       state.search.collectionLoading = false;
       state.search.collectionError = null;
-      renderSearch();
+      state.search.collectionReturnView = "";
+      if (returnView && returnView !== "search") {
+        navigateTo(returnView);
+      } else {
+        renderSearch();
+      }
       break;
     }
     case "play-collection": {

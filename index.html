@@ -471,8 +471,19 @@
                 <video id="sonoraVideoEl" playsinline preload="auto" poster="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 1 1'%3E%3C/svg%3E"></video>
                 <audio id="sonoraVideoAudioEl" preload="auto" playsinline></audio>
                 <button class="vw-tap-zone vw-tap-zone--left" id="vwTapLeft" type="button" aria-label="Doble toque para retroceder 10 segundos"></button>
-                <button class="vw-tap-zone vw-tap-zone--center" id="vwTapCenter" type="button" aria-label="Reproducir o pausar"></button>
+                <button class="vw-tap-zone vw-tap-zone--center" id="vwTapCenter" type="button" aria-label="Mostrar controles o reproducir"></button>
                 <button class="vw-tap-zone vw-tap-zone--right" id="vwTapRight" type="button" aria-label="Doble toque para adelantar 10 segundos"></button>
+                <div class="vw-center-controls" id="vwCenterControls" aria-label="Controles rápidos">
+                  <button class="vw-center-btn" id="vwCenterBack10" type="button" aria-label="Retroceder 10 segundos">-10s</button>
+                  <button class="vw-center-btn vw-center-btn--play" id="vwCenterPlay" type="button" aria-label="Reproducir o pausar"><span data-icon="play"></span></button>
+                  <button class="vw-center-btn" id="vwCenterFwd10" type="button" aria-label="Adelantar 10 segundos">+10s</button>
+                </div>
+                <div class="vw-lock-overlay" id="vwLockOverlay" hidden>
+                  <button class="vw-unlock-btn" id="vwUnlockBtn" type="button" aria-label="Desbloquear pantalla">
+                    <span data-icon="unlock"></span>
+                    <span>Desbloquear</span>
+                  </button>
+                </div>
                 <span class="vw-seek-badge" id="vwSeekBadge" aria-live="polite"></span>
                 <div class="vw-loading-overlay" id="vwLoadingOverlay" aria-live="polite">
                   <div class="vw-spinner" aria-hidden="true"></div>
@@ -496,6 +507,7 @@
                 <!-- Controles propios estilo YouTube (100% redondeados, sin barra gris del navegador) -->
                 <div class="vw-controls" id="vwControls">
                   <div class="vw-progress-wrap">
+                    <span class="vw-seek-tooltip" id="vwSeekTooltip" aria-hidden="true">0:00</span>
                     <div class="vw-buffered" id="vwBufferedBar"></div>
                     <input class="vw-seek" id="vwSeekRange" type="range" min="0" max="100" step="0.1" value="0" aria-label="Progreso del video">
                   </div>
@@ -520,13 +532,20 @@
                           <span data-icon="settings"></span>
                           <span id="vwOverlayQLabel">Recomendada</span>
                         </button>
+                        <div class="vw-qmenu-backdrop" id="vwQMenuBackdrop" hidden></div>
                         <div class="vw-qmenu" id="vwOverlayQMenu" role="menu" hidden>
-                          <p class="vw-qmenu-title">Calidad de video</p>
+                          <div class="vw-qmenu-head">
+                            <p class="vw-qmenu-title">Calidad de video</p>
+                            <button class="vw-qmenu-close" id="vwQMenuCloseBtn" type="button" aria-label="Cerrar menú"><span data-icon="close"></span></button>
+                          </div>
                           <div id="vwOverlayQOptions"></div>
                           <p class="vw-qmenu-title" style="margin-top:8px">Velocidad</p>
                           <div class="vw-speed-grid" id="vwOverlaySpeedOptions"></div>
                         </div>
                       </div>
+                      <button class="vw-ctrl-btn" id="vwLockBtn" type="button" aria-label="Bloquear pantalla" title="Bloquear toques accidentales">
+                        <span data-icon="lock"></span>
+                      </button>
                       <button class="vw-ctrl-btn" id="vwCtrlPip" type="button" aria-label="Ventana flotante" title="Ventana flotante (PiP)">
                         <span data-icon="pip"></span>
                       </button>
@@ -699,8 +718,8 @@
       <div class="pb-track">
         <button class="pb-art art-box no-art" id="pbArt" type="button" data-player="nowplaying" aria-label="Abrir pantalla completa" title="Pantalla completa"></button>
         <div class="pb-text" data-player="nowplaying" role="button" tabindex="0" aria-label="Abrir pantalla completa">
-          <span class="pb-title" id="pbTitle">Elige una canción</span>
-          <span class="pb-artist" id="pbArtist">Sonora</span>
+          <span class="pb-title pb-link-btn" id="pbTitle" role="button" tabindex="0" data-action="pb-open-album" title="Abrir álbum">Elige una canción</span>
+          <span class="pb-artist pb-link-btn" id="pbArtist" role="button" tabindex="0" data-action="pb-open-artist" title="Abrir página del artista">Sonora</span>
         </div>
         <button class="icon-btn like-btn pb-like" id="pbLike" type="button" data-action="like" data-like-uid="" aria-label="Añadir a favoritos" aria-pressed="false" title="Añadir a favoritos" disabled>
           <span data-icon="heart"></span>
@@ -936,6 +955,17 @@
                 </span>
                 <span class="switch">
                   <input id="settingPureMode" type="checkbox">
+                  <span class="switch-track" aria-hidden="true"></span>
+                </span>
+              </label>
+
+              <label class="switch-row" for="settingKeepPlayingOnCamera">
+                <span class="switch-text">
+                  <strong>Seguir sonando al grabar video</strong>
+                  <small>Evita que la música se pause al abrir la cámara u otras apps (en llamadas siempre se pausará).</small>
+                </span>
+                <span class="switch">
+                  <input id="settingKeepPlayingOnCamera" type="checkbox">
                   <span class="switch-track" aria-hidden="true"></span>
                 </span>
               </label>
@@ -1195,7 +1225,7 @@
 
           <div class="np-meta">
             <div class="np-titles">
-              <h2 id="npTitle">Nada en reproducción</h2>
+              <h2 class="np-title-wrap"><button class="np-title-btn" id="npTitle" type="button" data-action="np-open-album" title="Abrir álbum">Nada en reproducción</button></h2>
               <button class="np-artist-btn" id="npArtist" type="button" data-action="np-open-artist" title="Abrir página del artista">Elige una canción para empezar</button>
             </div>
             <div class="np-actions">

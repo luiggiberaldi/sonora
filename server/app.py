@@ -81,7 +81,7 @@ def _resolve_downloads_dir() -> Path:
 
 DOWNLOADS_DIR = _resolve_downloads_dir()
 
-APP_VERSION = "1.1.13"
+APP_VERSION = "1.1.14"
 SOURCES = ("youtube",)
 YT_ID_RE = re.compile(r"^[A-Za-z0-9_-]{6,20}$")
 ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
@@ -771,6 +771,7 @@ def _parse_ytm_list_item(
     default_kind: str = "",
     fallback_artist: str = "",
     fallback_album: str = "",
+    fallback_album_id: str = "",
     fallback_artwork: str = "",
 ) -> Optional[dict[str, Any]]:
     cols = renderer.get("flexColumns") or []
@@ -880,6 +881,7 @@ def _parse_ytm_list_item(
 
     artist = clean_parts[0] if clean_parts else (fallback_artist or "Artista desconocido")
     album = clean_parts[1] if len(clean_parts) >= 2 and not _YTM_YEAR_RE.match(clean_parts[1]) else fallback_album
+    album_id = browse_id if browse_id.startswith("MPREb_") else fallback_album_id
     artwork = _best_ytm_thumbnail(thumbs, video_id) or fallback_artwork
 
     return {
@@ -890,6 +892,7 @@ def _parse_ytm_list_item(
         "title": title,
         "artist": artist,
         "album": album,
+        "albumId": album_id,
         "duration": duration,
         "artwork": artwork,
         "pageUrl": f"https://www.youtube.com/watch?v={video_id}",
@@ -1252,6 +1255,7 @@ def _ytm_browse_collection(collection_id: str) -> dict[str, Any]:
                 default_kind="song",
                 fallback_artist=artist,
                 fallback_album=title if kind == "album" else "",
+                fallback_album_id=browse_id if kind == "album" else "",
                 fallback_artwork=artwork,
             )
             if parsed and parsed.get("_type") == "track" and parsed["id"] not in seen:
@@ -2511,8 +2515,13 @@ def _ytm_browse_artist(artist_name: str) -> dict[str, Any]:
     needle = _norm_artist_token(clean)
     needle_re = re.compile(rf"(?:^|\s){re.escape(needle)}(?:\s|$)") if needle else None
 
-    songs_data = _ytm_search(clean, filter_name="songs", limit=24)
-    albums_data = _ytm_search(clean, filter_name="albums", limit=24)
+    from concurrent.futures import ThreadPoolExecutor
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        f_songs = pool.submit(_ytm_search, clean, filter_name="songs", limit=24)
+        f_albums = pool.submit(_ytm_search, clean, filter_name="albums", limit=24)
+        songs_data = f_songs.result()
+        albums_data = f_albums.result()
 
     raw_songs = [t for t in (songs_data.get("results") or []) if isinstance(t, dict) and t.get("id")]
     raw_albums = [c for c in (albums_data.get("collections") or []) if isinstance(c, dict) and c.get("id")]

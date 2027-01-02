@@ -22,7 +22,7 @@ import {
 } from "./store.js";
 import { clearAllOffline, downloadTracksBatch, formatBytes, getOfflineAudioBlob, mirrorOfflineTrackToPcFolder, runSmartDownloads, totalOfflineBytes } from "./offline.js";
 import { exportVideoBackupSlice, importVideoBackupSlice } from "./video-store.js";
-import { navigateTo, openArtistPage } from "./views.js";
+import { navigateTo, openArtistPage, openTrackAlbum } from "./views.js";
 import {
   addToQueue,
   applyEQ,
@@ -185,6 +185,21 @@ function bindDialogs() {
       return;
     }
 
+    const pbLink = target.closest('[data-action="pb-open-album"], [data-action="pb-open-artist"]');
+    if (pbLink && window.matchMedia("(min-width: 769px)").matches) {
+      const t = currentTrack();
+      if (t && t.source !== "local" && t.artist !== "Archivo local") {
+        if (pbLink.dataset.action === "pb-open-album") {
+          openTrackAlbum(t);
+          return;
+        }
+        if (pbLink.dataset.action === "pb-open-artist" && t.artist) {
+          openArtistPage(t.artist);
+          return;
+        }
+      }
+    }
+
     const playerBtn = target.closest("[data-player]");
     if (playerBtn) {
       handlePlayerCommand(playerBtn.dataset.player);
@@ -314,6 +329,16 @@ function bindDialogs() {
       return;
     }
 
+    if (target.closest('[data-action="np-open-album"]')) {
+      const t = currentTrack();
+      if (t && t.source !== "local" && t.artist !== "Archivo local") {
+        closeNpPopovers();
+        closeDialog(dom.nowPlaying);
+        openTrackAlbum(t);
+      }
+      return;
+    }
+
     if (target.closest('[data-action="np-open-artist"]')) {
       const t = currentTrack();
       if (t?.artist && t.artist !== "Archivo local") {
@@ -355,8 +380,9 @@ function bindDialogs() {
         const preset = EQ_PRESETS.find((p) => p.id === val);
         if (preset) {
           state.settings.eqEnabled = true;
+          state.settings.pureMode = false;
           state.settings.eqPreset = preset.id;
-          state.settings.eqBands = [...preset.bands];
+          state.settings.eqBands = [...(preset.gains || preset.bands || [])];
         }
       }
       saveSettings();
@@ -842,6 +868,15 @@ function bindDialogs() {
       saveSettings({ pureMode: target.checked });
       applyEQ();
       toast(target.checked ? "Modo puro activado (señal directa)" : "Procesado de sonido activado", "info", 2000);
+    } else if (target.id === "settingKeepPlayingOnCamera") {
+      saveSettings({ keepPlayingOnCamera: target.checked });
+      toast(
+        target.checked
+          ? "La música seguirá sonando al abrir la cámara (se pausará en llamadas)."
+          : "Pausa automática al abrir cámara restaurada.",
+        "info",
+        2600
+      );
     }
   });
 }
@@ -1040,9 +1075,18 @@ function syncAudioQualityUI() {
 
 function updateCurrentTrackUI(track) {
   const has = Boolean(track);
+  const canNavigate = Boolean(track && track.source !== "local" && track.artist !== "Archivo local");
   setArtwork(dom.pbArt, track?.artwork || track?.artworkLarge || "", "", track?.uid || "");
-  if (dom.pbTitle) dom.pbTitle.textContent = track?.title || "Elige una canción";
-  if (dom.pbArtist) dom.pbArtist.textContent = track ? track.artist : "Sonora";
+  if (dom.pbTitle) {
+    dom.pbTitle.textContent = track?.title || "Elige una canción";
+    dom.pbTitle.classList.toggle("is-link", canNavigate);
+    dom.pbTitle.title = canNavigate ? "Abrir álbum" : "Pantalla completa";
+  }
+  if (dom.pbArtist) {
+    dom.pbArtist.textContent = track ? track.artist : "Sonora";
+    dom.pbArtist.classList.toggle("is-link", canNavigate && Boolean(track?.artist));
+    dom.pbArtist.title = canNavigate ? "Abrir página del artista" : "Pantalla completa";
+  }
 
   setArtwork(dom.npArt, track?.artworkLarge || track?.artwork || "", "", track?.uid || "");
   if (dom.npBackdrop) {
@@ -1050,7 +1094,11 @@ function updateCurrentTrackUI(track) {
     dom.npBackdrop.style.backgroundImage = artUrl ? `url("${artUrl.replace(/"/g, '\\"')}")` : "";
     dom.npBackdrop.classList.toggle("has-art", Boolean(artUrl));
   }
-  if (dom.npTitle) dom.npTitle.textContent = track?.title || "Nada en reproducción";
+  if (dom.npTitle) {
+    dom.npTitle.textContent = track?.title || "Nada en reproducción";
+    dom.npTitle.classList.toggle("is-link", canNavigate);
+    dom.npTitle.title = canNavigate ? "Abrir álbum" : "";
+  }
   if (dom.npArtist) {
     const parts = [];
     if (track) {
@@ -1520,7 +1568,11 @@ export function openTrackMenu(track) {
   const saved = isOfflineSaved(track.uid);
 
   const rawArtist = String(track.artist || "").replace(/\s*-\s*Topic$/i, "").trim();
-  const artistBtnHtml = rawArtist && rawArtist.toLowerCase() !== "youtube"
+  const isOnlineTrack = track.source !== "local" && rawArtist !== "Archivo local";
+  const albumBtnHtml = isOnlineTrack
+    ? `<button class="sheet-item" type="button" data-action="open-album" data-uid="${uid}" data-close-dialog="trackMenuDialog">${icon("disc")}<span>Ir al álbum${track.album ? ` · ${escapeHtml(track.album)}` : ""}</span></button>`
+    : "";
+  const artistBtnHtml = rawArtist && rawArtist.toLowerCase() !== "youtube" && rawArtist !== "Archivo local"
     ? `<button class="sheet-item" type="button" data-action="open-artist" data-artist="${escapeHtml(rawArtist)}" data-close-dialog="trackMenuDialog">${icon("users")}<span>Ir al artista · ${escapeHtml(rawArtist)}</span></button>`
     : "";
   const pcDownloadsHtml = !isAndroidRuntime()
@@ -1529,6 +1581,7 @@ export function openTrackMenu(track) {
 
   if (dom.trackMenuActions) {
     dom.trackMenuActions.innerHTML = `
+      ${albumBtnHtml}
       ${artistBtnHtml}
       <button class="sheet-item" type="button" data-sheet-action="play-next">${icon("playNext")}<span>Reproducir a continuación</span></button>
       <button class="sheet-item" type="button" data-sheet-action="add-to-queue">${icon("queue")}<span>Añadir a la cola</span></button>
@@ -1867,6 +1920,8 @@ function syncSettingsUI() {
     dom.settingLimiter.disabled = Boolean(s.pureMode);
   }
   if (dom.settingPureMode) dom.settingPureMode.checked = Boolean(s.pureMode);
+  const keepCam = el("settingKeepPlayingOnCamera");
+  if (keepCam instanceof HTMLInputElement) keepCam.checked = Boolean(s.keepPlayingOnCamera);
   if (dom.settingCrossfade) {
     const sec = Math.round(clamp(Number(s.crossfadeSec) || 0, 0, 8));
     if (document.activeElement !== dom.settingCrossfade) dom.settingCrossfade.value = String(sec);
@@ -2974,9 +3029,12 @@ function syncLyricsTranslateUI() {
   if (dom.npLyricsTranslateNote) {
     const isActive = Boolean(lyricsTranslateState.active && lyricsTranslateState.translations?.length);
     if (isActive) {
+      const isAi = lyricsTranslateState.provider === "workers-ai";
       dom.npLyricsTranslateNote.textContent = lyricsTranslateState.fromCache
         ? `Guardada · ${lang.short}`
-        : `Traducida · ${lang.short}`;
+        : isAi
+          ? `IA · ${lang.short}`
+          : `Traducida · ${lang.short}`;
       dom.npLyricsTranslateNote.hidden = false;
     } else {
       dom.npLyricsTranslateNote.hidden = true;
@@ -3022,6 +3080,7 @@ async function requestLyricsTranslation(targetLang) {
       detectedLang: memHit.detectedLang || "",
       sameLanguage: false,
       fromCache: Boolean(memHit.fromCache),
+      provider: memHit.provider || "",
     };
     renderLyrics({ preserveScroll: true });
     updateLyricsActive(state.player.currentTime || 0);
@@ -3069,6 +3128,7 @@ async function requestLyricsTranslation(targetLang) {
       detectedLang: res.detectedLang || "",
       sameLanguage: false,
       fromCache: Boolean(res.fromCache),
+      provider: res.provider || "",
     };
     renderLyrics({ preserveScroll: true });
     updateLyricsActive(state.player.currentTime || 0);
